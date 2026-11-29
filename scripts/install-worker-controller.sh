@@ -567,9 +567,11 @@ compose() {
   local -a deadline=()
   local -a files=(-f "$release/deploy/compose.yaml")
   shift 2
-  observer_store=$(root_path /var/lib/ci-fleet-observer)
-  if observer_enabled "$env_file" && [[ "$1" == config || -d "$observer_store/private" && ! -L "$observer_store/private" && ! -L "$observer_store" ]]; then
-    files+=(-f "$release/deploy/compose.observer.yaml")
+  if observer_enabled "$env_file"; then
+    observer_store=$(root_path /var/lib/ci-fleet-observer)
+    if [[ "$1" == config || -d "$observer_store/private" && ! -L "$observer_store/private" && ! -L "$observer_store" ]]; then
+      files+=(-f "$release/deploy/compose.observer.yaml")
+    fi
   fi
   # Bound the dependency wait during Compose startup, including older Compose v2 releases.
   if [[ "$1" == up ]]; then deadline=(timeout --kill-after=5s 60s); fi
@@ -738,9 +740,11 @@ runtime_matches() {
     [[ "$live_image" == "$expected_image" ]] || return 1
     provenance=$(docker inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$controller_container" 2>/dev/null) || return 1
     [[ "$provenance" == "$engine_ref" ]] || return 1
+    mount=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/lib/ci-fleet-observer/private"}}{{println .Type .Source .RW}}{{end}}{{end}}' "$controller_container" 2>/dev/null) || return 1
     if observer_enabled "$candidate_env"; then
-      mount=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/lib/ci-fleet-observer/private"}}{{println .Type .Source .RW}}{{end}}{{end}}' "$controller_container" 2>/dev/null) || return 1
       [[ "$mount" == "bind $(root_path /var/lib/ci-fleet-observer/private) true" ]] || return 1
+    else
+      [[ -z "$mount" ]] || return 1
     fi
     controller_environment_matches
   else

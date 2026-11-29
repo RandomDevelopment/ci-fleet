@@ -25,7 +25,8 @@ WEB = f"{GROUP}.service"
 TIMER = f"{GROUP}-publish.timer"
 PUBLISHER = f"{GROUP}-publish.service"
 UNITS = (WEB, PUBLISHER, SOCKET, TIMER)
-ENABLED_UNITS = (SOCKET, TIMER)
+BOOT_TARGETS = {SOCKET: "sockets.target", TIMER: "timers.target"}
+ENABLED_UNITS = tuple(BOOT_TARGETS)
 PENDING = ".pending"
 
 
@@ -107,10 +108,24 @@ class Installation:
             return True
         return False
 
+    def boot_path(self, unit):
+        return self.systemd / (BOOT_TARGETS[unit] + ".wants") / unit
+
+    def boot_link(self, unit):
+        if unit not in BOOT_TARGETS:
+            return None
+        link = self.boot_path(unit)
+        if os.path.lexists(link):
+            require(store.read_selection(link) in {str(self.rendered / unit), str(self.systemd / unit)},
+                    "observer_boot_link_conflict")
+            return link
+        return None
+
     def check_units(self, *, removing=False):
         managed = set()
         for unit in UNITS:
-            owned = self.unit_ownership(unit)
+            boot_link = self.boot_link(unit)
+            owned = self.unit_ownership(unit) or boot_link is not None
             fragment = systemctl("show", "--property=FragmentPath", "--value", unit)
             if fragment:
                 expected = {str(self.systemd / unit), str(self.rendered / unit)}
@@ -126,7 +141,8 @@ class Installation:
         return managed
 
     def available_port(self):
-        if self.unit_ownership(SOCKET) and systemctl("is-active", "--quiet", SOCKET, required=False) is not None:
+        if (self.unit_ownership(SOCKET) or self.boot_link(SOCKET) is not None) \
+                and systemctl("is-active", "--quiet", SOCKET, required=False) is not None:
             self.check_listener()
             return
         try:
@@ -203,8 +219,9 @@ class Installation:
         return store.read_bytes(self.rendered / unit, modes=(0o644,), directory_mode=0o700, gid=0, max_bytes=4096)
 
     def running(self):
-        return all(systemctl(command, "--quiet", unit, required=False) is not None for unit in ENABLED_UNITS
-                   for command in ("is-enabled", "is-active"))
+        return all(self.boot_link(unit) is not None
+                   and systemctl("is-active", "--quiet", unit, required=False) is not None
+                   for unit in ENABLED_UNITS)
 
     def check(self, package):
         self.check_units()
@@ -246,7 +263,9 @@ class Installation:
         self.check(package)
 
     def disabled(self):
-        return not any(os.path.lexists(path) for path in (self.base, self.rendered, *(self.systemd / unit for unit in UNITS)))
+        paths = (self.base, self.rendered, *(self.systemd / unit for unit in UNITS),
+                 *(self.boot_path(unit) for unit in ENABLED_UNITS))
+        return not any(os.path.lexists(path) for path in paths)
 
     def disable(self):
         if self.disabled():
@@ -260,6 +279,9 @@ class Installation:
         for unit in ENABLED_UNITS:
             if self.unit_ownership(unit):
                 systemctl("disable", unit)
+            boot_link = self.boot_link(unit)
+            if boot_link is not None:
+                boot_link.unlink()
         for unit in owned:
             (self.systemd / unit).unlink(missing_ok=True)
         systemctl("daemon-reload")

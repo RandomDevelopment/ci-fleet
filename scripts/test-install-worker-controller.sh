@@ -526,6 +526,12 @@ fi
 [[ -z "${FAKE_TRANSACTION_LOG:-}" ]] || printf 'systemctl %s\n' "$*" >>"$FAKE_TRANSACTION_LOG"
 if [[ "$*" == *ci-fleet-observer* ]]; then
   observer_systemd="${CI_FLEET_ROOT_PREFIX:?}/etc/systemd/system"
+  observer_boot_link() {
+    case "$1" in
+      *.socket) printf '%s/sockets.target.wants/%s\n' "$observer_systemd" "$1" ;;
+      *.timer) printf '%s/timers.target.wants/%s\n' "$observer_systemd" "$1" ;;
+    esac
+  }
   case "$1" in
     show)
       case "$2" in
@@ -542,14 +548,18 @@ if [[ "$*" == *ci-fleet-observer* ]]; then
       ;;
     enable)
       [[ -z "${FAKE_OBSERVER_FAIL_ENABLE:-}" ]] || exit 1
-      for unit in "${@:3}"; do : >"$observer_systemd/.$unit.enabled"; : >"$observer_systemd/.$unit.active"; done
+      for unit in "${@:3}"; do
+        boot_link=$(observer_boot_link "$unit")
+        mkdir -p "${boot_link%/*}"
+        ln -sfn "$(readlink "$observer_systemd/$unit")" "$boot_link"
+        : >"$observer_systemd/.$unit.active"
+      done
       ;;
     stop)
       [[ "${FAKE_OBSERVER_FAIL_STOP:-}" != "$2" ]] || exit 1
       rm -f "$observer_systemd/.$2.active"
       ;;
-    disable) rm -f "$observer_systemd/.$2.enabled" "$observer_systemd/$2" ;;
-    is-enabled) [[ -f "$observer_systemd/.$3.enabled" ]] || exit 1 ;;
+    disable) rm -f "$(observer_boot_link "$2")" "$observer_systemd/$2" ;;
     is-active) [[ -f "$observer_systemd/.$3.active" ]] || exit 1 ;;
     is-failed) exit 1 ;;
   esac
@@ -4142,6 +4152,8 @@ PY
     || fail 'observer activation did not retry once and converge'
   grep -Fq "/opt/ci-fleet/releases/$engine_ref/scripts/run_worker_observer.py example-ci-01" \
     "$adopt_root/etc/ci-fleet/observer-units/ci-fleet-observer.service"
+  systemd-analyze verify "$adopt_root/etc/ci-fleet/observer-units/"ci-fleet-observer* \
+    || fail 'rendered observer units failed systemd verification'
 
   touch "$store/private/records" "$store/exports/endpoint.json"
   jq 'del(.controllers["example-ci-01"].endpoint_ui)' "$config_repo/fleet.json" >"$tmp/observer-fleet.json"
@@ -4151,13 +4163,14 @@ PY
   : >"$fail_disable"
   expect_failure 'ROLLBACK_RESTORED' env FAKE_FAIL_UP_ONCE="$fail_disable" "$retained_installer" --upgrade "${base_args[@]}" --ref "$disabled_ref"
   [[ -e "$store/private/records" ]] || fail 'failed disablement discarded incumbent history'
-  rm -f "$adopt_root/etc/systemd/system/ci-fleet-observer.socket" \
-    "$adopt_root/etc/systemd/system/.ci-fleet-observer.socket.enabled"
+  rm -f "$adopt_root/etc/systemd/system/ci-fleet-observer.socket"
   expect_success "$retained_installer" --upgrade "${base_args[@]}" --ref "$disabled_ref" >/dev/null
   expect_success "$retained_installer" --check "${base_args[@]}" --ref "$disabled_ref" >/dev/null
   expect_failure 'worker_observer_policy_inactive' "${authorize[@]}"
   [[ ! -f "$adopt_root/etc/systemd/system/.ci-fleet-observer.socket.active" ]] \
     || fail 'teardown left the already loaded observer listening after loss of its unit link'
+  [[ ! -L "$adopt_root/etc/systemd/system/sockets.target.wants/ci-fleet-observer.socket" ]] \
+    || fail 'teardown left the linked observer enabled at boot'
   [[ ! -e "$store" && -f "$access/backend-bearer" ]] || fail 'disablement did not remove history and preserve operator credentials'
   mv "$access/gateway.json" "$access/gateway.json.withheld"
   expect_success "$retained_installer" --rollback >/dev/null
@@ -4170,7 +4183,7 @@ PY
   [[ -f "$adopt_root/var/lib/ci-fleet/install-state.json" ]] || fail 'uninstall lost the identity needed to retry observer removal'
   expect_success "$retained_installer" --uninstall >/dev/null
   [[ ! -e "$store" && -f "$access/access.json" ]] || fail 'uninstall did not remove observation data and preserve access policy'
-  expect_success "$retained_installer" --install "${base_args[@]}" --ref "$ref_one" >/dev/null
+  expect_success "$installer" --install "${base_args[@]}" --ref "$ref_one" >/dev/null
   git -C "$config_repo" reset -q --hard "$ref_one"
   printf 'WORKER_OBSERVER_LIFECYCLE_OK\n'
 )

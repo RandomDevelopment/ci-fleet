@@ -33,6 +33,7 @@ class PackagedWorkerObserverTests(unittest.TestCase):
     def test_port_conflict_rejects_activation_without_changing_a_listener(self):
         observer = installation.Installation(Path("/"))
         with patch.object(observer, "unit_ownership", return_value=False), \
+                patch.object(observer, "boot_link", return_value=None), \
                 patch.object(installation.socket, "socket") as socket_factory, \
                 patch.object(installation, "systemctl") as systemctl:
             probe = socket_factory.return_value
@@ -84,7 +85,7 @@ sys.path.insert(0, sys.argv[1])
 from run_worker_observer import main
 os.dup2(int(sys.argv[2]), 3)
 os.setgroups([int(sys.argv[3])])
-os.setgid(int(sys.argv[3]))
+os.setgid(65532)
 os.setuid(65534)
 os.environ.update(LISTEN_PID=str(os.getpid()), LISTEN_FDS="1", CREDENTIALS_DIRECTORY=sys.argv[6])
 base = Path(sys.argv[4])

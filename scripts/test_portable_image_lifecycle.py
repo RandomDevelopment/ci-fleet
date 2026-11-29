@@ -56,6 +56,8 @@ state_file=$temporary/installed-state
 checkpoint_dir=$temporary/checkpoint
 controller_container=controller
 note() {{ :; }}
+observer_action() {{ :; }}
+sync_observer() {{ :; }}
 """ + body
             result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=os.environ | {"PYTHONDONTWRITEBYTECODE": "1"})
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
@@ -378,20 +380,29 @@ if (prepare_checkpoint_image_binding "$candidate_env" "$checkpoint_dir"); then e
 """)
 
     def test_live_runtime_check_uses_root_and_preserves_exact_container_id(self):
-        self.shell(("portable_managed_images", "runtime_matches"), f"""
+        self.shell(("portable_managed_images", "observer_enabled", "runtime_matches"), f"""
 controller_status() {{ printf running; }}
 controller_environment_matches() {{ :; }}
+root_path() {{ printf '%s' "$1"; }}
 docker() {{
   if [[ "$1 $2" == 'image inspect' ]]; then
     [[ "${{!#}}" == {CONTROLLER_ROOT} ]] || return 1
     printf '%s\\n' {CONTROLLER_ROOT}
   elif [[ "$3" == '{{{{.Image}}}}' ]]; then printf '%s\\n' "$live";
+  elif [[ "$3" == *'.Mounts'* ]]; then printf '%s\\n' "$history_mount";
   else printf '%s\\n' {ENGINE}; fi
 }}
 live={CONTROLLER_CONFIG}
 if runtime_matches active; then exit 1; fi
 live={CONTROLLER_ROOT}
+history_mount=''
 runtime_matches active
+history_mount='bind /var/lib/ci-fleet-observer/private true'
+if runtime_matches active; then exit 1; fi
+printf 'CI_FLEET_ENDPOINT_UI_ENABLED=1\\n' >>"$candidate_env"
+runtime_matches active
+history_mount=''
+if runtime_matches active; then exit 1; fi
 """)
 
     def test_preparation_finishes_before_compose_and_never_publishes_tags(self):
@@ -412,7 +423,7 @@ build_candidate
         preparation = converge[converge.index("  capture_current_pointer\n"):converge.index("  build_before_drain=true\n")]
         for portable in (False, True):
             with self.subTest(portable=portable):
-                self.shell(("compose", "portable_managed_images", "build_candidate"), """
+                self.shell(("compose", "observer_enabled", "portable_managed_images", "build_candidate"), """
 mkdir "$temporary/bin"
 cat >"$temporary/bin/docker" <<'FIXTURE_DOCKER'
 """ + fake_docker + """FIXTURE_DOCKER
