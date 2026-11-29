@@ -315,9 +315,11 @@ class ExportTests(unittest.TestCase):
         (new / "scripts").mkdir(parents=True)
         (new / "scripts/disk_admission_sample.py").write_text("fixture")
         for status, release, removed in ((0, old, True), (0, new, False), (20, old, False)):
-            script = ('set -eu\nremove_disk_admission_export() { printf "REMOVED\\n"; }\nnote() { :; }\n'
+            script = ('set -eu\nremove_disk_admission_export() { printf "REMOVED\\n"; }\n'
+                      'sync_observer() { :; }\nnote() { :; }\n'
                       'finish_policy() {\n' + selection + '\n}\nfinish_policy\n')
             environment = {**os.environ, "policy_status": str(status), "release_dir": str(release),
+                           "rendered_env": str(self.root / "ci-fleet.env"),
                            "mode": "upgrade", "controller_id": "example", "config_ref": "fixture",
                            "engine_ref": "fixture", "target_state": "active", "checkpoint_dir": "fixture"}
             result = subprocess.run(["bash", "-c", script], env=environment, capture_output=True, text=True)
