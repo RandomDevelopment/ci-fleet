@@ -1,0 +1,25 @@
+[Unit]
+Description=Read-only ci-fleet worker observer
+Requires=ci-fleet-observer.socket
+PartOf=ci-fleet-observer.socket
+RequiresMountsFor=@RELEASE@ /var/lib/ci-fleet-observer/exports
+
+[Service]
+ExecStart=/usr/bin/python3 -EsB @RELEASE@/scripts/run_worker_observer.py @CONTROLLER@
+DynamicUser=yes
+User=ci-fleet-observer-web
+SupplementaryGroups=ci-fleet-observer
+LoadCredential=backend-bearer:/etc/ci-fleet/observer/backend-bearer
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+InaccessiblePaths=/etc/ci-fleet /var/lib/ci-fleet /var/lib/ci-fleet-observer/private -/run/docker.sock -/run/containerd -/run/lock/ci-fleet -/run/systemd/private -/var/lib/docker
+SystemCallFilter=~socket socketpair @mount @privileged
+MemoryMax=128M
+TasksMax=24
+CPUQuota=25%
+Restart=on-failure
+TimeoutStopSec=5s

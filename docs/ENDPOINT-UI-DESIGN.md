@@ -1,6 +1,6 @@
 # Endpoint observation UI
 
-This ADR records the accepted design for [issue #117](https://github.com/RandomDevelopment/ci-fleet/issues/117). The [worker snapshot contract](ENDPOINT-SNAPSHOTS.md) records the producers and their evidence. The [worker views](WORKER-VIEWS.md) provide a repository HTTP application. Host activation and gateway integration remain in #122.
+This ADR records the accepted design for [issue #117](https://github.com/RandomDevelopment/ci-fleet/issues/117). The [worker snapshot contract](ENDPOINT-SNAPSHOTS.md) records the producers and their evidence. The [worker views](WORKER-VIEWS.md) cover packaging, gateway prerequisites, and installation. Live acceptance remains in #122.
 
 ## Acceptance record
 
@@ -138,9 +138,7 @@ The current receiver read API returns report payloads and their generation times
 
 ## Optional policy and compatibility
 
-The implementation will add an `endpoint_observation_ui` engine capability and an optional per-controller `endpoint_ui` declaration with `enabled: true` and the fixed access reference `/etc/ci-fleet/observer/access.json`. Absence means disabled. That access file contains only protected references to the backend credential and approved gateway provisioning evidence. Real gateway endpoints, addresses, credentials, and identity-provider settings remain host-local or externally managed.
-
-These names describe a future implementation contract. Current schema-v3 validators reject that new field, and current engines do not declare the capability. This design PR changes neither. Implement schema, validation, rendering, capability checks, and installation together under [#122](https://github.com/RandomDevelopment/ci-fleet/issues/122); never use a host-local switch to bypass reviewed worker desired state.
+The `endpoint_observation_ui` engine capability supports an optional per-controller `endpoint_ui` declaration with `enabled: true` and the fixed access reference `/etc/ci-fleet/observer/access.json`. Absence means disabled. That access file contains only protected references to the backend credential and approved gateway provisioning evidence. Real gateway endpoints, addresses, credentials, and identity-provider settings remain host-local or externally managed. A host-local access file cannot enable observation by itself.
 
 Follow the staged [desired-state capability rollout](DESIRED-STATE.md#schema-v3): first integrate matching target-engine pending evidence while UI policy is absent. In a later image-enforced selection commit, promote that record unchanged into active evidence, then verify the runtime before enabling UI policy using prior-state evidence. Image-free bootstrap retains incumbent active and pending evidence through manager staging and image introduction before its separate evidence-only promotion. Preserve [independent configuration review](CONFIGURATION-APPROVAL.md). Prepare gateway/access credentials out of band before enablement. No listener starts with missing, unsafe, or unverified access configuration.
 

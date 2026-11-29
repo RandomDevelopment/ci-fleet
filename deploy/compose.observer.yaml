@@ -1,0 +1,8 @@
+services:
+  controller:
+    volumes:
+      - type: bind
+        source: ${CI_FLEET_ROOT_PREFIX:-}/var/lib/ci-fleet-observer/private
+        target: /var/lib/ci-fleet-observer/private
+        bind:
+          create_host_path: false

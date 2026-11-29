@@ -420,7 +420,7 @@ def validate_config(config: Any, validation: Validation, strict: bool, *, allow_
     for name, controller in controllers.items():
         path = f"$.controllers.{name}"
         validation.require(isinstance(name, str) and bool(SLUG.fullmatch(name)), path, "controller ID must be a unique lowercase slug")
-        if not validation.exact_keys(controller, path, controller_keys - {"docker_network_policy"}, {"status_reporting", "docker_network_policy", "docker_storage_retention"}):
+        if not validation.exact_keys(controller, path, controller_keys - {"docker_network_policy"}, {"status_reporting", "docker_network_policy", "docker_storage_retention", "endpoint_ui"}):
             continue
         pool_name = controller.get("pool")
         location = controller.get("location")
@@ -458,6 +458,12 @@ def validate_config(config: Any, validation: Validation, strict: bool, *, allow_
         if "status_reporting" in controller and validation.exact_keys(status_reporting, f"{path}.status_reporting", {"enabled", "config_file"}):
             validation.require(type(status_reporting.get("enabled")) is bool, f"{path}.status_reporting.enabled", "must be a boolean")
             validation.require(status_reporting.get("config_file") == "/etc/ci-fleet/monitoring.env", f"{path}.status_reporting.config_file", "must use the fixed host-local monitoring configuration")
+        if "endpoint_ui" in controller:
+            endpoint_ui = controller["endpoint_ui"]
+            validation.require("managed_images" in config, f"{path}.endpoint_ui", "requires image-enforced desired state")
+            if validation.exact_keys(endpoint_ui, f"{path}.endpoint_ui", {"enabled", "access_file"}):
+                validation.require(endpoint_ui.get("enabled") is True, f"{path}.endpoint_ui.enabled", "must be true; omit endpoint_ui to disable")
+                validation.require(endpoint_ui.get("access_file") == "/etc/ci-fleet/observer/access.json", f"{path}.endpoint_ui.access_file", "must use the fixed host-local observer access configuration")
         resources = controller.get("runner_resources")
         if validation.exact_keys(resources, f"{path}.runner_resources", {"cpu_cores", "memory_mib"}):
             cpu = resources.get("cpu_cores")
@@ -586,7 +592,7 @@ def validate_rollout_evidence(
             evidence,
             path,
             {"engine_ref", "status_reporting_config", "required_status_reporting"},
-            optional | {"docker_default_bridge_cidr_config", "portable_managed_image_ids"},
+            optional | {"docker_default_bridge_cidr_config", "portable_managed_image_ids", "endpoint_observation_ui"},
         ):
             return None
         ref = evidence.get("engine_ref")
@@ -615,12 +621,13 @@ def validate_rollout_evidence(
             parsed["docker_network_policy_config"] = network_policy
         if "docker_default_bridge_cidr_config" in evidence:
             parsed["docker_default_bridge_cidr_config"] = default_bridge
-        if "portable_managed_image_ids" in evidence:
-            portable = evidence["portable_managed_image_ids"]
-            validation.require(type(portable) is bool, f"{path}.portable_managed_image_ids", "must be a boolean")
-            if type(portable) is not bool:
-                return None
-            parsed["portable_managed_image_ids"] = portable
+        for capability in ("portable_managed_image_ids", "endpoint_observation_ui"):
+            if capability in evidence:
+                supported = evidence[capability]
+                validation.require(type(supported) is bool, f"{path}.{capability}", "must be a boolean")
+                if type(supported) is not bool:
+                    return None
+                parsed[capability] = supported
         return parsed
 
     if not validation.exact_keys(
@@ -658,6 +665,7 @@ def validate_reporting_evidence(
     validation: Validation,
     *,
     network_evidence: dict[str, Any] | None = None,
+    observer_evidence: dict[str, Any] | None = None,
 ) -> bool:
     errors_before = len(validation.errors)
     network_evidence = evidence if network_evidence is None else network_evidence
@@ -691,6 +699,14 @@ def validate_reporting_evidence(
                 f"$.controllers.{name}.status_reporting.enabled",
                 "requires required status-reporting rollout evidence for this controller and engine_ref",
             )
+    if "endpoint_ui" in controller:
+        observer_evidence = evidence if observer_evidence is None else observer_evidence
+        validation.require(
+            observer_evidence.get("engine_ref") == controller.get("engine_ref")
+            and observer_evidence.get("endpoint_observation_ui") is True,
+            f"$.controllers.{name}.endpoint_ui",
+            "requires worker observer capability evidence for this controller and engine_ref",
+        )
     return len(validation.errors) == errors_before
 
 
@@ -755,6 +771,8 @@ def validate_transition(
         if not isinstance(new, dict):
             continue
         if not isinstance(old, dict):
+            if "endpoint_ui" in new:
+                validation.errors.append(f"$.controllers.{name}.endpoint_ui: must be omitted from a new controller until its engine rollout is proven")
             if "status_reporting" in new:
                 validation.errors.append(
                     f"$.controllers.{name}.status_reporting: must be omitted from a new controller until its engine rollout is proven"
@@ -797,6 +815,18 @@ def validate_transition(
             else previous_compatible_engine_refs
         )
         previous_evidence = previous_evidence_source.get(name, {})
+        if "endpoint_ui" in old and "endpoint_ui" not in new:
+            validation.require(
+                old.get("engine_ref") == new.get("engine_ref"), f"$.controllers.{name}.endpoint_ui",
+                "must be removed in an earlier commit before changing engine_ref",
+            )
+        if "endpoint_ui" in new and "endpoint_ui" not in old:
+            validation.require(
+                old.get("engine_ref") == new.get("engine_ref") == previous_evidence.get("engine_ref")
+                and previous_evidence.get("endpoint_observation_ui") is True,
+                f"$.controllers.{name}.endpoint_ui",
+                "requires prior rollout evidence for the already-active engine_ref",
+            )
         old_reporting = old.get("status_reporting")
         new_reporting = new.get("status_reporting")
         if old.get("engine_ref") != new.get("engine_ref") and (
@@ -876,6 +906,7 @@ def validate_transition(
             reporting_evidence,
             validation,
             network_evidence=network_evidence,
+            observer_evidence=current_evidence,
         )
         if "status_reporting" not in old and "status_reporting" in new:
             validation.require(
@@ -1030,7 +1061,7 @@ def main(*, retained_configuration: bool = False) -> int:
                 )
         if isinstance(current_controllers, dict):
             for controller, value in current_controllers.items():
-                if isinstance(value, dict) and (args.strict or args.previous_config is not None or "status_reporting" in value):
+                if isinstance(value, dict) and (args.strict or args.previous_config is not None or {"status_reporting", "endpoint_ui"} & value.keys()):
                     validate_reporting_evidence(
                         controller,
                         value,

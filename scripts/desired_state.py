@@ -50,6 +50,7 @@ RENDERED_ENV_NAMES = HOST_REQUIRED | HOST_OPTIONAL | {
     "CI_FLEET_DOCKER_NETWORKS_PER_RUNNER",
     "CI_FLEET_DOCKER_NETWORK_RESERVE_SUBNETS",
     "CI_FLEET_ENGINE_REF",
+    "CI_FLEET_ENDPOINT_UI_ENABLED",
     "CI_FLEET_GITHUB_URL",
     "CI_FLEET_INSTANCE",
     "CI_FLEET_LABELS",
@@ -69,6 +70,7 @@ RENDERED_ENV_NAMES = HOST_REQUIRED | HOST_OPTIONAL | {
 REQUIRED_STATUS_CAPABILITY = "required_status_reporting"
 STATUS_REPORTING_CONFIG_CAPABILITY = "status_reporting_config"
 CAPACITY_TELEMETRY_CAPABILITY = "capacity_telemetry"
+ENDPOINT_UI_CAPABILITY = "endpoint_observation_ui"
 DOCKER_NETWORK_POLICY_CONFIG_CAPABILITY = "docker_network_policy_config"
 DOCKER_NETWORK_POLICY_ADAPTER_CAPABILITY = "docker_network_policy_adapter"
 DOCKER_DEFAULT_BRIDGE_CIDR_CONFIG_CAPABILITY = "docker_default_bridge_cidr_config"
@@ -498,6 +500,12 @@ def build_rendered_env(
     if images is not None:
         rendered["CI_FLEET_CONTROLLER_IMAGE_DIGEST"] = images["controller"]
         rendered["CI_FLEET_RUNNER_IMAGE_DIGEST"] = images["runner"]
+    if "endpoint_ui" in controller:
+        if controller["endpoint_ui"] != {"enabled": True, "access_file": "/etc/ci-fleet/observer/access.json"} or controller["endpoint_ui"]["enabled"] is not True:
+            raise DesiredStateError("endpoint UI requires explicit enablement and the fixed host-local access file")
+        if images is None or ENDPOINT_UI_CAPABILITY not in (engine_capabilities or set()):
+            raise DesiredStateError("endpoint UI requires an image-enforced engine with observation capability")
+        rendered["CI_FLEET_ENDPOINT_UI_ENABLED"] = "1"
 
     if CAPACITY_TELEMETRY_CAPABILITY in (engine_capabilities or set()):
         rendered["CI_FLEET_POOL"] = controller["pool"]

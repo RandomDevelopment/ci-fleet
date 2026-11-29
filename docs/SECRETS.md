@@ -38,9 +38,9 @@ Credential provisioning files should be owned by root and readable only through 
 
 For a distributed fleet, use a secret manager or encrypted configuration system with independently revocable host identities.
 
-### Planned endpoint observer access
+### Endpoint observer access
 
-The [worker HTTP application](WORKER-VIEWS.md#repository-interface) checks the separate backend read bearer described in the [endpoint observation design](ENDPOINT-UI-DESIGN.md#access-on-port-80). Credential provisioning, gateway integration, and listener activation remain in #122.
+The [worker observer](WORKER-VIEWS.md#enable-and-check-the-observer) checks the separate backend read bearer described in the [endpoint observation design](ENDPOINT-UI-DESIGN.md#access-on-port-80). Provision the credential and gateway before enabling the listener through reviewed desired state.
 
 Provision 32 random bytes as 43 unpadded base64url ASCII characters without a trailing newline, in root-owned mode-`0600` files outside Git. The privileged installer reads the protected access references in `/etc/ci-fleet/observer/access.json`. Systemd `LoadCredential` supplies the observer's copy through its isolated credential directory; the observer does not read the private `/etc/ci-fleet` tree. Provision the gateway copy independently through its approved secret mechanism.
 

@@ -4,6 +4,7 @@ set +x
 export PYTHONDONTWRITEBYTECODE=1
 
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
+observer_installer=$(readlink -f "$repo_root/scripts/install_worker_observer.py")
 mode=
 config_repo=
 engine_repository=RandomDevelopment/ci-fleet
@@ -561,10 +562,15 @@ PY
 }
 
 compose() {
-  local release=$1 env_file=$2 variable
+  local release=$1 env_file=$2 variable observer_store
   local -a clean_environment=(env -i "PATH=$PATH" "HOME=${HOME:-/root}")
   local -a deadline=()
+  local -a files=(-f "$release/deploy/compose.yaml")
   shift 2
+  observer_store=$(root_path /var/lib/ci-fleet-observer)
+  if observer_enabled "$env_file" && [[ "$1" == config || -d "$observer_store/private" && ! -L "$observer_store/private" && ! -L "$observer_store" ]]; then
+    files+=(-f "$release/deploy/compose.observer.yaml")
+  fi
   # Bound the dependency wait during Compose startup, including older Compose v2 releases.
   if [[ "$1" == up ]]; then deadline=(timeout --kill-after=5s 60s); fi
   for variable in DOCKER_HOST DOCKER_CONTEXT DOCKER_TLS_VERIFY DOCKER_CERT_PATH DOCKER_CONFIG XDG_RUNTIME_DIR; do
@@ -574,7 +580,31 @@ compose() {
     clean_environment+=("CI_FLEET_ROOT_PREFIX=$root_prefix")
     for variable in ${!FAKE_@}; do clean_environment+=("$variable=${!variable}"); done
   fi
-  "${deadline[@]}" "${clean_environment[@]}" docker compose --project-name ci-fleet --env-file "$env_file" -f "$release/deploy/compose.yaml" "$@"
+  "${deadline[@]}" "${clean_environment[@]}" docker compose --project-name ci-fleet --env-file "$env_file" "${files[@]}" "$@"
+}
+
+observer_enabled() {
+  [[ -f "$1" ]] && grep -Fxq 'CI_FLEET_ENDPOINT_UI_ENABLED=1' "$1"
+}
+
+observer_action() {
+  local action=$1 environment=$2 release=$3 observer_controller
+  local -a args=(--root "${root_prefix:-/}")
+  if observer_enabled "$environment"; then
+    observer_controller=$(awk -F= '$1 == "CI_FLEET_INSTANCE" {print $2}' "$environment") || return 1
+    args+=(--release "$release" --controller "$observer_controller")
+  else
+    case "$action" in
+      prepare|prepare-storage) return 0 ;;
+      check) action=check-disabled ;;
+      enable) action=disable ;;
+    esac
+  fi
+  python3 -EsB "$observer_installer" "$action" "${args[@]}"
+}
+
+sync_observer() {
+  observer_action enable "$1" "$2" || note 'OBSERVER_RECONCILIATION_PENDING'
 }
 
 build_managed_images() {
@@ -694,7 +724,7 @@ controller_environment_matches() {
 }
 
 runtime_matches() {
-  local expected=$1 expected_image expected_image_ref live_image provenance status
+  local expected=$1 expected_image expected_image_ref live_image provenance status mount
   status=$(controller_status)
   if [[ "$expected" == active ]]; then
     [[ "$status" == running ]] || return 1
@@ -708,6 +738,10 @@ runtime_matches() {
     [[ "$live_image" == "$expected_image" ]] || return 1
     provenance=$(docker inspect --format '{{ index .Config.Labels "org.opencontainers.image.revision" }}' "$controller_container" 2>/dev/null) || return 1
     [[ "$provenance" == "$engine_ref" ]] || return 1
+    if observer_enabled "$candidate_env"; then
+      mount=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/lib/ci-fleet-observer/private"}}{{println .Type .Source .RW}}{{end}}{{end}}' "$controller_container" 2>/dev/null) || return 1
+      [[ "$mount" == "bind $(root_path /var/lib/ci-fleet-observer/private) true" ]] || return 1
+    fi
     controller_environment_matches
   else
     [[ -z "$status" || "$status" == exited || "$status" == created ]]
@@ -2638,6 +2672,7 @@ PY
         failed=1
       else
         prepare_disk_admission_export "$release_dir" || failed=1
+        observer_action prepare-storage "$rendered_env" "$release_dir" || note 'OBSERVER_PREPARATION_PENDING'
         if ((failed == 0)); then compose "$release_dir" "$rendered_env" up -d --no-build --pull never --remove-orphans controller || failed=1; fi
         if ((failed == 0)); then run_health_check "$release_dir" "$rendered_env" true || failed=1; fi
       fi
@@ -2663,6 +2698,10 @@ PY
     note "ROLLBACK_FAILED checkpoint=$checkpoint_dir"
     return 1
   fi
+  if [[ ${restored_state:-} != active ]]; then
+    observer_action prepare-storage "$rendered_env" "$release_dir" || note 'OBSERVER_PREPARATION_PENDING'
+  fi
+  sync_observer "$rendered_env" "$release_dir"
   note "ROLLBACK_RESTORED checkpoint=$checkpoint_dir"
 }
 
@@ -2851,6 +2890,10 @@ perform_check() {
   fi
   drift_count
   count=$DRIFT_COUNT
+  if ! observer_action check "$candidate_env" "$release_dir"; then
+    note 'DRIFT worker_observer'
+    count=$((count + 1))
+  fi
   if ((count > 0)); then
     note "CHECK_FAILED drift=$count"
     exit 3
@@ -2949,9 +2992,15 @@ perform_converge() {
     stage_manager_only
     return
   fi
+  if [[ -f "$rendered_env" ]] && ! observer_enabled "$candidate_env" \
+      && ! grep -Fxq "CI_FLEET_ENGINE_REF=$engine_ref" "$rendered_env"; then
+    observer_action check "$candidate_env" "$release_dir" || die 'apply observer disablement before changing the engine'
+  fi
   drift_count
   count=$DRIFT_COUNT
   if ((count == 0)); then
+    observer_action prepare "$candidate_env" "$release_dir" || die 'worker observer preparation failed'
+    sync_observer "$candidate_env" "$release_dir"
     note "NO_CHANGE controller=$controller_id config_ref=$config_ref engine_ref=$engine_ref state=$target_state"
     return
   fi
@@ -2963,6 +3012,7 @@ perform_converge() {
     install_release "$current_ref" "$releases_dir/$current_ref" 0 0
   fi
   install_release
+  observer_action prepare "$candidate_env" "$release_dir" || die 'worker observer preparation failed'
   if ! portable_managed_images "$candidate_env" "$release_dir"; then
     compose "$release_dir" "$candidate_env" config --quiet
   fi
@@ -3025,6 +3075,7 @@ perform_converge() {
     transaction_active=false
     trap on_term TERM
     if ((policy_status == 0)); then
+      sync_observer "$rendered_env" "$release_dir"
       if [[ ! -f "$release_dir/scripts/disk_admission_sample.py" ]]; then remove_disk_admission_export; fi
       note "CONVERGED mode=$mode controller=$controller_id config_ref=$config_ref engine_ref=$engine_ref state=$target_state"
       return
@@ -3054,6 +3105,7 @@ perform_converge() {
   if ! $build_before_drain; then build_candidate; fi
   activate_candidate
   transaction_active=false
+  sync_observer "$rendered_env" "$release_dir"
   if [[ ! -x "$release_dir/scripts/capacity-sample.sh" ]]; then remove_capacity_history; fi
   if [[ ! -f "$release_dir/scripts/disk_admission_sample.py" ]]; then remove_disk_admission_export; fi
   note "CONVERGED mode=$mode controller=$controller_id config_ref=$config_ref engine_ref=$engine_ref state=$target_state"
@@ -3136,6 +3188,11 @@ perform_uninstall() {
     )
   fi
   remove_systemd_units
+  if ! observer_action check "" "" >/dev/null 2>&1; then
+    # Keep installed identity available for a retry after core shutdown.
+    transaction_active=false
+    observer_action enable "" "" || die 'worker observer removal failed; rerun --uninstall after correcting the reported problem'
+  fi
   rm -f "$current_link" "$rendered_env" "$state_file"
   rm -rf -- "$state_root/health"
   rm -f "$manager_current"

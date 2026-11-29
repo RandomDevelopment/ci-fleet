@@ -58,6 +58,7 @@ make_checkpoint() { :; }
 drain_current() { :; }
 remove_inactive_managed_runners() { :; }
 remove_systemd_units() { :; }
+observer_action() { :; }
 note() { :; }
 rm() {
   if [[ ${fail_manager_removal:-false} == true && "$*" == "-f $manager_current" ]]; then return 1; fi
