@@ -3,6 +3,7 @@
   "capabilities": {
     "apt_cache": true,
     "capacity_telemetry": true,
+    "endpoint_observation_ui": true,
     "reproducible_managed_images": true,
     "portable_managed_image_ids": true,
     "docker_storage_retention": true,

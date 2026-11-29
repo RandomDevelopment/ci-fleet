@@ -1,0 +1,18 @@
+[Unit]
+Description=Publish allowlisted ci-fleet worker observations
+RequiresMountsFor=@RELEASE@ /var/lib/ci-fleet-observer
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -EsB @RELEASE@/scripts/endpoint_snapshot.py --controller @CONTROLLER@ --observer-group ci-fleet-observer
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+ReadWritePaths=/var/lib/ci-fleet-observer
+MemoryMax=384M
+TasksMax=24
+CPUQuota=25%
+TimeoutStartSec=25s
+TimeoutStopSec=5s

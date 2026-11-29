@@ -179,6 +179,8 @@ case "${1:-}" in
     elif [[ "$*" == *'.Config.Env'* ]]; then
       [[ -n "${FAKE_CONTROLLER_ENV_FILE:-}" && -f "$FAKE_CONTROLLER_ENV_FILE" ]] || exit 1
       cat "$FAKE_CONTROLLER_ENV_FILE"
+    elif [[ "$*" == *'.Mounts'* ]]; then
+      if [[ -f "$state.observer-mount" ]]; then printf 'bind %s/var/lib/ci-fleet-observer/private true\n' "${CI_FLEET_ROOT_PREFIX:?}"; fi
     elif [[ "$*" == *'org.opencontainers.image.revision'* ]]; then
       if [[ -n "${FAKE_CONTROLLER_PROVENANCE_FILE:-}" && -f "$FAKE_CONTROLLER_PROVENANCE_FILE" ]]; then cat "$FAKE_CONTROLLER_PROVENANCE_FILE"; else printf '%s\n' "${FAKE_ENGINE_REF:?}"; fi
     elif [[ "$*" == *'io.randomdevelopment.ci-fleet.network-cleanup-lock'* ]]; then
@@ -340,7 +342,7 @@ case "${1:-}" in
     command= env_file= compose_file= previous=
     for argument in "$@"; do
       [[ "$previous" != --env-file ]] || env_file=$argument
-      [[ "$previous" != -f ]] || compose_file=$argument
+      [[ "$previous" != -f || -n "$compose_file" ]] || compose_file=$argument
       case "$argument" in config|build|up|stop|pause|unpause|kill|down|logs|rm) command=$argument ;; esac
       previous=$argument
     done
@@ -352,6 +354,11 @@ case "${1:-}" in
     case "$command" in
       up)
         [[ -z ${FAKE_RUNNER_ON_RESTART:-} || ! -f "$FAKE_RUNNER_ON_RESTART" ]] || exit 52
+        if [[ " $* " == *'/deploy/compose.observer.yaml '* ]]; then
+          : >"$state.observer-mount"
+        else
+          rm -f "$state.observer-mount"
+        fi
         if grep -Fq 'target: /run/ci-fleet-disk-admission' "$compose_file"; then
           export_dir=${CI_FLEET_ROOT_PREFIX:?}/var/lib/ci-fleet/disk-admission
           if [[ -L "$export_dir" || ! -d "$export_dir" || $(stat -c '%u:%a' "$export_dir") != 0:700 ]]; then
@@ -517,6 +524,47 @@ if [[ -n "${FAKE_FAIL_CAPACITY_STOP_ONCE:-}" && -f "$FAKE_FAIL_CAPACITY_STOP_ONC
   exit 96
 fi
 [[ -z "${FAKE_TRANSACTION_LOG:-}" ]] || printf 'systemctl %s\n' "$*" >>"$FAKE_TRANSACTION_LOG"
+if [[ "$*" == *ci-fleet-observer* ]]; then
+  observer_systemd="${CI_FLEET_ROOT_PREFIX:?}/etc/systemd/system"
+  observer_boot_link() {
+    case "$1" in
+      *.socket) printf '%s/sockets.target.wants/%s\n' "$observer_systemd" "$1" ;;
+      *.timer) printf '%s/timers.target.wants/%s\n' "$observer_systemd" "$1" ;;
+    esac
+  }
+  case "$1" in
+    show)
+      case "$2" in
+        --property=FragmentPath)
+          if [[ -L "$observer_systemd/$4" ]]; then
+            readlink "$observer_systemd/$4"
+          elif [[ -f "$observer_systemd/.$4.active" && -f "${CI_FLEET_ROOT_PREFIX:?}/etc/ci-fleet/observer-units/$4" ]]; then
+            printf '%s/etc/ci-fleet/observer-units/%s\n' "$CI_FLEET_ROOT_PREFIX" "$4"
+          fi
+          ;;
+        --property=ActiveState) if [[ -f "$observer_systemd/.$4.active" ]]; then printf 'active\n'; else printf 'inactive\n'; fi ;;
+        --property=Listen) printf '127.0.0.1:80 (Stream)\n' ;;
+      esac
+      ;;
+    enable)
+      [[ -z "${FAKE_OBSERVER_FAIL_ENABLE:-}" ]] || exit 1
+      for unit in "${@:3}"; do
+        boot_link=$(observer_boot_link "$unit")
+        mkdir -p "${boot_link%/*}"
+        ln -sfn "$(readlink "$observer_systemd/$unit")" "$boot_link"
+        : >"$observer_systemd/.$unit.active"
+      done
+      ;;
+    stop)
+      [[ "${FAKE_OBSERVER_FAIL_STOP:-}" != "$2" ]] || exit 1
+      rm -f "$observer_systemd/.$2.active"
+      ;;
+    disable) rm -f "$(observer_boot_link "$2")" "$observer_systemd/$2" ;;
+    is-active) [[ -f "$observer_systemd/.$3.active" ]] || exit 1 ;;
+    is-failed) exit 1 ;;
+  esac
+  exit 0
+fi
 if [[ "${1:-}" == show && "${2:-}" == --property=LoadState && "${3:-}" == --value ]]; then
   if [[ -e "${CI_FLEET_ROOT_PREFIX:?}/etc/systemd/system/${4:?}" ]]; then printf 'loaded\n'; else printf 'not-found\n'; fi
   exit 0
@@ -4042,6 +4090,113 @@ expect_success "$retained_installer" --upgrade "${base_args[@]}" --ref "$ref_one
 grep -Fq 'CI_FLEET_POOL=trusted-ci' "$adopt_root/etc/ci-fleet/ci-fleet.env" || fail 'upgrade back from legacy did not restore the telemetry pool'
 # Continue configuration history from the exact commit just verified above.
 git -C "$config_repo" reset -q --hard "$ref_one"
+test_worker_observer_lifecycle() (
+  local access=$adopt_root/etc/ci-fleet/observer store=$adopt_root/var/lib/ci-fleet-observer
+  local active_ref enabled_ref disabled_ref output fail_disable=$tmp/fail-observer-disable-up
+  local release=$adopt_root/opt/ci-fleet/releases/$engine_ref
+  local -a authorize=(python3 -EsB "$release/scripts/install_worker_observer.py" authorize
+                      --root "$adopt_root" --release "$release" --controller example-ci-01)
+  export FAKE_COMPOSE_LOG=$tmp/observer-compose.log FAKE_SYSTEMCTL_LOG=$tmp/observer-systemctl.log
+  : >"$FAKE_COMPOSE_LOG"
+  [[ ! -e "$store" ]] || fail 'observer storage was prepared with no policy'
+  expect_success "$retained_installer" --check "${base_args[@]}" --ref "$ref_one" >/dev/null
+  install -d -m 0700 "$access"
+  python3 - "$config_repo" "$access" <<'PY'
+import json
+import os
+from pathlib import Path
+import secrets
+import sys
+
+config, access = map(Path, sys.argv[1:])
+evidence = config / "engine-rollout-evidence.json"
+value = json.loads(evidence.read_text())
+value["status_reporting_engine_capabilities"]["example-ci-01"]["endpoint_observation_ui"] = True
+evidence.write_text(json.dumps(value))
+fleet = config / "fleet.json"
+value = json.loads(fleet.read_text())
+value["controllers"]["example-ci-01"]["state"] = "active"
+fleet.write_text(json.dumps(value))
+os.umask(0o077)
+for name, content in {
+    "access.json": json.dumps({"backend_credential_file": "/etc/ci-fleet/observer/backend-bearer",
+                               "gateway_evidence_file": "/etc/ci-fleet/observer/gateway.json"}),
+    "gateway.json": json.dumps({"operator_access": "authenticated-authorized-https",
+                                "upstream": "loopback-backend-bearer",
+                                "client_authentication_headers": "stripped"}),
+    "backend-bearer": secrets.token_urlsafe(32),
+}.items():
+    with (access / name).open("x") as stream:
+        stream.write(content)
+PY
+  git -C "$config_repo" commit -qam 'fixture activate controller and review observer capability'
+  active_ref=$(git -C "$config_repo" rev-parse HEAD)
+  expect_success "$retained_installer" --upgrade "${base_args[@]}" --ref "$active_ref" >/dev/null
+  [[ -f "$FAKE_DOCKER_STATE" ]] || fail 'observer lifecycle fixture requires a running incumbent controller'
+  : >"$FAKE_COMPOSE_LOG"
+  jq '.controllers["example-ci-01"].endpoint_ui = {enabled: true, access_file: "/etc/ci-fleet/observer/access.json"}' \
+    "$config_repo/fleet.json" >"$tmp/observer-fleet.json"
+  mv "$tmp/observer-fleet.json" "$config_repo/fleet.json"
+  git -C "$config_repo" commit -qam 'fixture enable observer separately'
+  enabled_ref=$(git -C "$config_repo" rev-parse HEAD)
+
+  chmod 0644 "$access/gateway.json"
+  expect_failure 'worker observer preparation failed' "$retained_installer" --upgrade "${base_args[@]}" --ref "$enabled_ref"
+  ! grep -Eq '^(up|pause|stop)\|' "$FAKE_COMPOSE_LOG" || fail 'unsafe observer access changed the incumbent controller'
+  chmod 0600 "$access/gateway.json"
+  output=$(expect_success env FAKE_OBSERVER_FAIL_ENABLE=1 "$retained_installer" --upgrade "${base_args[@]}" --ref "$enabled_ref")
+  grep -Fxq 'OBSERVER_RECONCILIATION_PENDING' <<<"$output" || fail 'observer failure was not reported independently'
+  [[ -f "$FAKE_DOCKER_STATE" ]] || fail 'observer activation failure stopped the incumbent controller'
+  [[ -d "$store/private" ]] || fail 'observer activation failure removed the private history directory'
+  grep -Eq '^up\|.*compose.observer.yaml' "$FAKE_COMPOSE_LOG" || fail 'enabled controller lacks its private history mount'
+  expect_failure 'DRIFT worker_observer' "$retained_installer" --check "${base_args[@]}" --ref "$enabled_ref"
+
+  : >"$FAKE_COMPOSE_LOG"
+  expect_success "$retained_installer" --upgrade "${base_args[@]}" --ref "$enabled_ref" >/dev/null
+  expect_success "$retained_installer" --check "${base_args[@]}" --ref "$enabled_ref" >/dev/null
+  expect_success "${authorize[@]}" >/dev/null
+  expect_success "$retained_installer" --upgrade "${base_args[@]}" --ref "$enabled_ref" >/dev/null
+  ! grep -Eq '^(up|pause|stop)\|' "$FAKE_COMPOSE_LOG" || fail 'observer repair or idempotent apply restarted the controller'
+  [[ $(grep -c '^enable --now ci-fleet-observer.socket ci-fleet-observer-publish.timer$' "$FAKE_SYSTEMCTL_LOG") == 2 ]] \
+    || fail 'observer activation did not retry once and converge'
+  grep -Fq "/opt/ci-fleet/releases/$engine_ref/scripts/run_worker_observer.py example-ci-01" \
+    "$adopt_root/etc/ci-fleet/observer-units/ci-fleet-observer.service"
+  systemd-analyze verify "$adopt_root/etc/ci-fleet/observer-units/"ci-fleet-observer* \
+    || fail 'rendered observer units failed systemd verification'
+
+  touch "$store/private/records" "$store/exports/endpoint.json"
+  jq 'del(.controllers["example-ci-01"].endpoint_ui)' "$config_repo/fleet.json" >"$tmp/observer-fleet.json"
+  mv "$tmp/observer-fleet.json" "$config_repo/fleet.json"
+  git -C "$config_repo" commit -qam 'fixture disable observer'
+  disabled_ref=$(git -C "$config_repo" rev-parse HEAD)
+  : >"$fail_disable"
+  expect_failure 'ROLLBACK_RESTORED' env FAKE_FAIL_UP_ONCE="$fail_disable" "$retained_installer" --upgrade "${base_args[@]}" --ref "$disabled_ref"
+  [[ -e "$store/private/records" ]] || fail 'failed disablement discarded incumbent history'
+  rm -f "$adopt_root/etc/systemd/system/ci-fleet-observer.socket"
+  expect_success "$retained_installer" --upgrade "${base_args[@]}" --ref "$disabled_ref" >/dev/null
+  expect_success "$retained_installer" --check "${base_args[@]}" --ref "$disabled_ref" >/dev/null
+  expect_failure 'worker_observer_policy_inactive' "${authorize[@]}"
+  [[ ! -f "$adopt_root/etc/systemd/system/.ci-fleet-observer.socket.active" ]] \
+    || fail 'teardown left the already loaded observer listening after loss of its unit link'
+  [[ ! -L "$adopt_root/etc/systemd/system/sockets.target.wants/ci-fleet-observer.socket" ]] \
+    || fail 'teardown left the linked observer enabled at boot'
+  [[ ! -e "$store" && -f "$access/backend-bearer" ]] || fail 'disablement did not remove history and preserve operator credentials'
+  mv "$access/gateway.json" "$access/gateway.json.withheld"
+  expect_success "$retained_installer" --rollback >/dev/null
+  [[ -f "$FAKE_DOCKER_STATE.observer-mount" ]] || fail 'rollback could not restore the history mount without the gateway'
+  mv "$access/gateway.json.withheld" "$access/gateway.json"
+  expect_success "$retained_installer" --upgrade "${base_args[@]}" --ref "$enabled_ref" >/dev/null
+  expect_success "$retained_installer" --check "${base_args[@]}" --ref "$enabled_ref" >/dev/null
+  [[ ! -e "$store/private/records" ]] || fail 'rollback resurrected deleted observation history'
+  expect_failure 'worker observer removal failed' env FAKE_OBSERVER_FAIL_STOP=ci-fleet-observer.socket "$retained_installer" --uninstall
+  [[ -f "$adopt_root/var/lib/ci-fleet/install-state.json" ]] || fail 'uninstall lost the identity needed to retry observer removal'
+  expect_success "$retained_installer" --uninstall >/dev/null
+  [[ ! -e "$store" && -f "$access/access.json" ]] || fail 'uninstall did not remove observation data and preserve access policy'
+  expect_success "$installer" --install "${base_args[@]}" --ref "$ref_one" >/dev/null
+  git -C "$config_repo" reset -q --hard "$ref_one"
+  printf 'WORKER_OBSERVER_LIFECYCLE_OK\n'
+)
+test_worker_observer_lifecycle
 rollback_stop_ref=$(write_config active 2 2)
 export FAKE_FAIL_UP_ONCE=$tmp/rollback-stop-fail-up
 export FAKE_FAIL_CAPACITY_STOP_ONCE=$tmp/rollback-stop-failure

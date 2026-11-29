@@ -55,8 +55,9 @@ releases_dir=$repo_root/releases
 manager_releases=$repo_root/managers
 lock_file=$repo_root/installer.lock
 controller_id=example-ci-01
+engine_ref=1111111111111111111111111111111111111111
 touch "$state_file" "$rendered_env"
-printf 'CI_FLEET_RUNNER_IMAGE=fixture-runner\nCI_FLEET_CONTROLLER_IMAGE=fixture-controller\n' >"$candidate_env"
+printf 'CI_FLEET_ENGINE_REF=%s\nCI_FLEET_RUNNER_IMAGE=fixture-runner\nCI_FLEET_CONTROLLER_IMAGE=fixture-controller\n' "$engine_ref" >"$candidate_env"
 mkdir "$releases_dir" "$manager_releases"
 if [[ $scenario == *_runtime ]]; then
   ln -s "$releases_dir" "$current_link"
@@ -74,6 +75,8 @@ release_tree_permissions_trusted() { [[ $scenario == bytecode ]]; }
 install_release() { [[ $scenario == pending_checkpoint ]] || : >"$REPAIR_MARKER"; }
 install_manager() { : >"$REPAIR_MARKER"; }
 managed_image_ids_configured() { :; }
+observer_enabled() { return 1; }
+observer_action() { [[ $1 == prepare ]]; }
 drift_count() {
   [[ $scenario == pending_checkpoint || $scenario == candidate_preparation ]] || die 'fixture-sensitive-value'
   DRIFT_COUNT=1

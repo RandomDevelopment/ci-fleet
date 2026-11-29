@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 import secrets
 import socket
-from socketserver import ThreadingTCPServer
+from socketserver import BaseServer, ThreadingTCPServer
 from threading import BoundedSemaphore, Lock
 import time
 from urllib.parse import parse_qsl
@@ -215,8 +215,7 @@ class ObserverServer(ThreadingTCPServer):
         if (listener.family != socket.AF_INET or listener.getsockname()[0] != "127.0.0.1"
                 or not listener.getsockopt(socket.SOL_SOCKET, socket.SO_ACCEPTCONN)):
             raise ValueError("invalid_listener")
-        super().__init__(listener.getsockname(), None, bind_and_activate=False)
-        self.socket.close()
+        BaseServer.__init__(self, listener.getsockname(), None)
         self.socket = listener
         self.observer = observer
         self.connections = BoundedSemaphore(MAX_CONNECTIONS)

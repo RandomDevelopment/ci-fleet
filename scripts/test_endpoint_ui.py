@@ -1,13 +1,19 @@
 """Exercise the worker observer over HTTP against protected temporary exports."""
 
 from contextlib import closing
+import grp
 from http.client import HTTPConnection
 import json
 import os
 from pathlib import Path
+import secrets
+import shutil
 import socket
+import subprocess
+import sys
 import tempfile
 from threading import Thread
+import time
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -17,9 +23,106 @@ import endpoint_jobs as jobs
 import endpoint_snapshot as snapshot
 import endpoint_snapshot_store as store
 import endpoint_ui as ui
+import install_worker_observer as installation
 from endpoint_views import time_text
 from test_endpoint_jobs import GEN, GEN2, HEADERS, SCALE, active, frame, state, terminal
 from test_endpoint_snapshot import BEARER, CONTROLLER, NOW, documents
+
+
+class PackagedWorkerObserverTests(unittest.TestCase):
+    def test_port_conflict_rejects_activation_without_changing_a_listener(self):
+        observer = installation.Installation(Path("/"))
+        with patch.object(observer, "unit_ownership", return_value=False), \
+                patch.object(observer, "boot_link", return_value=None), \
+                patch.object(installation.socket, "socket") as socket_factory, \
+                patch.object(installation, "systemctl") as systemctl:
+            probe = socket_factory.return_value
+            probe.bind.side_effect = OSError("occupied")
+            with self.assertRaisesRegex(ValueError, "observer_loopback_port_unavailable"):
+                observer.available_port()
+            probe.bind.assert_called_once_with(("127.0.0.1", 80))
+            probe.close.assert_called_once()
+            systemctl.assert_not_called()
+
+    def test_unprivileged_launcher_serves_existing_views_and_exports(self):
+        with tempfile.TemporaryDirectory() as directory, closing(socket.socket()) as listener:
+            root = Path(directory)
+            root.chmod(0o755)
+            gid = grp.getgrnam("nogroup").gr_gid
+            package = root / "release/scripts"
+            shutil.copytree(Path(ui.__file__).parent, package, ignore=shutil.ignore_patterns("__pycache__"))
+            base = root / "observer"
+            for path in (base, base / "exports"):
+                path.mkdir(mode=0o750)
+                os.chown(path, 0, gid)
+                path.chmod(0o750)
+            private = base / "private"
+            private.mkdir(mode=0o700)
+            (private / "records").write_text("fixture private data")
+            store.publish_endpoint(base, snapshot.build_snapshot(CONTROLLER, documents(), {}, now=NOW), gid)
+            now = int(time.time())
+            job = dict(terminal(), last_observed_at=now - 2, completion_observed_at=now - 2, finished_at=now - 4)
+            result = jobs.projection({**state(1, GEN), "record_count": 1}, frame(job), now)
+            with store.publication_lock(base, gid) as fd:
+                store.publish_jobs(base, result, gid, directory_fd=fd)
+
+            credentials = root / "credentials"
+            credentials.mkdir(mode=0o700)
+            os.chown(credentials, 65534, gid)
+            bearer = secrets.token_urlsafe(32)
+            credential = credentials / "backend-bearer"
+            credential.write_text(bearer, encoding="ascii")
+            os.chown(credential, 65534, gid)
+            credential.chmod(0o400)
+            listener.bind(("127.0.0.1", 0))
+            listener.listen()
+            address = listener.getsockname()
+            child = """
+import os
+from pathlib import Path
+import sys
+sys.path.insert(0, sys.argv[1])
+from run_worker_observer import main
+os.dup2(int(sys.argv[2]), 3)
+os.setgroups([int(sys.argv[3])])
+os.setgid(65532)
+os.setuid(65534)
+os.environ.update(LISTEN_PID=str(os.getpid()), LISTEN_FDS="1", CREDENTIALS_DIRECTORY=sys.argv[6])
+base = Path(sys.argv[4])
+assert not os.access(base / "private/records", os.R_OK)
+raise SystemExit(main(sys.argv[7], base=base, group="nogroup", port=int(sys.argv[5])))
+"""
+            with subprocess.Popen(
+                [sys.executable, "-EsB", "-c", child, str(package), str(listener.fileno()), str(gid),
+                 str(base), str(address[1]), str(credentials), CONTROLLER], pass_fds=(listener.fileno(),),
+                stderr=subprocess.PIPE,
+            ) as process:
+                listener.close()
+                try:
+                    def request(path, headers, method="GET"):
+                        with closing(HTTPConnection(*address, timeout=5)) as connection:
+                            connection.request(method, path, headers=headers)
+                            response = connection.getresponse()
+                            return response.status, response.read()
+
+                    self.assertEqual(request("/", {"X-Forwarded-User": "operator"})[0], 401)
+                    headers = {"Authorization": "Bearer " + bearer}
+                    for route, title in {"/": b"Overview", "/jobs": b"Jobs", "/health": b"Health",
+                                         "/configuration": b"Configuration", "/enrollment": b"Enrollment"}.items():
+                        status, page = request(route, headers)
+                        self.assertEqual(status, 200)
+                        self.assertIn(b"<h1>" + title + b"</h1>", page)
+                    for asset in ("/worker.css", "/worker.js"):
+                        self.assertEqual(request(asset, headers), (200, (package / "endpoint_ui_assets" / asset[1:]).read_bytes()))
+                    self.assertEqual(json.loads(request("/api/v1/endpoint", headers)[1])["controller"], CONTROLLER)
+                    self.assertEqual(len(json.loads(request("/api/v1/jobs", headers)[1])["records"]), 1)
+                    self.assertEqual(request("/jobs", headers, "POST")[0], 405)
+                    self.assertEqual(request("/private/records", headers)[0], 404)
+                finally:
+                    if process.poll() is None:
+                        process.terminate()
+                    _, errors = process.communicate(timeout=5)
+                    self.assertEqual(errors, b"")
 
 
 class WorkerObserverTests(unittest.TestCase):
@@ -97,7 +200,7 @@ class WorkerObserverTests(unittest.TestCase):
         self.assertEqual(self.json("/api/v1/diagnostics"), (404, {"error": "not_found"}))
 
         for _ in range(ui.MAX_HANDLERS):
-            self.assertTrue(self.server.handlers.acquire(blocking=False))
+            self.assertTrue(self.server.handlers.acquire(timeout=5))
             self.addCleanup(self.server.handlers.release)
         self.assertEqual(self.request(headers={})[0], 401)
         self.assertEqual(self.json("/api/v1/endpoint"), (503, {"error": "observer_busy"}))

@@ -48,6 +48,22 @@ def docker_network_policy() -> dict:
 
 
 class DesiredStateTests(unittest.TestCase):
+    def test_worker_observation_needs_reviewed_policy_and_engine_support(self):
+        value = config()
+        controller = value["controllers"]["example-ci-01"]
+        flag = "CI_FLEET_ENDPOINT_UI_ENABLED"
+        capabilities = load_engine_capabilities(ROOT / "engine-capabilities.json")
+        self.assertNotIn(flag, self.render(value, capabilities)[0])
+        controller["endpoint_ui"] = {"enabled": True, "access_file": "/etc/ci-fleet/observer/access.json"}
+        with self.assertRaisesRegex(DesiredStateError, "observation capability"):
+            self.render(value, capabilities - {"endpoint_observation_ui"})
+        environment, _ = self.render(value, capabilities)
+        self.assertEqual(environment[flag], "1")
+        self.assertNotIn(controller["endpoint_ui"]["access_file"], environment.values())
+        controller["endpoint_ui"]["enabled"] = 1
+        with self.assertRaisesRegex(DesiredStateError, "explicit enablement"):
+            self.render(value, capabilities)
+
     def test_storage_retention_requires_exclusive_admission_and_engine_support(self):
         value = config()
         controller = value["controllers"]["example-ci-01"]

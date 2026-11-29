@@ -150,6 +150,12 @@ the engine and active evidence. Enabling required delivery requires both
 `status_reporting_config` and `required_status_reporting` to be `true` in the
 previous integrated active record.
 
+The initializer also omits `endpoint_ui`. The optional worker observer uses the
+same pending and active evidence sequence with `endpoint_observation_ui: true`.
+Apply the field in a later commit after verifying the selected runtime and
+preparing protected gateway access. Remove the policy and apply that change
+before an unsupported downgrade. See the [worker observer runbook](https://github.com/RandomDevelopment/ci-fleet/blob/main/docs/WORKER-VIEWS.md#enable-and-check-the-observer).
+
 For image-free manager bootstrap, retain incumbent active evidence and the
 matching pending records through manager staging and image-policy introduction.
 Each controller needs an explicit incumbent runtime record before staging, even

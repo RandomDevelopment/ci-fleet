@@ -118,6 +118,14 @@ current evidence. The selected engine must advertise `docker_network_policy_conf
 `docker_default_bridge_cidr_config`. Remove unsupported fields before selecting
 an older engine through its own reviewed pending-evidence sequence.
 
+The optional `endpoint_ui` block enables the [worker observer](WORKER-VIEWS.md#enable-and-check-the-observer).
+It requires image-enforced desired state and `endpoint_observation_ui: true`
+in the selected engine and its active capability evidence. Stage and promote
+the capability with the existing pending and active sidecars. Enable the
+observer in a later commit after verifying the active runtime and preparing
+the host-local gateway access files. A new controller starts without UI
+policy. Remove the block and apply the change before an unsupported downgrade.
+
 This accepted phase permits the executable policy stage to own Docker's
 `default-address-pools` key and, only when configured, its `bip` key. The stage
 records each prior key's presence and value in the existing root-only checkpoint,

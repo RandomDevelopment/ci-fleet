@@ -1,0 +1,12 @@
+[Unit]
+Description=Loopback listener for the ci-fleet worker observer
+RequiresMountsFor=@RELEASE@
+
+[Socket]
+ExecStartPre=/usr/bin/python3 -EsB @RELEASE@/scripts/install_worker_observer.py authorize --root / --release @RELEASE@ --controller @CONTROLLER@
+ListenStream=127.0.0.1:80
+Accept=no
+Backlog=32
+
+[Install]
+WantedBy=sockets.target

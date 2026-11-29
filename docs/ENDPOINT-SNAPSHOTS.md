@@ -99,8 +99,8 @@ activity. A later session can prove jobs it observes directly. It cannot
 recover missing events. Runner exit leaves an unknown result, and a
 recovered runner can have an unknown job association.
 
-The privileged publication command uses the existing export lock. Run it on
-the observer's 30-second cadence when #122 prepares the service. The jobs
+The privileged publication command uses the existing export lock. The optional
+worker observer timer starts it every 30 seconds. The jobs
 source reports the listener's successful poll time and separately timestamps
 the publisher's check. The publisher verifies the private records file and
 the controller's lifetime writer lock before accepting listener liveness.

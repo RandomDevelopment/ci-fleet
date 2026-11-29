@@ -107,6 +107,15 @@
         "min_runners": {"const": 0},
         "max_runners": {"type": "integer", "minimum": 1},
         "runner_resources": {"$ref": "#/$defs/runner_resources"},
+        "endpoint_ui": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["enabled", "access_file"],
+          "properties": {
+            "enabled": {"const": true},
+            "access_file": {"const": "/etc/ci-fleet/observer/access.json"}
+          }
+        },
         "docker_storage_retention": {
           "type": "object",
           "additionalProperties": false,

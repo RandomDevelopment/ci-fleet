@@ -3,8 +3,8 @@
 The ordinary-CI worker UI reads the protected `endpoint.json` and `jobs.json`
 exports described in the [worker snapshot contract](ENDPOINT-SNAPSHOTS.md).
 The [endpoint UI design](ENDPOINT-UI-DESIGN.md) defines the access and
-isolation boundary. Packaging, gateway integration, and live acceptance
-are tracked in [#122](https://github.com/RandomDevelopment/ci-fleet/issues/122).
+isolation boundary. The managed worker installer can enable the packaged
+observer after capability rollout and gateway preparation.
 
 ## What the views show
 
@@ -47,8 +47,8 @@ unknown observations. A missing metric does not show as zero or passed.
 
 `scripts/endpoint_ui.py` takes a validated `SnapshotReader` through
 `WorkerObserver(reader)`. `ObserverServer(listener, observer)` owns an
-already listening IPv4 loopback socket. The caller owns provisioning and
-activation under #122. The observer reads only the existing export reader
+already listening IPv4 loopback socket. The installed launcher takes that
+socket from systemd. The observer reads only the existing export reader
 and its bundled static assets. It does not use Docker, host probes, or
 private job history.
 
@@ -81,11 +81,102 @@ explains when focus pauses refresh. It resumes when focus leaves, subject
 to a five-second minimum between requests and the failure backoff. Browser
 polling uses the published files at their existing producer cadences.
 
+## Enable and check the observer
+
+Follow the [schema-v3 rollout sequence](DESIRED-STATE.md#schema-v3). After
+verifying the selected runtime, include `endpoint_observation_ui: true`
+in its integrated capability evidence. In a later reviewed commit, add
+this block to the controller in `fleet.json`.
+
+```json
+{
+  "endpoint_ui": {
+    "enabled": true,
+    "access_file": "/etc/ci-fleet/observer/access.json"
+  }
+}
+```
+
+Before applying that commit, arrange an independently approved HTTPS
+gateway for fleet operators. It must authorize access to all metadata on
+the endpoint, strip incoming authentication and identity headers, and
+inject its separate backend bearer on every request to `127.0.0.1:80`.
+It must keep the bearer out of responses and logs. Gateway provisioning
+and configuration belong to the gateway operator.
+
+Have the authorized credential process prepare `/etc/ci-fleet/observer`
+with root ownership, mode `0700`, and no ACLs. Provision the backend
+bearer as described in [Secrets](SECRETS.md#endpoint-observer-access).
+Use root-owned mode-`0600` files with no ACLs for the bearer and both JSON
+files. `access.json` contains these fixed references.
+
+```json
+{
+  "backend_credential_file": "/etc/ci-fleet/observer/backend-bearer",
+  "gateway_evidence_file": "/etc/ci-fleet/observer/gateway.json"
+}
+```
+
+Record these assertions in `gateway.json` only after verifying the approved
+gateway. Keep gateway configuration and the evidence supporting the assertions
+under the gateway's own access controls.
+
+```json
+{
+  "operator_access": "authenticated-authorized-https",
+  "upstream": "loopback-backend-bearer",
+  "client_authentication_headers": "stripped"
+}
+```
+
+Use the normal worker [`--upgrade` and `--check` commands](DESIRED-STATE.md#check-upgrade-roll-back-and-remove)
+with the reviewed configuration commit. An unsafe or missing access file,
+unexpected unit, or occupied port blocks preparation before controller
+activation. The installer leaves an incumbent listener in place. Once CI
+converges, the installer enables `ci-fleet-observer.socket` and
+`ci-fleet-observer-publish.timer`. Before every bind, including on reboot,
+the socket checks committed desired state and the protected access files.
+That check works during a Docker outage. The snapshot publisher runs separately
+from the browser-facing process. Only the controller mounts the private
+job-history directory. The browser-facing process gets the allowlisted
+exports and its systemd credential.
+
+If the installer reports `OBSERVER_RECONCILIATION_PENDING`, the controller
+transaction has finished and the observer needs repair. Check the two
+units with `systemctl status ci-fleet-observer.socket ci-fleet-observer-publish.timer`.
+Check `ci-fleet-observer.service` and `ci-fleet-observer-publish.service`
+for service failures. Run `--upgrade` again with the same reviewed commit
+to finish observer reconciliation. A repeat apply can repair the observer
+without restarting a matching controller. The installer requires Docker.
+During a Docker outage, use the gateway and compare the timestamps under
+[What the views show](#what-the-views-show).
+
+To rotate the bearer, replace the protected observer file through the
+authorized credential process and restart `ci-fleet-observer.service` with
+the observer socket active. Then update the gateway's copy. Requests with
+the old bearer fail after the observer restarts. A temporary observation
+outage during rotation is expected.
+
+Remove the entire `endpoint_ui` block in a reviewed commit and apply it
+before selecting an older engine that lacks the capability. Committed
+disablement and uninstall stop the listener and publisher and remove the
+observer's exports and private history. Access files, credentials and
+controller recovery checkpoints remain. If observer removal fails during
+uninstall, fix the reported problem and run `--uninstall` again. The
+installer retains controller identity until it can finish cleanup.
+Rolling back to an enabled
+configuration starts observation again with an empty history if the
+previous disablement removed it. Revoking credentials is a separate step.
+
+The [Docker daemon](ARCHITECTURE.md#responsibility-boundaries) remains a
+shared trust boundary. Jobs with host-root-equivalent Docker access can
+bypass host permissions.
+
 ## Verification
 
 Run `python3 scripts/test_endpoint_ui.py` for protected temporary export
 and HTTP integration tests. The `endpoint-ui` group in
 [local validation](LOCAL-VALIDATION.md) records test durations and output.
-Gateway authentication, service activation, loopback port conflicts,
-installation lifecycle, and outage tests on an approved worker remain part
-of #122.
+The controller installer fixture covers enabled and disabled lifecycle,
+retry, rollback, and removal. Live gateway and outage acceptance and
+production activation remain in [#122](https://github.com/RandomDevelopment/ci-fleet/issues/122).
