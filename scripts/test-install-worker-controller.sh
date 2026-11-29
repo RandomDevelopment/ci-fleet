@@ -4092,7 +4092,7 @@ grep -Fq 'CI_FLEET_POOL=trusted-ci' "$adopt_root/etc/ci-fleet/ci-fleet.env" || f
 git -C "$config_repo" reset -q --hard "$ref_one"
 test_worker_observer_lifecycle() (
   local access=$adopt_root/etc/ci-fleet/observer store=$adopt_root/var/lib/ci-fleet-observer
-  local enabled_ref disabled_ref output fail_disable=$tmp/fail-observer-disable-up
+  local active_ref enabled_ref disabled_ref output fail_disable=$tmp/fail-observer-disable-up
   local release=$adopt_root/opt/ci-fleet/releases/$engine_ref
   local -a authorize=(python3 -EsB "$release/scripts/install_worker_observer.py" authorize
                       --root "$adopt_root" --release "$release" --controller example-ci-01)
@@ -4113,6 +4113,10 @@ evidence = config / "engine-rollout-evidence.json"
 value = json.loads(evidence.read_text())
 value["status_reporting_engine_capabilities"]["example-ci-01"]["endpoint_observation_ui"] = True
 evidence.write_text(json.dumps(value))
+fleet = config / "fleet.json"
+value = json.loads(fleet.read_text())
+value["controllers"]["example-ci-01"]["state"] = "active"
+fleet.write_text(json.dumps(value))
 os.umask(0o077)
 for name, content in {
     "access.json": json.dumps({"backend_credential_file": "/etc/ci-fleet/observer/backend-bearer",
@@ -4125,7 +4129,11 @@ for name, content in {
     with (access / name).open("x") as stream:
         stream.write(content)
 PY
-  git -C "$config_repo" commit -qam 'fixture review observer capability'
+  git -C "$config_repo" commit -qam 'fixture activate controller and review observer capability'
+  active_ref=$(git -C "$config_repo" rev-parse HEAD)
+  expect_success "$retained_installer" --upgrade "${base_args[@]}" --ref "$active_ref" >/dev/null
+  [[ -f "$FAKE_DOCKER_STATE" ]] || fail 'observer lifecycle fixture requires a running incumbent controller'
+  : >"$FAKE_COMPOSE_LOG"
   jq '.controllers["example-ci-01"].endpoint_ui = {enabled: true, access_file: "/etc/ci-fleet/observer/access.json"}' \
     "$config_repo/fleet.json" >"$tmp/observer-fleet.json"
   mv "$tmp/observer-fleet.json" "$config_repo/fleet.json"
@@ -4138,7 +4146,8 @@ PY
   chmod 0600 "$access/gateway.json"
   output=$(expect_success env FAKE_OBSERVER_FAIL_ENABLE=1 "$retained_installer" --upgrade "${base_args[@]}" --ref "$enabled_ref")
   grep -Fxq 'OBSERVER_RECONCILIATION_PENDING' <<<"$output" || fail 'observer failure was not reported independently'
-  [[ -f "$FAKE_DOCKER_STATE" && -d "$store/private" ]] || fail 'observer activation failure affected controller or history preparation'
+  [[ -f "$FAKE_DOCKER_STATE" ]] || fail 'observer activation failure stopped the incumbent controller'
+  [[ -d "$store/private" ]] || fail 'observer activation failure removed the private history directory'
   grep -Eq '^up\|.*compose.observer.yaml' "$FAKE_COMPOSE_LOG" || fail 'enabled controller lacks its private history mount'
   expect_failure 'DRIFT worker_observer' "$retained_installer" --check "${base_args[@]}" --ref "$enabled_ref"
 
