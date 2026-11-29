@@ -4,7 +4,6 @@ set +x
 export PYTHONDONTWRITEBYTECODE=1
 
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
-observer_installer=$(readlink -f "$repo_root/scripts/install_worker_observer.py")
 mode=
 config_repo=
 engine_repository=RandomDevelopment/ci-fleet
@@ -3211,6 +3210,8 @@ if [[ "$mode" == policy-action ]]; then
 else
   require_commands
 fi
+# Rollback and uninstall can change the manager pointer during this invocation.
+observer_installer=$(readlink -f "$repo_root/scripts/install_worker_observer.py")
 # Later paths can write lock, adoption, runtime, manager, or recovery state.
 transaction_started=true
 if [[ -n ${CI_FLEET_INSTALLER_LOCK_FD:-} ]]; then
