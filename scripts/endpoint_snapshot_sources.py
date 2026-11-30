@@ -267,7 +267,7 @@ def _diagnostic_file(root: Path, *, cleanup: bool = False) -> dict:
     directory = root / ("var/lib/ci-fleet" if cleanup else "run/lock/ci-fleet/diagnostics")
     filename = "cleanup-diagnostic.json" if cleanup else "diagnostics.json"
     try:
-        fd = store._open_directory(directory, sticky_paths=(Path("/tmp"), root / "run/lock"))
+        fd = store._open_directory(directory, sticky_directory=root / "run/lock")
     except OSError as error:
         raise store._os_error(error) from None
     try:
