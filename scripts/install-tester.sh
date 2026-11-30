@@ -515,8 +515,9 @@ observer_boot_link() {
 check_observer_lock_rule() {
   if [[ -e $tmpfiles_dir || -L $tmpfiles_dir ]]; then secure_dir "$tmpfiles_dir" 755; fi
   if [[ -e $observer_lock_rule || -L $observer_lock_rule ]]; then
-    protected_file "$observer_lock_rule" 644 && cmp -s "$observer_lock_rule" "$observer/host/systemd/$observer_lock_conf" ||
+    if ! protected_file "$observer_lock_rule" 644 || ! cmp -s "$observer_lock_rule" "$observer/host/systemd/$observer_lock_conf"; then
       die 'unmanaged tester observer tmpfiles rule'
+    fi
   fi
   if [[ -e $observer_lock_rule.new || -L $observer_lock_rule.new ]]; then
     protected_file "$observer_lock_rule.new" 644 || die 'unsafe staged tester observer tmpfiles rule'
