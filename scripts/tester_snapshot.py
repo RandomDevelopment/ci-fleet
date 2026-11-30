@@ -23,6 +23,7 @@ ID = re.compile(r"[a-z0-9][a-z0-9-]{0,62}")
 REVISION = re.compile(r"[0-9a-f]{40}")
 DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 BEARER = re.compile(rb"[A-Za-z0-9_-]{43}")
+INVOCATION = re.compile(r"(?!0{32})[0-9a-f]{32}")
 OPERATIONS = ("converge", "reset", "remove", "cleanup")
 MAINTENANCE = ("health", "cleanup")
 UNIT_STATES = {"active", "inactive", "failed", "activating", "deactivating", "unknown"}
@@ -106,12 +107,17 @@ def recovery(state):
 @contextmanager
 def shared_locks(root):
     with ExitStack() as stack:
-        directory = store._open_directory(root / LOCKS.relative_to("/"))
+        lockdir = root / LOCKS.relative_to("/")
+        directory = store._open_directory(lockdir, sticky_directory=lockdir.parent)
         stack.callback(os.close, directory)
+        metadata = os.fstat(directory)
+        require(metadata.st_uid == store.OWNER_UID and metadata.st_mode & 0o777 == 0o755)
+        store._no_acl(directory, "unsafe_path")
         for name in ("lifecycle.lock", "runtime.lock"):
             descriptor = os.open(name, store.READ_FLAGS, dir_fd=directory)
             stack.callback(os.close, descriptor)
             store._regular(os.fstat(descriptor), modes=(0o600,), max_bytes=0)
+            store._no_acl(descriptor, "unsafe_file")
             fcntl.flock(descriptor, fcntl.LOCK_SH | fcntl.LOCK_NB)
         yield
 
@@ -141,17 +147,17 @@ def read_environment(path, now):
             "expires_at": expiry, "declared_route": "approved_loopback", "observation": None}
 
 
-def health(path, evidence, revision, boot, health_after, now):
-    if revision is None or boot is None or health_after is None:
+def health(path, evidence, revision, boot, invocation, health_after, now):
+    if revision is None or boot is None or invocation is None:
         return None
     try:
-        observed, observed_boot, recorded_by, identity, status, route = protected(
+        observed, observed_boot, docker_invocation, recorded_by, identity, status, route = protected(
             evidence / f"health.{path.stem}", 512).splitlines()
         observed = unix(observed)
         # This is the same stat identity that the runtime recorded for this state file.
         actual = subprocess.run(["stat", "-c", "%d:%i:%y:%z", path], check=True, capture_output=True,
                                 text=True, timeout=1, env={"LC_ALL": "C", "TZ": "UTC"}).stdout.strip()
-        require(observed_boot == boot and recorded_by == revision and identity == actual)
+        require(observed_boot == boot and docker_invocation == invocation and recorded_by == revision and identity == actual)
         require(health_after <= observed <= now and status in {"running", "unhealthy"} and
                 route in {"reachable", "unreachable"} and (status != "running" or route == "reachable"))
         return {"observed_at": observed, "health": "healthy" if status == "running" else status,
@@ -212,11 +218,12 @@ def collect(root, now):
     state = root / STATE.relative_to("/")
     evidence = state / "observation"
     environments = state / "environments"
-    docker = unit_properties("docker.service", "ActiveState", "ActiveEnterTimestamp")
+    docker = unit_properties("docker.service", "ActiveState", "InvocationID")
     docker_state = unit_state(docker)
-    docker_since = unit_time(docker.get("ActiveEnterTimestamp", "")) if docker_state == "active" else None
+    invocation = docker.get("InvocationID")
+    if docker_state != "active" or not matches(INVOCATION, invocation):
+        invocation = None
     health_service, last_health_start = maintenance("health", now)
-    health_after = max(docker_since + 1, last_health_start or 0) if docker_since is not None else None
     try:
         boot = (root / "proc/sys/kernel/random/boot_id").read_text().strip()
     except OSError:
@@ -234,12 +241,14 @@ def collect(root, now):
             if pending == "none_recorded":
                 snapshot["tester_revision"] = revision
             snapshot["operations"] = {name: operation(evidence, name, now) for name in OPERATIONS}
-            descriptor = store._open_directory(environments)
-            with os.scandir(descriptor) as entries:
-                try:
+            try:
+                with ExitStack() as stack:
+                    descriptor = store._open_directory(environments)
+                    stack.callback(os.close, descriptor)
                     metadata = os.fstat(descriptor)
                     require(metadata.st_uid == store.OWNER_UID and metadata.st_mode & 0o777 == 0o700)
                     store._no_acl(descriptor, "unsafe_path")
+                    entries = stack.enter_context(os.scandir(descriptor))
                     snapshot["inventory"] = "available"
                     for index, entry in enumerate(entries):
                         if index >= 4 * MAX_ENVIRONMENTS:
@@ -250,15 +259,15 @@ def collect(root, now):
                         try:
                             path = environments / entry.name
                             row = read_environment(path, now)
-                            if pending == "none_recorded" and health_after is not None:
-                                row["observation"] = health(path, evidence, revision, boot,
-                                                            max(health_after, row["recorded_at"]), now)
+                            if pending == "none_recorded":
+                                row["observation"] = health(path, evidence, revision, boot, invocation,
+                                                            max(last_health_start or 0, row["recorded_at"]), now)
                             require(len(snapshot["environments"]) < MAX_ENVIRONMENTS)
                             snapshot["environments"].append(row)
                         except (OSError, ValueError):
                             snapshot["inventory"] = "incomplete"
-                finally:
-                    os.close(descriptor)
+            except (OSError, ValueError):
+                snapshot["inventory"] = "incomplete" if snapshot["environments"] else "unavailable"
     except (OSError, ValueError):
         pending = recovery(state)
         snapshot["recovery"] = pending if pending.endswith("_pending") else "unknown"

@@ -68,6 +68,7 @@ units=("${services[@]}" "${timers[@]}")
 tmpfiles_conf=ci-fleet-tester-lock.conf
 tmpfiles_dir=$(root_path /usr/lib/tmpfiles.d)
 observer=$opt_dir/observer
+observer_stage=$opt_dir/.observer-staging
 observer_store=$(root_path /var/lib/ci-fleet-tester-observer)
 observer_evidence=$state_root/observation
 observer_socket=ci-fleet-tester-observer.socket
@@ -478,36 +479,45 @@ observer_present() {
 }
 
 check_observer_units() {
-  local unit expected fragment boot
+  local unit expected fragment boot owned
   for unit in "${observer_units[@]}"; do
     expected=$observer/host/systemd/$unit
+    owned=false
     if [[ -e $systemd_dir/$unit || -L $systemd_dir/$unit ]]; then
       [[ -L $systemd_dir/$unit && $(readlink "$systemd_dir/$unit") == "$expected" ]] ||
         die "unmanaged tester observer unit: $unit"
+      owned=true
     fi
     fragment=$(systemctl show --property=FragmentPath --value "$unit") || die "cannot inspect observer unit: $unit"
-    [[ -z $fragment || $fragment == "$expected" || $fragment == "$systemd_dir/$unit" && -L $fragment ]] ||
+    [[ -z $fragment || $fragment == "$expected" ||
+       $fragment == "$systemd_dir/$unit" && ( $owned == true || -f $expected ) ]] ||
       die "unmanaged tester observer fragment: $unit"
-    case $unit in
-      *.socket) boot=$systemd_dir/sockets.target.wants/$unit ;;
-      *.timer) boot=$systemd_dir/timers.target.wants/$unit ;;
-      *) continue ;;
-    esac
-    if [[ -e $boot || -L $boot ]]; then
+    [[ -z $fragment ]] || owned=true
+    boot=$(observer_boot_link "$unit")
+    if [[ -n $boot && ( -e $boot || -L $boot ) ]]; then
       [[ -L $boot && ( $(readlink "$boot") == "$expected" || $(readlink "$boot") == "$systemd_dir/$unit" ) ]] ||
         die "unmanaged tester observer enablement: $unit"
+      owned=true
     fi
+    if [[ $owned == true ]]; then printf '%s\n' "$unit"; fi
   done
 }
 
+observer_boot_link() {
+  case $1 in
+    *.socket) printf '%s/sockets.target.wants/%s\n' "$systemd_dir" "$1" ;;
+    *.timer) printf '%s/timers.target.wants/%s\n' "$systemd_dir" "$1" ;;
+  esac
+}
+
 enable_observer() {
-  local active stage=$opt_dir/.observer-staging unit entry gid members properties
+  local active stage=$observer_stage unit entry gid members properties
   local payload=(scripts/tester_observer.py scripts/tester_observer.css scripts/tester_snapshot.py
     scripts/endpoint_snapshot_store.py scripts/observer_http.py)
   for unit in "${observer_units[@]}"; do payload+=("host/systemd/$unit"); done
   reject_other_roles
   reject_unit_dropins "${observer_units[@]}"
-  check_observer_units
+  check_observer_units >/dev/null
   reject_git_replacements
   active=$(installed_revision) || die 'install a reviewed tester release before enabling observation'
   [[ $active == "$ref" && $(GIT_NO_REPLACE_OBJECTS=1 git -C "$repo_root" rev-parse 'HEAD^{commit}') == "$ref" ]] ||
@@ -571,15 +581,21 @@ enable_observer() {
 }
 
 disable_observer() {
-  local unit
-  check_observer_units
-  if [[ -L $systemd_dir/$observer_socket ]]; then systemctl disable --now "$observer_socket"; fi
-  if [[ -L $systemd_dir/$observer_timer ]]; then systemctl disable --now "$observer_timer"; fi
-  for unit in "${observer_units[@]:2}"; do
-    if [[ -L $systemd_dir/$unit ]]; then systemctl stop "$unit"; fi
+  local managed unit state boot
+  managed=$(check_observer_units)
+  while IFS= read -r unit; do
+    [[ -n $unit ]] || continue
+    systemctl stop "$unit" || :
+    state=$(systemctl show --property=ActiveState --value "$unit") || die "cannot inspect observer unit: $unit"
+    [[ $state == inactive || $state == failed ]] || die "tester observer unit is still running: $unit"
+  done <<<"$managed"
+  for unit in "${observer_units[@]}"; do
+    boot=$(observer_boot_link "$unit")
+    if [[ -n $boot ]]; then rm -f -- "$boot"; fi
+    rm -f -- "$systemd_dir/$unit"
   done
-  for unit in "${observer_units[@]}"; do rm -f -- "$systemd_dir/$unit"; done
   systemctl daemon-reload
+  remove_release_tree "$observer_stage"
   if observer_present; then secure_dir "$observer" 555; remove_release_tree "$observer"; fi
   if [[ -e $observer_store || -L $observer_store ]]; then secure_dir "$observer_store" 750; rm -rf -- "$observer_store"; fi
   if [[ -e $observer_evidence || -L $observer_evidence ]]; then secure_dir "$observer_evidence" 700; rm -rf -- "$observer_evidence"; fi
@@ -660,7 +676,9 @@ case $action in
     report "ROLLBACK_OK source_revision=$target"
     ;;
   --uninstall)
-    if observer_present; then die 'disable tester observation before uninstalling the tester service'; fi
+    for directory in "$observer" "$observer_stage" "$observer_store" "$observer_evidence"; do
+      [[ ! -e $directory && ! -L $directory ]] || die 'disable tester observation before uninstalling the tester service'
+    done
     for directory in "$opt_dir" "$release_dir"; do
       [[ ! -e $directory && ! -L $directory ]] || secure_dir "$directory" 755
     done

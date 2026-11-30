@@ -319,6 +319,13 @@ record_operation() {
   record_observation "$1" "$(date +%s)" "$2" "$3" || :
 }
 
+docker_invocation() {
+  local id
+  id=$(timeout 2 systemctl show --property=InvocationID --value docker.service 2>/dev/null) || return 1
+  [[ $id =~ ^[0-9a-f]{32}$ && $id != 00000000000000000000000000000000 ]] || return 1
+  printf '%s\n' "$id"
+}
+
 prepare_converge() {
   local count
   load_spec "$environment"
@@ -447,6 +454,7 @@ PY
 
 inspect_environment() {
   local target=$1 id compose route_port status=running resource value bytes=0 mount expected running_state service configured_image route=reachable
+  local invocation=
   local -a containers=()
   local -A expected_images=() observed_services=()
   id=$(basename "$target" .state); secure_file "$target" 600
@@ -458,6 +466,9 @@ inspect_environment() {
   secure_file "$compose" 600
   route_port=$(awk -F= '$1=="ROUTE_PORT"{print $2}' "$target")
   [[ $route_port =~ ^[0-9]+$ && $route_port -ge 1024 && $route_port -le 65535 ]] || die 'stored route port is invalid'
+  if [[ $action != --inspect ]] && observation_available; then
+    invocation=$(docker_invocation) || invocation=
+  fi
   validate_secrets "$compose" "$secret_root/$id" || status=unhealthy
   validate_existing_resources "$compose" "$id" true || status=unhealthy
   expected=$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["services"]))' "$compose")
@@ -489,9 +500,9 @@ inspect_environment() {
     status=unhealthy
     route=unreachable
   fi
-  if [[ $action == --health || $action == --converge || $action == --reset ]]; then
+  if [[ -n $invocation && $(docker_invocation) == "$invocation" ]]; then
     record_observation "health.$id" "$(date +%s)" "$(< /proc/sys/kernel/random/boot_id)" \
-      "$source_revision" "$(LC_ALL=C TZ=UTC stat -c '%d:%i:%y:%z' "$target")" "$status" "$route" || :
+      "$invocation" "$source_revision" "$(LC_ALL=C TZ=UTC stat -c '%d:%i:%y:%z' "$target")" "$status" "$route" || :
   fi
   printf 'STATUS=%s DISK_BYTES=%s\n' "$status" "$bytes"
 }

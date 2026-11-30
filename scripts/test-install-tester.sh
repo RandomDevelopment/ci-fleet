@@ -70,8 +70,16 @@ if [[ $1 == show && " $* " == *' --property=LoadState '* ]]; then
   exit 0
 fi
 if [[ $1 == show && " $* " == *' --property=FragmentPath --value '* ]]; then
-  [[ ! -e ${CI_FLEET_ROOT_PREFIX:?}/etc/systemd/system/${*: -1} ]] ||
+  [[ ! -e ${CI_FLEET_ROOT_PREFIX:?}/etc/systemd/system/${*: -1} && ${FAKE_TESTER_CACHED_OBSERVER_UNIT:-} != "${*: -1}" ]] ||
     printf '%s/etc/systemd/system/%s\n' "$CI_FLEET_ROOT_PREFIX" "${*: -1}"
+  exit 0
+fi
+if [[ $1 == show && " $* " == *' --property=ActiveState --value '* ]]; then
+  if [[ ${FAKE_TESTER_OBSERVER_STILL_RUNNING:-} == "${*: -1}" ]]; then printf 'active\n'; else printf 'inactive\n'; fi
+  exit 0
+fi
+if [[ $1 == show && " $* " == *' --property=InvocationID --value docker.service '* ]]; then
+  if [[ -e ${FAKE_TESTER_PROBE_RESTART_MARKER:-} ]]; then printf '%032d\n' 2; else printf '%032d\n' 1; fi
   exit 0
 fi
 if [[ -n ${FAKE_TESTER_QUEUED_SERVICES:-} ]]; then
@@ -111,6 +119,7 @@ cat >"$fake_bin/timeout" <<'EOF'
 #!/usr/bin/env bash
 if [[ ${3:-} == -c && ${4:-} == *'/dev/tcp/127.0.0.1/'* ]]; then
   printf '%s\n' "${6:-}" >>"${FAKE_TESTER_ROUTE_LOG:?}"
+  if [[ -n ${FAKE_TESTER_PROBE_RESTART_MARKER:-} ]]; then touch "$FAKE_TESTER_PROBE_RESTART_MARKER"; fi
   [[ ${FAKE_TESTER_ROUTE_FAIL:-0} != 1 ]]
 else
   exec "$FAKE_TESTER_REAL_TIMEOUT" "$@"
@@ -568,6 +577,10 @@ observer_evidence=$root/var/lib/ci-fleet-tester/observation
 install -d -m 0700 "$observer_evidence"
 write_environment expired-a 18087
 FAKE_TESTER_ROUTE_PORT=18087 "$runtime" --converge --environment expired-a >/dev/null
+[[ -f $observer_evidence/health.expired-a ]] || fail 'stable Docker invocation was not recorded'
+FAKE_TESTER_PROBE_RESTART_MARKER="$tmp/docker-restarted" FAKE_TESTER_ROUTE_PORT=18087 "$runtime" --converge --environment expired-a >/dev/null
+[[ $(sed -n '3p' "$observer_evidence/health.expired-a") == 00000000000000000000000000000001 ]] ||
+  fail 'a probe that straddled a Docker restart recorded new health'
 write_environment expired-b 18088
 FAKE_TESTER_ROUTE_PORT=18088 "$runtime" --converge --environment expired-b >/dev/null
 for expired_state in "$state" "$root/var/lib/ci-fleet-tester/environments/expired-a.state" "$root/var/lib/ci-fleet-tester/environments/expired-b.state"; do
@@ -1056,7 +1069,15 @@ if grep -Eq '^(stop|disable|restart|enable) ' "$tmp/systemctl.log"; then fail 'o
 "$installer" --enable-observer --ref "$ref" | grep -Fq OBSERVER_ENABLED || fail 'observer did not recover after the port was freed'
 grep -Fxq 'ListenStream=127.0.0.1:80' "$observer_package/host/systemd/$observer_unit" || fail 'observer did not bind the management endpoint'
 CI_FLEET_ROOT_PREFIX='' python3 -EsB "$observer_package/scripts/tester_snapshot.py" check-access "$observer_config" || fail 'packaged observer access validation failed'
-"$installer" --disable-observer | grep -Fq OBSERVER_DISABLED || fail 'observer disable failed'
+if FAKE_TESTER_OBSERVER_STILL_RUNNING=$observer_unit "$installer" --disable-observer >"$tmp/observer.out" 2>&1; then fail 'observer disable ignored a running socket'; fi
+[[ -L $root/etc/systemd/system/$observer_unit ]] || fail 'disable removed socket metadata before verifying stop'
+rm "$root/etc/systemd/system/$observer_unit"
+mkdir -p "$root/etc/systemd/system/sockets.target.wants"
+ln -s "$observer_package/host/systemd/$observer_unit" "$root/etc/systemd/system/sockets.target.wants/$observer_unit"
+: >"$tmp/systemctl.log"
+FAKE_TESTER_CACHED_OBSERVER_UNIT=$observer_unit "$installer" --disable-observer | grep -Fq OBSERVER_DISABLED || fail 'observer disable failed'
+grep -Fxq "stop $observer_unit" "$tmp/systemctl.log" || fail 'disable skipped a loaded observer without a direct link'
+[[ ! -L $root/etc/systemd/system/sockets.target.wants/$observer_unit ]] || fail 'disable retained a stale enablement link'
 [[ ! -e $observer_package && ! -e $root/var/lib/ci-fleet-tester-observer && -f $observer_config/gateway.json ]] || fail 'observer disable retained exports or removed access policy'
 [[ -L $root/opt/ci-fleet-tester/current && ! -s $tmp/docker.log ]] || fail 'observer packaging changed tester lifecycle'
 

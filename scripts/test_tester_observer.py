@@ -24,6 +24,7 @@ REVISION = "a" * 40
 OLD_REVISION = "b" * 40
 DIGEST = "sha256:" + "c" * 64
 BOOT = "12345678-1234-4567-9876-123456789abc"
+INVOCATION = "12" * 16
 BEARER = "x" * 43
 
 
@@ -41,6 +42,8 @@ class TesterObserverTests(unittest.TestCase):
         self.evidence = self.state / "observation"
         self.environments = self.state / "environments"
         self.locks = self.directory(snapshot.LOCKS.relative_to("/"), 0o755)
+        if os.getuid() == 0:
+            self.locks.parent.chmod(0o1777)
         for name in ("runtime.lock", "lifecycle.lock"):
             self.write(self.locks / name, "")
         for path in (self.state, self.evidence, self.environments):
@@ -56,7 +59,7 @@ class TesterObserverTests(unittest.TestCase):
         self.base = self.root / snapshot.BASE.relative_to("/")
         for path in (self.base, self.base / "exports"):
             self.directory(path.relative_to(self.root), 0o750)
-        self.docker = {"ActiveState": "active", "ActiveEnterTimestamp": str(self.now - 60)}
+        self.docker = {"ActiveState": "active", "InvocationID": INVOCATION}
         self.last_health = {"ActiveState": "inactive", "Result": "success",
                             "ExecMainExitTimestamp": str(self.now - 10)}
         self.env = self.environments / "preview.state"
@@ -81,11 +84,11 @@ class TesterObserverTests(unittest.TestCase):
             f"IMAGE_DIGESTS={DIGEST}", f"UPDATED_AT={self.now - 30}",
         )) + "\n")
 
-    def write_health(self, status, route):
+    def write_health(self, status, route, invocation=INVOCATION):
         identity = subprocess.check_output(["stat", "-c", "%d:%i:%y:%z", self.env], text=True,
                                            env={"LC_ALL": "C", "TZ": "UTC"}).strip()
         self.write(self.evidence / "health.preview", "\n".join((
-            str(self.now - 10), BOOT, REVISION, identity, status, route,
+            str(self.now - 10), BOOT, invocation, REVISION, identity, status, route,
         )) + "\n")
 
     def unit_properties(self, unit, *_):
@@ -160,6 +163,9 @@ class TesterObserverTests(unittest.TestCase):
         self.start_web()
         self.write_health("unhealthy", "unreachable")
         self.assertEqual(self.publish()["environments"][0]["observation"]["health"], "unhealthy")
+        self.docker["InvocationID"] = "34" * 16
+        self.assertIsNone(self.publish()["environments"][0]["observation"])
+        self.docker["InvocationID"] = INVOCATION
         self.last_health = {"ActiveState": "failed", "Result": "exit-code",
                             "ExecMainStartTimestamp": str(self.now - 2)}
         self.assertIsNone(self.publish()["environments"][0]["observation"])
@@ -184,6 +190,12 @@ class TesterObserverTests(unittest.TestCase):
         store.publish_endpoint(self.base, value, self.gid)
         self.assertEqual(self.request("/api/v1/tester")[0], 503)
         self.assertIn("health and recovery are unknown", self.request()[1])
+        self.env.unlink()
+        self.environments.rmdir()
+        value = self.publish()
+        self.assertEqual(value["inventory"], "unavailable")
+        self.assertEqual(value["tester_revision"], REVISION)
+        self.assertEqual(self.request("/api/v1/tester")[0], 200)
 
     def test_interrupted_activation_and_rollback_never_claim_current_revision(self):
         journal = self.state / "activation-pending"
