@@ -672,6 +672,10 @@ validation_case tester.lock-recreation
 # recreates the volatile lock directory, so maintenance units survive a reboot.
 [[ -f $release/host/systemd/ci-fleet-tester-lock.conf ]] || fail 'tmpfiles.d lock drop-in is missing from the release'
 grep -Eq '^d /run/lock/ci-fleet-tester 0755' "$release/host/systemd/ci-fleet-tester-lock.conf" || fail 'tmpfiles.d drop-in does not recreate the tester lock directory'
+for lock in lifecycle runtime; do
+  grep -Fxq "f /run/lock/ci-fleet-tester/$lock.lock 0600 root root -" "$release/host/systemd/ci-fleet-tester-lock.conf" ||
+    fail "tmpfiles.d drop-in does not recreate the $lock lock file"
+done
 rm -rf "$root/run/lock/ci-fleet-tester"
 if "$release/scripts/tester-runtime.sh" --health >/dev/null 2>&1; then :; fi
 [[ -d $root/run/lock/ci-fleet-tester && ! -L $root/run/lock/ci-fleet-tester && $(stat -c %a "$root/run/lock/ci-fleet-tester") == 755 ]] || fail 'stable launcher did not recreate the volatile lock directory'
@@ -1045,12 +1049,11 @@ install -d -m 0700 "$observer_config"
 printf '%s\n' '{"operator_access":"authenticated-authorized-https","upstream":"loopback-backend-bearer","client_authentication_headers":"stripped"}' >"$observer_config/gateway.json"
 printf '%043d' 0 >"$observer_config/backend-bearer"
 chmod 0600 "$observer_config/"*
-real_getent=$(command -v getent)
-cat >"$fake_bin/getent" <<EOF
+cat >"$fake_bin/getent" <<'EOF'
 #!/usr/bin/env bash
-if [[ \$* == 'group ci-fleet-tester-observer' ]]; then printf 'ci-fleet-tester-observer:x:42421:\\n'; exit 0; fi
-if [[ \$1 == passwd ]]; then exec "$real_getent" "\$@"; fi
-[[ \$1 == ahosts ]]
+if [[ $* == 'group ci-fleet-tester-observer' ]]; then printf 'ci-fleet-tester-observer:x:42421:\n'; exit 0; fi
+if [[ $1 == passwd ]]; then command -p getent "$@"; exit "$?"; fi
+[[ $1 == ahosts ]]
 EOF
 printf '#!/usr/bin/env bash\ncat >/dev/null\n' >"$fake_bin/systemd-sysusers"
 chmod 0755 "$fake_bin/systemd-sysusers"
