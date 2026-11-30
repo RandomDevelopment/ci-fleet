@@ -1,0 +1,24 @@
+[Unit]
+Description=Publish allowlisted ci-fleet tester observations
+PartOf=ci-fleet-tester-observer-publish.timer
+RequiresMountsFor=/opt/ci-fleet-tester/observer /var/lib/ci-fleet-tester-observer/exports
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -EsB /opt/ci-fleet-tester/observer/scripts/tester_snapshot.py
+User=root
+Group=root
+UMask=0077
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_CHOWN
+RestrictAddressFamilies=AF_UNIX
+InaccessiblePaths=/etc/ci-fleet-tester -/run/docker.sock -/run/containerd -/var/lib/docker
+ReadWritePaths=/var/lib/ci-fleet-tester-observer/exports
+TimeoutStartSec=20s
+MemoryMax=96M
+TasksMax=8

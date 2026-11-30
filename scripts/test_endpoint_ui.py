@@ -23,6 +23,7 @@ import endpoint_jobs as jobs
 import endpoint_snapshot as snapshot
 import endpoint_snapshot_store as store
 import endpoint_ui as ui
+import observer_http as http
 import install_worker_observer as installation
 from endpoint_views import time_text
 from test_endpoint_jobs import GEN, GEN2, HEADERS, SCALE, active, frame, state, terminal
@@ -146,7 +147,7 @@ class WorkerObserverTests(unittest.TestCase):
         with closing(socket.socket()) as listener:
             listener.bind(("127.0.0.1", 0))
             listener.listen()
-            self.server = ui.ObserverServer(listener.dup(), ui.WorkerObserver(self.reader))
+            self.server = http.ObserverServer(listener.dup(), ui.WorkerObserver(self.reader))
         worker = Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01})
         worker.start()
         self.addCleanup(worker.join)
@@ -199,7 +200,7 @@ class WorkerObserverTests(unittest.TestCase):
         self.assertEqual((status, headers["Allow"]), (405, "GET, HEAD"))
         self.assertEqual(self.json("/api/v1/diagnostics"), (404, {"error": "not_found"}))
 
-        for _ in range(ui.MAX_HANDLERS):
+        for _ in range(http.MAX_HANDLERS):
             self.assertTrue(self.server.handlers.acquire(timeout=5))
             self.addCleanup(self.server.handlers.release)
         self.assertEqual(self.request(headers={})[0], 401)
@@ -207,7 +208,7 @@ class WorkerObserverTests(unittest.TestCase):
 
     def test_request_and_response_bounds(self):
         with socket.create_connection(self.server.server_address, timeout=5) as connection:
-            connection.sendall(b"GET / HTTP/1.1\r\nHost: observer\r\nX-Long: " + b"x" * ui.MAX_HEADERS)
+            connection.sendall(b"GET / HTTP/1.1\r\nHost: observer\r\nX-Long: " + b"x" * http.MAX_HEADERS)
             response = connection.makefile("rb")
             with response:
                 self.assertEqual(response.readline(), b"HTTP/1.1 431 Request Header Fields Too Large\r\n")
@@ -215,12 +216,12 @@ class WorkerObserverTests(unittest.TestCase):
 
         partial = Mock()
         partial.recv.return_value = b"GET /"
-        with patch.object(ui.time, "monotonic", side_effect=[0, ui.HEADER_SECONDS]):
+        with patch.object(http.time, "monotonic", side_effect=[0, http.HEADER_SECONDS]):
             with self.assertRaises(TimeoutError):
-                ui.receive_headers(partial, ui.HEADER_SECONDS)
+                http.receive_headers(partial, http.HEADER_SECONDS)
         partial.recv.assert_called_once()
 
-        with patch.object(ui, "MAX_RESPONSE", 1):
+        with patch.object(http, "MAX_RESPONSE", 1):
             self.assertEqual(self.json("/worker.css"), (503, {"error": "response_too_large"}))
 
     def test_worker_views_use_source_times_and_keep_readiness_states_distinct(self):

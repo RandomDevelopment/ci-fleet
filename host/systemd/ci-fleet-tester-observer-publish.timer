@@ -1,0 +1,10 @@
+[Unit]
+Description=Refresh the ci-fleet tester observation export
+
+[Timer]
+OnActiveSec=1s
+OnUnitInactiveSec=30s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

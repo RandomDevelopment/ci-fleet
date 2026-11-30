@@ -13,6 +13,7 @@ environment_dir=$(root_path /etc/ci-fleet-tester/environments)
 definition_dir=$(root_path /etc/ci-fleet-tester/definitions)
 secret_root=$(root_path /etc/ci-fleet-tester/secrets)
 state_dir=$(root_path /var/lib/ci-fleet-tester/environments)
+observation_dir=$(root_path /var/lib/ci-fleet-tester/observation)
 lock_file=$(root_path /run/lock/ci-fleet-tester/runtime.lock)
 expected_uid=0
 [[ ${CI_FLEET_TESTING:-0} != 1 ]] || expected_uid=$(id -u)
@@ -299,6 +300,32 @@ write_state() {
   chmod 600 "$tmp"; mv -fT "$tmp" "$target"
 }
 
+observation_available() {
+  [[ -d $observation_dir && ! -L $observation_dir && $(stat -c '%u:%a' "$observation_dir") == "$expected_uid:700" ]]
+}
+
+record_observation() {
+  local name=$1 file
+  shift
+  observation_available || return 0
+  file=$observation_dir/$name
+  # The runtime lock serializes writers. A partial temporary record is never read.
+  rm -f -- "$file.new" &&
+    (set -o noclobber; printf '%s\n' "$@" >"$file.new") &&
+    mv -fT -- "$file.new" "$file"
+}
+
+record_operation() {
+  record_observation "$1" "$(date +%s)" "$2" "$3" || :
+}
+
+docker_invocation() {
+  local id
+  id=$(timeout 2 systemctl show --property=InvocationID --value docker.service 2>/dev/null) || return 1
+  [[ $id =~ ^[0-9a-f]{32}$ && $id != 00000000000000000000000000000000 ]] || return 1
+  printf '%s\n' "$id"
+}
+
 prepare_converge() {
   local count
   load_spec "$environment"
@@ -315,6 +342,7 @@ prepare_converge() {
 
 apply_converge() {
   validate_existing_resources "$prepared_rendered" || die 'pre-existing Docker resource validation failed'
+  record_operation "${action#--}" "$environment" unknown
   [[ -f $(state_path "$environment") ]] || install -m 0600 "$prepared_rendered" "$(deployed_compose_path "$environment")"
   write_state
   sync -f "$(deployed_compose_path "$environment")" "$(state_path "$environment")" "$state_dir" || die 'cleanup state is not durable; environment was not started'
@@ -324,22 +352,26 @@ apply_converge() {
   fi
   rm -f "$prepared_rendered"
   inspect_environment "$(state_path "$environment")" | grep -q 'STATUS=running' || die 'environment route is unhealthy; tracked state retained for cleanup'
+  record_operation "${action#--}" "$environment" succeeded
   report "CONVERGED environment=$environment project=$project owner=$owner route=loopback:$route_port expires_at=$expires_at"
 }
 
 converge() { prepare_converge; apply_converge; }
 
 remove_environment() {
-  local target compose id=$1
+  local target compose id=$1 operation=${action#--}
   target=$(state_path "$id")
   if [[ -f $target ]]; then
     secure_file "$target" 600
     compose=$(awk -F= '$1=="COMPOSE_FILE"{print substr($0,index($0,"=")+1)}' "$target")
     [[ $compose == "$(deployed_compose_path "$id")" ]] || die 'stored compose path is unexpected'
     secure_file "$compose" 600
+    record_operation "$operation" "$id" unknown
+    if observation_available; then rm -f -- "$observation_dir/health.$id" "$observation_dir/health.$id.new" || :; fi
     docker compose -p "$(project_name "$id")" -f "$compose" down --timeout 10 --volumes --remove-orphans || return 1
     project_resources_absent "$id" || return 1
     rm -f -- "$target" "$(deployed_compose_path "$id")"
+    if [[ ! -e $target && ! -e $compose && $action != --reset ]]; then record_operation "$operation" "$id" succeeded; fi
   else
     reject_orphaned_projects
   fi
@@ -421,7 +453,8 @@ PY
 }
 
 inspect_environment() {
-  local target=$1 id compose route_port status=running resource value bytes=0 mount expected running_state service configured_image
+  local target=$1 id compose route_port status=running resource value bytes=0 mount expected running_state service configured_image route=reachable
+  local invocation=
   local -a containers=()
   local -A expected_images=() observed_services=()
   id=$(basename "$target" .state); secure_file "$target" 600
@@ -433,6 +466,9 @@ inspect_environment() {
   secure_file "$compose" 600
   route_port=$(awk -F= '$1=="ROUTE_PORT"{print $2}' "$target")
   [[ $route_port =~ ^[0-9]+$ && $route_port -ge 1024 && $route_port -le 65535 ]] || die 'stored route port is invalid'
+  if [[ $action != --inspect ]] && observation_available; then
+    invocation=$(docker_invocation) || invocation=
+  fi
   validate_secrets "$compose" "$secret_root/$id" || status=unhealthy
   validate_existing_resources "$compose" "$id" true || status=unhealthy
   expected=$(python3 -c 'import json,sys; print(len(json.load(open(sys.argv[1]))["services"]))' "$compose")
@@ -460,7 +496,14 @@ inspect_environment() {
     mount=$(docker volume inspect --format '{{.Mountpoint}}' "$resource"); value=$(du -sb "$mount" | awk '{print $1}'); [[ $value =~ ^[0-9]+$ ]] || die 'volume disk size is invalid'; bytes=$((bytes + value))
   done <<<"$inventory"
   # shellcheck disable=SC2016 # The child shell receives the validated port.
-  timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/"$1"' bash "$route_port" 2>/dev/null || status=unhealthy
+  if ! timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/"$1"' bash "$route_port" 2>/dev/null; then
+    status=unhealthy
+    route=unreachable
+  fi
+  if [[ -n $invocation && $(docker_invocation) == "$invocation" ]]; then
+    record_observation "health.$id" "$(date +%s)" "$(< /proc/sys/kernel/random/boot_id)" \
+      "$invocation" "$source_revision" "$(LC_ALL=C TZ=UTC stat -c '%d:%i:%y:%z' "$target")" "$status" "$route" || :
+  fi
   printf 'STATUS=%s DISK_BYTES=%s\n' "$status" "$bytes"
 }
 

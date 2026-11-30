@@ -69,6 +69,19 @@ if [[ $1 == show && " $* " == *' --property=LoadState '* ]]; then
   if [[ ( ${FAKE_TESTER_CACHED_DANGLING:-0} == 1 && ${*: -1} == ci-fleet-tester-health.* ) || -e ${CI_FLEET_ROOT_PREFIX:?}/etc/systemd/system/${*: -1} || ${FAKE_TESTER_EFFECTIVE_TIMERS:-0} == 1 || ${FAKE_TESTER_EFFECTIVE_SERVICES:-0} == 1 ]]; then printf 'loaded\n'; else printf 'not-found\n'; fi
   exit 0
 fi
+if [[ $1 == show && " $* " == *' --property=FragmentPath --value '* ]]; then
+  [[ ! -e ${CI_FLEET_ROOT_PREFIX:?}/etc/systemd/system/${*: -1} && ${FAKE_TESTER_CACHED_OBSERVER_UNIT:-} != "${*: -1}" ]] ||
+    printf '%s/etc/systemd/system/%s\n' "$CI_FLEET_ROOT_PREFIX" "${*: -1}"
+  exit 0
+fi
+if [[ $1 == show && " $* " == *' --property=ActiveState --value '* ]]; then
+  if [[ ${FAKE_TESTER_OBSERVER_STILL_RUNNING:-} == "${*: -1}" ]]; then printf 'active\n'; else printf 'inactive\n'; fi
+  exit 0
+fi
+if [[ $1 == show && " $* " == *' --property=InvocationID --value docker.service '* ]]; then
+  if [[ -e ${FAKE_TESTER_PROBE_RESTART_MARKER:-} ]]; then printf '%032d\n' 2; else printf '%032d\n' 1; fi
+  exit 0
+fi
 if [[ -n ${FAKE_TESTER_QUEUED_SERVICES:-} ]]; then
   if [[ $* == 'stop ci-fleet-tester-health.service ci-fleet-tester-cleanup.service' ]]; then rm -f "$FAKE_TESTER_QUEUED_SERVICES"; fi
   if [[ $1 == daemon-reload && -e $FAKE_TESTER_QUEUED_SERVICES ]]; then printf 'maintenance services remain queued\n' >&2; exit 9; fi
@@ -106,6 +119,7 @@ cat >"$fake_bin/timeout" <<'EOF'
 #!/usr/bin/env bash
 if [[ ${3:-} == -c && ${4:-} == *'/dev/tcp/127.0.0.1/'* ]]; then
   printf '%s\n' "${6:-}" >>"${FAKE_TESTER_ROUTE_LOG:?}"
+  if [[ -n ${FAKE_TESTER_PROBE_RESTART_MARKER:-} ]]; then touch "$FAKE_TESTER_PROBE_RESTART_MARKER"; fi
   [[ ${FAKE_TESTER_ROUTE_FAIL:-0} != 1 ]]
 else
   exec "$FAKE_TESTER_REAL_TIMEOUT" "$@"
@@ -559,8 +573,14 @@ FAKE_TESTER_ROUTE_PORT=18080 "$runtime" --reset --environment preview-a >/dev/nu
 grep -q 'down --timeout 10 --volumes --remove-orphans' "$tmp/docker.log" || fail 'reset did not use bounded scoped Compose teardown'
 if grep -Eq 'system prune|volume prune|network prune' "$tmp/docker.log"; then fail 'global Docker prune was used'; fi
 validation_case tester.expiration-cleanup
+observer_evidence=$root/var/lib/ci-fleet-tester/observation
+install -d -m 0700 "$observer_evidence"
 write_environment expired-a 18087
 FAKE_TESTER_ROUTE_PORT=18087 "$runtime" --converge --environment expired-a >/dev/null
+[[ -f $observer_evidence/health.expired-a ]] || fail 'stable Docker invocation was not recorded'
+FAKE_TESTER_PROBE_RESTART_MARKER="$tmp/docker-restarted" FAKE_TESTER_ROUTE_PORT=18087 "$runtime" --converge --environment expired-a >/dev/null
+[[ $(sed -n '3p' "$observer_evidence/health.expired-a") == 00000000000000000000000000000001 ]] ||
+  fail 'a probe that straddled a Docker restart recorded new health'
 write_environment expired-b 18088
 FAKE_TESTER_ROUTE_PORT=18088 "$runtime" --converge --environment expired-b >/dev/null
 for expired_state in "$state" "$root/var/lib/ci-fleet-tester/environments/expired-a.state" "$root/var/lib/ci-fleet-tester/environments/expired-b.state"; do
@@ -573,11 +593,15 @@ for id in preview-a expired-b; do grep -Fq "ci-fleet-test-$id" "$tmp/docker.log"
 mv "$tmp/expired-a.compose.json" "$root/var/lib/ci-fleet-tester/environments/expired-a.compose.json"
 : >"$tmp/docker.log"
 if FAKE_TESTER_DOWN_FAIL=1 "$runtime" --cleanup >/dev/null 2>&1; then fail 'cleanup ignored environment removal failures'; fi
+[[ $(tail -n 1 "$observer_evidence/cleanup") == unknown ]] || fail 'failed teardown was reported as successful'
 for id in preview-a expired-a expired-b; do
   grep -Fq "ci-fleet-test-$id" "$tmp/docker.log" || fail "cleanup stopped before attempting $id"
 done
 "$runtime" --cleanup >/dev/null
 [[ ! -e $state && ! -e $root/var/lib/ci-fleet-tester/environments/expired-a.state && ! -e $root/var/lib/ci-fleet-tester/environments/expired-b.state ]] || fail 'expired environment survived cleanup'
+[[ $(tail -n 2 "$observer_evidence/cleanup") == $'preview-a\nsucceeded' ]] || fail 'verified scoped cleanup was not recorded'
+[[ ! -e $observer_evidence/health.expired-a ]] || fail 'removed environment retained its health receipt'
+rm -r "$observer_evidence"
 if FAKE_TESTER_ORPHAN_PROJECT=ci-fleet-test-orphan "$runtime" --cleanup >/dev/null 2>&1; then fail 'scheduled cleanup ignored an orphaned Compose container project'; fi
 if FAKE_TESTER_ORPHAN_VOLUME_PROJECT=ci-fleet-test-orphan "$runtime" --cleanup >/dev/null 2>&1; then fail 'scheduled cleanup ignored an orphaned Compose volume project'; fi
 if FAKE_TESTER_ORPHAN_NETWORK_PROJECT=ci-fleet-test-orphan "$runtime" --cleanup >/dev/null 2>&1; then fail 'scheduled cleanup ignored an orphaned Compose network project'; fi
@@ -1013,6 +1037,56 @@ validation_case tester.partial-uninstall
 # Partial unit set (interrupted install) must still uninstall cleanly rather
 # than failing because a timer unit file is missing.
 "$installer" --install --config /etc/ci-fleet-tester/tester.env --ref "$ref" >/dev/null || fail 'fresh install failed before partial-unit test'
+validation_case tester.observer-packaging
+observer_unit=ci-fleet-tester-observer.socket
+observer_config=$root/etc/ci-fleet-tester/observer
+observer_package=$root/opt/ci-fleet-tester/observer
+observer_rule=$root/usr/lib/tmpfiles.d/ci-fleet-tester-observer-lock.conf
+install -d -m 0700 "$observer_config"
+printf '%s\n' '{"operator_access":"authenticated-authorized-https","upstream":"loopback-backend-bearer","client_authentication_headers":"stripped"}' >"$observer_config/gateway.json"
+printf '%043d' 0 >"$observer_config/backend-bearer"
+chmod 0600 "$observer_config/"*
+cat >"$fake_bin/getent" <<'EOF'
+#!/usr/bin/env bash
+if [[ $* == 'group ci-fleet-tester-observer' ]]; then printf 'ci-fleet-tester-observer:x:42421:\n'; exit 0; fi
+if [[ $1 == passwd ]]; then command -p getent "$@"; exit "$?"; fi
+[[ $1 == ahosts ]]
+EOF
+printf '#!/usr/bin/env bash\ncat >/dev/null\n' >"$fake_bin/systemd-sysusers"
+chmod 0755 "$fake_bin/systemd-sysusers"
+: >"$tmp/docker.log"
+: >"$tmp/systemctl.log"
+if FAKE_TESTER_FOREIGN_UNIT=ci-fleet-deployer.service "$installer" --enable-observer --ref "$ref" >"$tmp/observer.out" 2>&1; then fail 'observer enabled on a foreign role'; fi
+grep -Fq 'another ci-fleet host role is present' "$tmp/observer.out" || fail 'observer failed outside role admission'
+(
+  flock -x 7
+  if "$installer" --enable-observer --ref "$ref" >"$tmp/observer.out" 2>&1; then fail 'observer bypassed the role admission lock'; fi
+  grep -Fq 'another ci-fleet role installation is already running' "$tmp/observer.out" || fail 'observer failed outside the role lock'
+) 7>"$root/run/ci-fleet-role-admission.lock"
+if FAKE_TESTER_SYSTEMCTL_FAIL="start $observer_unit" "$installer" --enable-observer --ref "$ref" >"$tmp/observer.out" 2>&1; then fail 'observer ignored a refused management listener'; fi
+grep -Fq 'check the existing listener' "$tmp/observer.out" || fail 'observer did not report the refused management listener'
+if grep -Eq '^(stop|disable|restart|enable) ' "$tmp/systemctl.log"; then fail 'observer stopped a listener or enabled units after a port conflict'; fi
+"$installer" --enable-observer --ref "$ref" | grep -Fq OBSERVER_ENABLED || fail 'observer did not recover after the port was freed'
+grep -Fxq 'ListenStream=127.0.0.1:80' "$observer_package/host/systemd/$observer_unit" || fail 'observer did not bind the management endpoint'
+[[ -f $observer_rule && ! -L $observer_rule ]] || fail 'observer did not install an independent boot lock rule'
+for lock in lifecycle runtime; do
+  grep -Fxq "f /run/lock/ci-fleet-tester/$lock.lock 0600 root root -" "$observer_rule" ||
+    fail "observer boot rule does not recreate the $lock lock file"
+done
+CI_FLEET_ROOT_PREFIX='' python3 -EsB "$observer_package/scripts/tester_snapshot.py" check-access "$observer_config" || fail 'packaged observer access validation failed'
+if FAKE_TESTER_OBSERVER_STILL_RUNNING=$observer_unit "$installer" --disable-observer >"$tmp/observer.out" 2>&1; then fail 'observer disable ignored a running socket'; fi
+[[ -L $root/etc/systemd/system/$observer_unit ]] || fail 'disable removed socket metadata before verifying stop'
+rm "$root/etc/systemd/system/$observer_unit"
+mkdir -p "$root/etc/systemd/system/sockets.target.wants"
+ln -s "$observer_package/host/systemd/$observer_unit" "$root/etc/systemd/system/sockets.target.wants/$observer_unit"
+: >"$tmp/systemctl.log"
+FAKE_TESTER_CACHED_OBSERVER_UNIT=$observer_unit "$installer" --disable-observer | grep -Fq OBSERVER_DISABLED || fail 'observer disable failed'
+grep -Fxq "stop $observer_unit" "$tmp/systemctl.log" || fail 'disable skipped a loaded observer without a direct link'
+[[ ! -L $root/etc/systemd/system/sockets.target.wants/$observer_unit ]] || fail 'disable retained a stale enablement link'
+[[ ! -e $observer_rule && -f $root/usr/lib/tmpfiles.d/ci-fleet-tester-lock.conf ]] || fail 'disable did not preserve the core boot lock rule'
+[[ ! -e $observer_package && ! -e $root/var/lib/ci-fleet-tester-observer && -f $observer_config/gateway.json ]] || fail 'observer disable retained exports or removed access policy'
+[[ -L $root/opt/ci-fleet-tester/current && ! -s $tmp/docker.log ]] || fail 'observer packaging changed tester lifecycle'
+
 rm -f "$root/etc/systemd/system/ci-fleet-tester-cleanup.timer"
 rm -f "$root/etc/systemd/system/ci-fleet-tester-cleanup.service"
 for directory in timers.target.wants multi-user.target.wants; do

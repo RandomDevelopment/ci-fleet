@@ -8,7 +8,8 @@ import socket
 import sys
 
 from endpoint_snapshot import SnapshotReader
-from endpoint_ui import ObserverServer, WorkerObserver
+from endpoint_ui import WorkerObserver
+from observer_http import ObserverServer
 
 
 def main(controller, *, base=Path("/var/lib/ci-fleet-observer"), group="ci-fleet-observer", port=80):
