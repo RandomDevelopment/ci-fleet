@@ -292,20 +292,24 @@ def audit_tail(log):
 
 def deployment_receipt(log, state, policy, selected_at, now):
     try:
+        environment, target = scope(policy)
         for line in audit_tail(log):
             fields = {}
-            for part in line.decode("ascii", errors="replace").split():
+            for part in line.decode("ascii").split():
                 key, equal, value = part.partition("=")
                 if equal:
                     require(key not in fields)
                     fields[key] = value
-            if (fields.get("environment"), fields.get("target")) != scope(policy):
+            found_environment, found_target = fields.get("environment"), fields.get("target")
+            valid_environment = matches(ENVIRONMENT, found_environment)
+            valid_target = matches(TARGET, found_target)
+            if ((valid_environment and found_environment != environment) or
+                    (valid_target and found_target != target)):
                 continue
+            require(valid_environment and valid_target)
             action = fields.get("action")
-            if action in {None, "rollback"} and fields.get("result") not in {"success", "unhealthy"}:
+            if action not in {None, "rollback"} or fields.get("result") not in {"success", "unhealthy"}:
                 return "unconfirmed", None
-            if fields.get("result") not in {"success", "unhealthy"} or action not in {None, "rollback"}:
-                continue
             if (fields["result"] != "success" or fields.get("source") != policy["SOURCE_COMMIT"]
                     or fields.get("artifact") != identity(policy)["artifact_digest"]):
                 return "mismatch", None
@@ -336,6 +340,7 @@ def presence(path, consistent):
 
 
 def transaction(state, journal_root, consistent):
+    markers = {}
     try:
         candidates = []
         for parent in (state, journal_root):
@@ -387,7 +392,7 @@ def transaction(state, journal_root, consistent):
                 return "unknown", markers
             return "rollback_pending", markers
     except (OSError, ValueError):
-        return "unknown", {}
+        return "unknown", markers
 
 
 def observations(root, lock, status, now):
@@ -571,17 +576,27 @@ def collect(root, now):
         return observations(root, lock, "unavailable", now)
 
 
+def check_web_identity():
+    # Ignore systemd's own dynamic UID while still checking static NSS sources.
+    os.environ["SYSTEMD_NSS_DYNAMIC_BYPASS"] = "1"
+    for lookup in (pwd.getpwnam, grp.getgrnam):
+        try:
+            lookup("ci-fleet-deployer-web")
+        except KeyError:
+            continue
+        raise ValueError("observer_web_identity_in_use")
+
+
 def main():
     try:
+        if sys.argv[1:] == ["check-web-identity"]:
+            require(os.geteuid() == 0)
+            check_web_identity()
+            return 0
         if len(sys.argv) == 3 and sys.argv[1] in {"check-access", "check-socket-access"}:
             check_access(Path(sys.argv[2]))
             if sys.argv[1] == "check-socket-access":
-                for lookup in (pwd.getpwnam, grp.getgrnam):
-                    try:
-                        lookup("ci-fleet-deployer-web")
-                    except KeyError:
-                        continue
-                    raise ValueError("observer_web_identity_in_use")
+                check_web_identity()
             return 0
         require(len(sys.argv) == 1 and os.geteuid() == 0)
         now = int(time.time())

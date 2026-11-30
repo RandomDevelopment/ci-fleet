@@ -183,11 +183,15 @@ class DeployerObserverTests(unittest.TestCase):
         self.completed_deploy()
         audit = self.log / "audit.log"
         original = audit.read_text()
-        for suffix in ("result=failed phase=post-adapter status=unknown\n",
-                       "result=consumed phase=pre-adapter status=none\n", "result=succ"):
+        for suffix in ("target=example-staging result=failed phase=post-adapter status=unknown\n",
+                       "target=example-staging result=consumed phase=pre-adapter status=none\n",
+                       "target=example-staging result=succ", "result=consumed phase=pre-adapter status=none\n",
+                       "target=??? result=consumed phase=pre-adapter status=none\n"):
             with self.subTest(suffix=suffix):
-                self.write(audit, original + f"time={utc(NOW - 300)} environment=staging target=example-staging " + suffix)
+                self.write(audit, original + f"time={utc(NOW - 300)} environment=staging " + suffix)
                 self.assertEqual(self.publish()["deployed"], snapshot.evidence("unconfirmed"))
+        self.write(audit, original + f"time={utc(NOW - 300)} environment=staging target=separate-target result=consumed\n")
+        self.assertEqual(self.publish()["deployed"]["status"], "recorded")
 
     def test_damaged_runtime_and_unsupported_retained_policy_are_unverified(self):
         self.write(self.release / "scripts/deployer-runtime.sh", "exit 102\n", 0o755)
@@ -207,6 +211,7 @@ class DeployerObserverTests(unittest.TestCase):
         transaction = self.directory(self.journal / ".transaction.fixture")
         self.write(transaction / "kind", "rollback\n")
         self.write(transaction / "adapter-unit", "ci-fleet-deployer-adapter-1-2.service\n")
+        self.write(transaction / "rollback-health-unit", "ci-fleet-deployer-adapter-1-3.service\n")
         self.write(transaction / "exclusive-stop.json", '{"outcome":"verified","private":"resource-name"}\n')
         commit = self.directory(transaction / "commit")
         files = {path: path.read_bytes() for path in [runtime_guard, *transaction.glob("*.*"), transaction / "adapter-unit"]}
@@ -221,6 +226,12 @@ class DeployerObserverTests(unittest.TestCase):
         marker = commit / "application-rollback-committed"
         self.write(marker, "wrong\n")
         self.assertEqual(self.publish()["transaction_phase"], "unknown")
+        self.write(marker, "committed\n", 0o644)
+        unverifiable = self.publish()
+        self.assertEqual(unverifiable["transaction_phase"], "unknown")
+        for key in ("transaction_adapter", "rollback_health"):
+            self.assertEqual(unverifiable["guards"][key], "present")
+            self.assertIn(key, unverifiable["blockers"])
         self.write(marker, "committed\n")
         self.assertEqual(self.publish()["transaction_phase"], "rollback_commit_recorded")
         self.write(marker.with_suffix(".pending"), "pending\n")
@@ -299,6 +310,20 @@ class DeployerObserverTests(unittest.TestCase):
         (self.base / "exports/endpoint.json").unlink()
         self.assertEqual(self.request("/api/v1/deployer")[0], 503)
         self.assertTrue(record.exists())
+
+    def test_web_identity_check_refuses_a_static_user_or_group(self):
+        def unassigned(name):
+            self.assertEqual(name, "ci-fleet-deployer-web")
+            self.assertEqual(os.environ["SYSTEMD_NSS_DYNAMIC_BYPASS"], "1")
+            raise KeyError(name)
+
+        with patch.dict(os.environ), patch.object(snapshot.pwd, "getpwnam", unassigned), \
+                patch.object(snapshot.grp, "getgrnam", unassigned):
+            snapshot.check_web_identity()
+            for module, lookup in ((snapshot.pwd, "getpwnam"), (snapshot.grp, "getgrnam")):
+                with self.subTest(lookup=lookup), patch.object(module, lookup, return_value=object()), \
+                        self.assertRaisesRegex(ValueError, "observer_web_identity_in_use"):
+                    snapshot.check_web_identity()
 
 
 @contextmanager

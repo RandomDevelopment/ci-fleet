@@ -548,6 +548,7 @@ the observer may also be listening. The installer reports `changed=yes` and
 `next=retry-or-disable-observer` when the attempt changes managed state. Retry
 with the same reviewed checkout or run `--disable-observer` before uninstalling.
 The web account and group name must be available for systemd's dynamic identity.
+The service rechecks this before systemd delivers its read bearer on each start.
 
 Through the gateway, use `/` for the view and `/api/v1/deployer` for its read
 response. A separate publisher samples protected evidence every 30 seconds

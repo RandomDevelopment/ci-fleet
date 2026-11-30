@@ -2152,22 +2152,11 @@ verify_observer_units() {
 }
 
 verify_observer_identity() {
-  local database entry dynamic active status
+  local database status
   for database in passwd group; do
     status=0
-    getent -s files "$database" ci-fleet-deployer-web >/dev/null || status=$?
-    [[ $status == 2 ]] || block 'deployer observer web identity collides with a local account'
-    status=0
-    entry=$(getent "$database" ci-fleet-deployer-web) || status=$?
-    if [[ $status == 2 ]]; then continue; fi
-    [[ $status == 0 ]] || block 'could not inspect deployer observer web identity'
-    dynamic=$(getent -s systemd "$database" ci-fleet-deployer-web) ||
-      block 'deployer observer web identity collides with an existing account'
-    active=$(systemctl show --property=ActiveState,DynamicUser,User ci-fleet-deployer-observer.service)
-    if [[ $entry != "$dynamic" ]] || ! grep -Fxq 'ActiveState=active' <<<"$active" ||
-      ! grep -Fxq 'DynamicUser=yes' <<<"$active" || ! grep -Fxq 'User=ci-fleet-deployer-web' <<<"$active"; then
-      block 'deployer observer web identity cannot be verified'
-    fi
+    SYSTEMD_NSS_DYNAMIC_BYPASS=1 getent "$database" ci-fleet-deployer-web >/dev/null || status=$?
+    [[ $status == 2 ]] || block 'deployer observer web identity collides or cannot be verified'
   done
 }
 

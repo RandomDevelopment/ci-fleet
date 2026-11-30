@@ -5,6 +5,8 @@ PartOf=ci-fleet-deployer-observer.socket
 RequiresMountsFor=/opt/ci-fleet-deployer/observer /var/lib/ci-fleet-deployer-observer/exports
 
 [Service]
+# ExecCondition runs before systemd creates the service credential directory.
+ExecCondition=+/usr/bin/python3 -EsB /opt/ci-fleet-deployer/observer/scripts/deployer_snapshot.py check-web-identity
 ExecStart=/usr/bin/python3 -EsB /opt/ci-fleet-deployer/observer/scripts/deployer_observer.py
 DynamicUser=yes
 User=ci-fleet-deployer-web

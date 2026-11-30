@@ -609,7 +609,8 @@ cat >"$fake_bin/getent" <<'EOF'
 case "$*" in
   'group ci-fleet-deployer-observer') printf 'ci-fleet-deployer-observer:x:29997:\n' ;;
   passwd) printf 'root:x:0:0:root:/root:/bin/bash\n' ;;
-  '-s files passwd ci-fleet-deployer-web')
+  'passwd ci-fleet-deployer-web')
+    [[ ${SYSTEMD_NSS_DYNAMIC_BYPASS:-0} == 1 ]] || exit 1
     [[ ${FAKE_STATIC_OBSERVER:-0} == 1 ]] || exit 2
     printf 'ci-fleet-deployer-web:x:29998:29998::/:/usr/sbin/nologin\n' ;;
   *' ci-fleet-deployer-web') exit 2 ;;
