@@ -47,4 +47,12 @@ for unit in "$root/etc/systemd/system/"*.service; do
   [[ $(stat -c %a "$root/run/lock/ci-fleet-deployer") == 755 ]] || { printf 'lock preparation changed an existing unsafe directory\n' >&2; exit 1; }
   rm -rf "$root/run/lock/ci-fleet-deployer"
 done
+
+# Verify the optional socket and observer units independently of the runtime.
+install -d -m 0755 "$root/opt/ci-fleet-deployer/observer/scripts"
+install -m 0755 /usr/bin/python3 "$root/usr/bin/python3"
+install -m 0644 "$repo_root"/host/systemd/ci-fleet-deployer-observer* "$root/etc/systemd/system/"
+systemd-analyze verify --root="$root" ci-fleet-deployer-observer.socket ci-fleet-deployer-observer.service \
+  ci-fleet-deployer-observer-identity.service ci-fleet-deployer-observer-publish.service \
+  ci-fleet-deployer-observer-publish.timer
 printf 'DEPLOYER_UNIT_TESTS_OK\n'

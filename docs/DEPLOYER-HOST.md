@@ -510,6 +510,107 @@ sudo ./scripts/install-deployer.sh \
 
 It retains configuration, credential references and files, evidence, immutable releases, audit log, and last-known-good state. Review retention policy and destroy those items separately only after access revocation and audit requirements are satisfied. It never unregisters a runner, modifies GitHub, deletes an application repository, or removes unrelated Docker resources.
 
+## Optional read-only management view
+
+The deployer observer follows the [endpoint observation access policy](ENDPOINT-UI-DESIGN.md#access-on-port-80).
+Enable it on a dedicated deployer only after separate host authorization and
+approval of the HTTPS gateway. Authorize operators who may see this host's
+logical target and immutable source and digest identities. The gateway strips
+client authentication and identity headers and supplies a separate backend
+read bearer to the observer on `127.0.0.1:80`. Browser sessions stay on HTTPS.
+The bearer gives observation access only. Exact deployment approval and
+[independent Git configuration review](CONFIGURATION-APPROVAL.md) keep their own evidence.
+
+Use the root-owned mode-`0700` directory `/etc/ci-fleet-deployer/observer`
+with two root-owned mode-`0600` regular files:
+
+| File | Contents |
+| --- | --- |
+| `gateway.json` | `{"operator_access":"authenticated-authorized-https","upstream":"loopback-backend-bearer","client_authentication_headers":"stripped"}` |
+| `backend-bearer` | A dedicated 43-character unpadded base64url bearer generated from 32 random bytes, with no final newline |
+
+From the exact reviewed checkout matching the installed deployer revision,
+use the separately authorized observer installer mode:
+
+```bash
+ref=$(git rev-parse HEAD)
+sudo ./scripts/install-deployer.sh --enable-observer --ref "$ref"
+```
+
+The mode uses the deployer operation and host-role admission locks.
+It installs only managed observer files and units. If port 80 is busy,
+socket startup fails before the installer enables it at boot. Inspect the
+existing listener through its owning runbook. The installer leaves it running.
+The observer and existing application ingress use their own listeners.
+An interrupted or failed enablement can leave its package, export directory, or
+unit links in place. If socket startup succeeded before another step failed,
+the observer may also be listening. The installer reports `changed=yes` and
+`next=retry-or-disable-observer` when the attempt changes managed state. Retry
+with the same reviewed checkout or run `--disable-observer` before uninstalling.
+Reserve the `ci-fleet-deployer-web` user and group name for this observer. The
+socket checks for collisions at startup. A separate prerequisite checks the
+name again before each web activation, bypasses the local `nscd` cache, and
+rejects an existing dynamic lease. Systemd allocates the observer identity and
+supplies the bearer only after the prerequisite succeeds. After a web process
+failure, the socket can activate a fresh service on a new connection.
+
+Through the gateway, use `/` for the view and `/api/v1/deployer` for its read
+response. A separate publisher samples protected evidence every 30 seconds
+and atomically writes `/var/lib/ci-fleet-deployer-observer/exports/endpoint.json`.
+The web service receives that export and the observer bearer. It runs independently
+of Docker and the deployer services. It cannot access deployment credentials,
+adapter execution, the rootless Docker socket, broker control, or recovery journals.
+Only the publisher reads protected deployment records. It runs no application,
+adapter, or recovery command. There are no browser action controls.
+
+- The selected runtime revision matches the installed policy and core pointer
+  only after the publisher checks the local release manifest and its files.
+  An interrupted transaction or a changed release makes the selection unverified.
+- Requested and approved identities come from different records. The publisher
+  checks their full artifact references and exports only source commits and
+  digests. Approval and checkpoint ages use the timestamps in their evidence.
+  Matching evidence does not establish replay eligibility, checkpoint
+  recoverability, or permission to deploy.
+- The deployed record requires matching completion evidence and a validated
+  deployed snapshot. The install-seeded rollback baseline can appear separately
+  when deployment completion is unconfirmed. A newer unresolved attempt or
+  an incomplete audit record leaves deployment evidence unconfirmed. The
+  last-known-good view checks a retained policy pair and release. It labels
+  the candidate's identity and original installation time. Credential and
+  adapter availability, current health and rollback readiness require
+  independent verification.
+- An active operation or interrupted installer can leave evidence unknown.
+  The publisher reports observed guards, drain and fixed transaction phases.
+  An ended service, an exclusive-service stop journal or a rollback commit marker
+  alone cannot establish finalization. Keep every guard for the existing
+  [failure recovery](#failure-recovery) procedure.
+- The publisher observes the operation lock without taking it. Two agreeing
+  reads and stable protected-state metadata are required to publish a current
+  observation. A concurrent change or an unavailable lock leaves evidence unknown.
+- The view marks an export stale after two minutes and labels its details as
+  historical. A missing or invalid export gives an unavailable view. Service
+  state is a separate systemd observation. A manager outage makes it unknown
+  without changing application or recovery state.
+
+Disable observation before uninstalling the deployer, before rolling back to a
+core without the observer lifecycle, or before replacing the observer package.
+Use the checkout that installed the observer:
+
+```bash
+sudo ./scripts/install-deployer.sh --disable-observer
+```
+
+This removes the observer units, package and export. The operator-owned gateway
+policy and bearer remain for explicit disposition. For rotation, stop the
+observer socket and web service, replace the protected bearer, restart the
+socket and update the gateway copy. A temporary observation outage is acceptable.
+
+Repository tests use synthetic records and isolated fixtures. Prepared-host
+acceptance remains separate. Verify gateway authentication and bypass resistance,
+the real systemd sandbox and reboot, port conflict handling, Docker and service
+outages, and observation through interrupted operations on the separately
+authorized deployer. Production deployment, cleanup and rollback remain restricted.
+
 ## Repository-only validation
 
 The deterministic test uses an explicit alternate-root test mode and mocked Docker/systemd/network commands. It never changes the test machine's Docker daemon, systemd, GitHub state, or a deployment target:

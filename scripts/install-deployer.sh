@@ -6,6 +6,8 @@ export PYTHONDONTWRITEBYTECODE=1
 repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 mode=
 config=
+observer_ref=
+observer_changed=no
 validated_config=
 error_reported=0
 root=${CI_FLEET_DEPLOYER_ROOT:-}
@@ -135,6 +137,7 @@ trap on_exit EXIT
 usage() {
   cat >&2 <<'EOF'
 usage: install-deployer.sh --check|--install|--upgrade|--repair|--rollback|--drain|--resume|--uninstall [--force-stop-timeout] --config /etc/ci-fleet-deployer/deployer.conf
+       install-deployer.sh --enable-observer --ref COMMIT | --disable-observer
 
 Modes are explicit and mutually exclusive. --force-stop-timeout is only permitted
 with --rollback. Configuration and credential references are host-local; secret
@@ -143,10 +146,15 @@ EOF
 }
 report() {
   local result=$1 changed=$2 next=$3 rollback=${4:-no}
+  if [[ $mode == enable-observer && $observer_changed == yes && ( $result == FAILED || $result == BLOCKED ) ]]; then
+    changed=yes
+    next=retry-or-disable-observer
+  fi
   printf 'REPORT action=%s result=%s environment=%s target=%s version=%s digest=%s health=%s changed=%s rollback_available=%s next=%s\n' \
     "$action" "$result" "$environment" "$target" "$core_ref" "${artifact#*@}" "$health" "$changed" "$rollback" "$next"
 }
 rollback_available() {
+  if [[ $mode == enable-observer || $mode == disable-observer ]]; then printf no; return; fi
   [[ ${validating_rollback_marker:-0} != 1 ]] || { printf no; return; }
   [[ -n ${previous_state:-} && -f ${previous_state:-/nonexistent} && ! -L ${previous_state:-/nonexistent} && -n ${previous_policy:-} && -f ${previous_policy:-/nonexistent} && ! -L ${previous_policy:-/nonexistent} ]] || { printf no; return; }
   [[ $(stat -c '%u:%a' "$previous_state" 2>/dev/null) == "$expected_uid:600" && $(stat -c '%u:%a' "$previous_policy" 2>/dev/null) == "$expected_uid:600" ]] || { printf no; return; }
@@ -217,18 +225,24 @@ block() { error_reported=1; printf 'BLOCKED: %s\n' "$*" >&2; report BLOCKED no "
 
 while (($#)); do
   case "$1" in
-    --check|--install|--upgrade|--repair|--rollback|--drain|--resume|--uninstall)
+    --check|--install|--upgrade|--repair|--rollback|--drain|--resume|--uninstall|--enable-observer|--disable-observer)
       [[ -z "$mode" ]] || die 'select exactly one operating mode'
       mode=${1#--}; action=$mode; shift ;;
     --force-stop-timeout) force_stop_timeout=1; shift ;;
     --config) (($# >= 2)) || die '--config requires a value'; config=$2; shift 2 ;;
+    --ref) (($# >= 2)) || die '--ref requires a value'; observer_ref=$2; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) die "unknown argument: $1" ;;
   esac
 done
 [[ -n "$mode" ]] || { usage; die 'an explicit operating mode is required'; }
 [[ $force_stop_timeout == 0 || $mode == rollback ]] || die '--force-stop-timeout is only permitted with --rollback'
-[[ -n "$config" ]] || die '--config is required'
+case "$mode" in
+  enable-observer) [[ -z $config && $observer_ref =~ ^[0-9a-f]{40}$ ]] || die 'enable observation with an exact --ref' ;;
+  disable-observer) [[ -z $config && -z $observer_ref ]] || die 'disable observation takes no configuration or revision' ;;
+  *) [[ -n $config ]] || die '--config is required'
+     [[ -z $observer_ref ]] || die '--ref is only for observer enablement' ;;
+esac
 [[ -z "$root" || "$testing" == 1 ]] || die 'CI_FLEET_DEPLOYER_ROOT is test-only'
 if [[ "$testing" == 1 ]]; then
   [[ -n "$root" ]] || die 'test mode requires an alternate root'
@@ -259,6 +273,13 @@ lock_root=$(root_path /var/lock/ci-fleet-deployer)
 adapter_guard=$lock_root/adapter-unit
 log_root=$(root_path /var/log/ci-fleet-deployer)
 systemd_root=$(root_path /etc/systemd/system)
+observer=$install_root/observer
+observer_store=$(root_path /var/lib/ci-fleet-deployer-observer)
+observer_stage=$install_root/.observer-staging
+observer_socket=ci-fleet-deployer-observer.socket
+observer_timer=ci-fleet-deployer-observer-publish.timer
+observer_units=("$observer_socket" "$observer_timer" ci-fleet-deployer-observer.service
+  ci-fleet-deployer-observer-identity.service ci-fleet-deployer-observer-publish.service)
 unit_source=$repo_root/deploy/deployer
 unit_names=(
   ci-fleet-deployer.service
@@ -547,7 +568,7 @@ reject_other_role_state() {
     [[ -n "$runner_unit" ]] && block 'ordinary GitHub Actions runner service is present'
   done
   shopt -u nullglob
-  for path in "$(root_path /etc/ci-fleet/ci-fleet.env)" "$(root_path /etc/ci-fleet/host.env)" "$(root_path /etc/ci-fleet/secrets)" "$(root_path /opt/ci-fleet/current)" "$(root_path /var/lib/ci-fleet/install-state.json)"; do
+  for path in "$(root_path /etc/ci-fleet/ci-fleet.env)" "$(root_path /etc/ci-fleet/host.env)" "$(root_path /etc/ci-fleet/secrets)" "$(root_path /opt/ci-fleet/current)" "$(root_path /var/lib/ci-fleet/install-state.json)" "$(root_path /var/lib/ci-fleet-observer)" "$systemd_root"/ci-fleet-observer*; do
     [[ ! -e "$path" && ! -L "$path" ]] || block 'ordinary CI controller or runner state is present'
   done
   inventory_status=0
@@ -562,7 +583,7 @@ reject_other_role_state() {
     case "$loaded_unit" in
       ci-fleet-tester*) block 'tester host state is present' ;;
       ci-fleet-status-receiver.service) block 'status receiver state is present' ;;
-      actions.runner.service|actions.runner.*.service) block 'ordinary GitHub Actions runner service is present' ;;
+      actions.runner.service|actions.runner.*.service|ci-fleet-observer*) block 'ordinary CI runner or observer service is present' ;;
     esac
     for unit in "${controller_units[@]}"; do
       [[ "$loaded_unit" != "$unit" ]] || block 'ordinary CI controller or runner state is present'
@@ -703,12 +724,7 @@ converged() {
   managed_boundaries_match && current_matches && state_matches && units_match
 }
 
-acquire_lock() {
-  local path
-  if [[ $mode == drain && ( ! -d $state_root || ! -f $state_file || ! -L $current ) ]]; then
-    block 'drain requires an installed deployer'
-  fi
-  secure_directory "$lock_root" 700 1
+acquire_role_lock() {
   [[ ! -L "$state_root" && ( ! -e "$state_root" || -d "$state_root" ) ]] || block 'managed state boundary is unsafe'
   exec 9<"$lock_root"
   flock -n 9 || block 'another deployer installer operation is running'
@@ -718,6 +734,20 @@ acquire_lock() {
   exec 8>"$(root_path /run/ci-fleet-role-admission.lock)"
   flock -n 8 || block 'another ci-fleet role installation is already running'
   reject_other_role_state
+}
+
+acquire_lock() {
+  local path
+  if [[ $mode == drain && ( ! -d $state_root || ! -f $state_file || ! -L $current ) ]]; then
+    block 'drain requires an installed deployer'
+  fi
+  secure_directory "$lock_root" 700 1
+  acquire_role_lock
+  if [[ $mode == uninstall ]]; then
+    for path in "$observer" "$observer_stage" "$observer_store" "${observer_units[@]/#/$systemd_root/}"; do
+      [[ ! -e $path && ! -L $path ]] || block 'disable the deployer observer before uninstalling'
+    done
+  fi
   if [[ -e $log_root/pending-consumption.json || -L $log_root/pending-consumption.json ]]; then
     python3 "$repo_root/scripts/deployer_adapter.py" consumption --store "$log_root" || block 'approval consumption recovery failed'
   fi
@@ -2079,6 +2109,193 @@ perform_uninstall() {
   sync -f "$state_root" 2>/dev/null || block 'cleared drain marker is not durable'
   if [[ "$changed" == yes ]]; then report CHANGED yes retained-state "$(rollback_available)"; else report NO_CHANGE no retained-state "$(rollback_available)"; fi
 }
+
+observer_boot_link() {
+  case $1 in
+    *.socket) printf '%s/sockets.target.wants/%s\n' "$systemd_root" "$1" ;;
+    *.timer) printf '%s/timers.target.wants/%s\n' "$systemd_root" "$1" ;;
+  esac
+}
+
+verify_observer_units() {
+  local unit managed expected effective boot settings path owned
+  for unit in "${observer_units[@]}"; do
+    owned=0
+    managed=$systemd_root/$unit
+    expected=$observer/host/systemd/$unit
+    boot=$(observer_boot_link "$unit")
+    if [[ -n $boot && ( -e ${boot%/*} || -L ${boot%/*} ) ]]; then
+      secure_directory "${boot%/*}" 755 0
+    fi
+    for path in "$managed" "$boot"; do
+      if [[ -n $path && ( -e $path || -L $path ) ]]; then
+        if [[ ! -L $path ]] || { [[ $(readlink "$path") != "$expected" ]] &&
+          [[ $path != "$boot" || $(readlink "$path") != "$managed" || ! -L $managed ]]; }; then
+          block "unmanaged deployer observer unit or boot link: $unit"
+        fi
+        owned=1
+      fi
+    done
+    settings=$(systemctl show --property=FragmentPath,DropInPaths,NeedDaemonReload "$unit") ||
+      block "could not inspect deployer observer unit: $unit"
+    effective=$(sed -n 's/^FragmentPath=//p' <<<"$settings")
+    [[ -z $effective || $effective == "$expected" || ( $effective == "$managed" && -L $managed ) ]] ||
+      block "unmanaged deployer observer unit: $unit"
+    [[ -z $effective ]] || owned=1
+    if [[ $mode == enable-observer ]]; then
+      grep -Fxq 'DropInPaths=' <<<"$settings" || block "deployer observer unit has overrides: $unit"
+      if [[ ${1:-} == loaded ]] && { [[ -z $effective ]] || ! grep -Fxq 'NeedDaemonReload=no' <<<"$settings"; }; then
+        block "effective deployer observer unit is unverified: $unit"
+      fi
+    fi
+    if ((owned)); then printf '%s\n' "$unit"; fi
+  done
+}
+
+verify_observer_identity() {
+  local database status
+  for database in passwd group; do
+    status=0
+    getent -s files "$database" ci-fleet-deployer-web >/dev/null || status=$?
+    [[ $status == 2 ]] || block 'deployer observer web identity collides or cannot be verified'
+  done
+}
+
+enable_observer() {
+  local observer_group=ci-fleet-deployer-observer output gid members name path metadata blob file_mode kind socket_before
+  local access=$etc_root/observer
+  local -a payload=(scripts/deployer_observer.py scripts/deployer_snapshot.py scripts/endpoint_snapshot_store.py
+    scripts/observer_http.py scripts/tester_observer.css)
+  payload+=("${observer_units[@]/#/host/systemd/}")
+  for path in "$install_root" "$systemd_root"; do
+    secure_directory "$path" 755 0 || block 'deployer installation directories are absent or unsafe'
+  done
+  secure_directory "$state_root" 700 0 || block 'deployer installation state is absent'
+  core_ref=$observer_ref
+  current_matches || block 'observer revision must match the installed deployer release'
+  secure_file "$state_file" 'deployer install state'
+  secure_file "$active_policy" 'active deployer policy'
+  [[ $(git -C "$repo_root" --no-replace-objects rev-parse 'HEAD^{commit}') == "$observer_ref" ]] ||
+    block 'observer revision must match the exact reviewed checkout HEAD'
+  verify_observer_units >/dev/null
+  verify_observer_identity
+
+  if [[ -e $observer_stage || -L $observer_stage ]]; then
+    secure_observer_stage
+    rm -rf -- "$observer_stage"
+  fi
+  install -d -m 0700 "$observer_stage"
+  staging_path=$observer_stage
+  install -d -m 0755 "$observer_stage/scripts" "$observer_stage/host/systemd"
+  for path in "${payload[@]}"; do
+    metadata=$(git -C "$repo_root" --no-replace-objects ls-tree "$observer_ref" -- "$path") ||
+      block 'could not read the reviewed observer package'
+    read -r file_mode kind blob name <<<"$metadata"
+    [[ $file_mode =~ ^100(644|755)$ && $kind == blob && $blob =~ ^[0-9a-f]{40}$ && $name == "$path" ]] ||
+      block 'reviewed observer package contains invalid files'
+    git -C "$repo_root" --no-replace-objects cat-file blob "$blob" >"$observer_stage/$path"
+    [[ $(git hash-object "$observer_stage/$path") == "$blob" ]] || block 'observer package blob does not match its commit'
+    chmod 0444 "$observer_stage/$path"
+  done
+  printf '%s\n' "$observer_ref" >"$observer_stage/.revision"
+  chmod 0444 "$observer_stage/.revision"
+  python3 -EsB "$observer_stage/scripts/deployer_snapshot.py" check-access "$access" ||
+    block 'deployer observer gateway policy or separate read bearer is missing or unsafe'
+
+  if [[ -e $observer || -L $observer ]]; then
+    secure_directory "$observer" 555 0
+    for path in .revision "${payload[@]}"; do
+      secure_file "$observer/$path" 'installed deployer observer file' 444
+      cmp -s "$observer/$path" "$observer_stage/$path" || block 'disable the previous observer before replacing it'
+    done
+    rm -rf -- "$observer_stage"
+  else
+    chmod 0555 "$observer_stage" "$observer_stage/scripts" "$observer_stage/host" "$observer_stage/host/systemd"
+    mv -T -- "$observer_stage" "$observer"
+    observer_changed=yes
+    sync -f "$install_root"
+  fi
+  staging_path=
+
+  printf 'g %s -\n' "$observer_group" | systemd-sysusers - >/dev/null
+  output=$(getent group "$observer_group") || block 'dedicated deployer observer group is missing'
+  IFS=: read -r _ _ gid members <<<"$output"
+  [[ $gid =~ ^[1-9][0-9]*$ && -z $members ]] || block 'deployer observer requires a dedicated group without members'
+  output=$(getent passwd) || block 'could not inspect observer group members'
+  if awk -F: -v gid="$gid" '$4 == gid {found=1} END {exit !found}' <<<"$output"; then
+    block 'a local account uses the deployer observer group'
+  fi
+  for path in "$observer_store" "$observer_store/exports"; do
+    if [[ ! -e $path && ! -L $path ]]; then
+      install -d -m 0750 -g "$gid" "$path"
+      observer_changed=yes
+    fi
+    secure_directory "$path" 750 0
+    [[ $(stat -c %g "$path") == "$gid" ]] || block 'deployer export group differs from the dedicated group'
+  done
+  for name in "${observer_units[@]}"; do
+    if [[ ! -L $systemd_root/$name ]]; then
+      ln -s "$observer/host/systemd/$name" "$systemd_root/$name"
+      observer_changed=yes
+    fi
+  done
+  systemctl daemon-reload
+  verify_observer_units loaded >/dev/null
+  socket_before=$(systemctl show --property=ActiveState --value "$observer_socket") ||
+    block 'could not read deployer observer socket status'
+  systemctl start "$observer_socket" || block 'cannot start deployer observer on loopback port 80; inspect the existing listener'
+  observer_changed=yes
+  if ! systemctl start "$observer_timer"; then
+    if [[ $socket_before != active ]]; then systemctl stop "$observer_socket" || true; fi
+    block 'could not start deployer observer publisher timer'
+  fi
+  systemctl enable "$observer_socket" "$observer_timer"
+  report CHANGED yes none
+}
+
+secure_observer_stage() {
+  [[ ! -L $observer_stage && -d $observer_stage && $(stat -c '%u:%a' "$observer_stage") =~ ^$expected_uid:(700|555)$ ]] ||
+    block 'unsafe deployer observer staging directory'
+}
+
+disable_observer() {
+  local unit path boot active managed
+  for path in "$install_root" "$systemd_root"; do
+    secure_directory "$path" 755 0 || block 'deployer installation directories are absent or unsafe'
+  done
+  managed=$(verify_observer_units)
+  while IFS= read -r unit; do
+    [[ -n $unit ]] || continue
+    systemctl stop "$unit" || true
+    active=$(systemctl show --property=ActiveState --value "$unit") ||
+      block "could not verify observer service stopped: $unit"
+    [[ $active == inactive || $active == failed ]] || block "observer service is still running: $unit"
+  done <<<"$managed"
+  for unit in "${observer_units[@]}"; do
+    boot=$(observer_boot_link "$unit")
+    if [[ -n $boot ]]; then rm -f -- "$boot"; fi
+    rm -f -- "$systemd_root/$unit"
+  done
+  systemctl daemon-reload
+  sync -f "$systemd_root"
+  for path in "$observer" "$observer_stage" "$observer_store"; do
+    [[ -e $path || -L $path ]] || continue
+    case "$path" in
+      "$observer") secure_directory "$path" 555 0 || block 'unsafe deployer observer package' ;;
+      "$observer_stage") secure_observer_stage ;;
+      *) secure_directory "$path" 750 0 || block 'unsafe deployer export directory' ;;
+    esac
+    rm -rf -- "$path"
+  done
+  report CHANGED yes none
+}
+
+if [[ $mode == enable-observer || $mode == disable-observer ]]; then
+  secure_directory "$lock_root" 700 0 || block 'the installed deployer operation lock is unavailable'
+  acquire_role_lock
+  if [[ $mode == enable-observer ]]; then enable_observer; else disable_observer; fi
+  exit
+fi
 
 validate_config
 if [[ "$mode" == drain || "$mode" == uninstall || "$mode" == rollback ]]; then

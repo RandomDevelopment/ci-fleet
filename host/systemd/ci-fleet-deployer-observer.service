@@ -1,0 +1,27 @@
+[Unit]
+Description=Read-only ci-fleet deployer observer
+Requires=ci-fleet-deployer-observer.socket ci-fleet-deployer-observer-identity.service
+After=ci-fleet-deployer-observer-identity.service
+PartOf=ci-fleet-deployer-observer.socket
+RequiresMountsFor=/opt/ci-fleet-deployer/observer /var/lib/ci-fleet-deployer-observer/exports
+
+[Service]
+ExecStart=/usr/bin/python3 -EsB /opt/ci-fleet-deployer/observer/scripts/deployer_observer.py
+DynamicUser=yes
+User=ci-fleet-deployer-web
+SupplementaryGroups=ci-fleet-deployer-observer
+LoadCredential=backend-bearer:/etc/ci-fleet-deployer/observer/backend-bearer
+ProtectSystem=strict
+ProtectHome=yes
+ProtectProc=invisible
+PrivateDevices=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+InaccessiblePaths=/etc/ci-fleet-deployer /var/lib/ci-fleet-deployer -/var/log/ci-fleet-deployer -/var/lib/ci-fleet-deployer-container-credentials -/opt/ci-fleet-deployer/releases -/opt/ci-fleet-deployer/.installer-transactions -/run/lock/ci-fleet-deployer -/run/ci-fleet-deployer-adapters -/run/user -/run/docker.sock -/run/containerd -/run/systemd/private -/run/dbus/system_bus_socket -/var/lib/docker -/etc/ci-fleet -/etc/ci-fleet-tester -/etc/ci-fleet-status
+NoExecPaths=/
+ExecPaths=/usr/bin/python3 /usr/lib
+SystemCallFilter=~socket socketpair execveat @mount @privileged
+MemoryMax=128M
+TasksMax=24
+CPUQuota=25%

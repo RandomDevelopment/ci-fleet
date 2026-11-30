@@ -1,0 +1,24 @@
+[Unit]
+Description=Publish allowlisted ci-fleet deployer observations
+PartOf=ci-fleet-deployer-observer-publish.timer
+RequiresMountsFor=/opt/ci-fleet-deployer/observer /var/lib/ci-fleet-deployer-observer/exports
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -EsB /opt/ci-fleet-deployer/observer/scripts/deployer_snapshot.py
+User=root
+Group=root
+UMask=0077
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+PrivateTmp=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_CHOWN
+RestrictAddressFamilies=AF_UNIX
+InaccessiblePaths=-/etc/ci-fleet-deployer/credentials -/etc/ci-fleet-deployer/adapters -/etc/ci-fleet-deployer/observer -/run/docker.sock -/run/user -/run/containerd -/run/ci-fleet-deployer-adapters -/var/lib/docker -/var/lib/ci-fleet-deployer-container-credentials
+ReadWritePaths=/var/lib/ci-fleet-deployer-observer/exports
+TimeoutStartSec=15s
+MemoryMax=96M
+TasksMax=8

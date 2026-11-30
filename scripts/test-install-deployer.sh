@@ -104,6 +104,15 @@ case "${1:-}" in
     ;;
   show)
     [[ -z ${FAKE_ADAPTER_STATUS_ERROR:-} ]] || exit 1
+    if [[ ${!#} == ci-fleet-deployer-observer* ]]; then
+      fragment=$(readlink "$root/etc/systemd/system/${!#}" || true)
+      if [[ ${2:-} == --property=ActiveState ]]; then
+        printf 'inactive\n'
+      else
+        printf 'FragmentPath=%s\nDropInPaths=%s\nNeedDaemonReload=no\n' "$fragment" "${FAKE_OBSERVER_DROPIN:-}"
+      fi
+      exit 0
+    fi
     if [[ -e "$root/var/lib/ci-fleet-deployer/unit-${2:-}" || -e "$TMPDIR/transient-${2:-}" ]]; then
       printf 'LoadState=loaded\nActiveState=active\n'
     else
@@ -120,6 +129,10 @@ case "${1:-}" in
         rm -f "$TMPDIR/transient-${2:-}"
       fi
     fi
+    ;;
+  start)
+    if [[ ${2:-} == ci-fleet-deployer-observer-publish.timer && ${FAKE_OBSERVER_TIMER_FAIL:-0} == 1 ]]; then exit 1; fi
+    if [[ ${2:-} == ci-fleet-deployer-observer.socket && ${FAKE_OBSERVER_PORT_BUSY:-0} == 1 ]]; then exit 1; fi
     ;;
   enable)
     shift
@@ -585,6 +598,62 @@ grep -Fq 'REPORT action=install result=CHANGED environment=staging' <<<"$first" 
 for unit in ci-fleet-deployer.service ci-fleet-deployer-health.service ci-fleet-deployer-health.timer ci-fleet-deployer-cleanup.service ci-fleet-deployer-cleanup.timer ci-fleet-deployer-drain.service; do
   [[ -f "$root/etc/systemd/system/$unit" ]] || fail "missing unit $unit"
 done
+# Exercise optional packaging without running a service or reading real host accounts.
+cat >"$fake_bin/systemd-sysusers" <<'EOF'
+#!/usr/bin/env bash
+read -r type name id
+[[ $type == g && $name == ci-fleet-deployer-observer && $id == - ]]
+EOF
+cat >"$fake_bin/getent" <<'EOF'
+#!/usr/bin/env bash
+case "$*" in
+  'group ci-fleet-deployer-observer') printf 'ci-fleet-deployer-observer:x:29997:\n' ;;
+  passwd) printf 'root:x:0:0:root:/root:/bin/bash\n' ;;
+  '-s files passwd ci-fleet-deployer-web')
+    [[ ${FAKE_STATIC_OBSERVER:-0} == 1 ]] || exit 2
+    printf 'ci-fleet-deployer-web:x:29998:29998::/:/usr/sbin/nologin\n' ;;
+  *' ci-fleet-deployer-web') exit 2 ;;
+  *) exit 1 ;;
+esac
+EOF
+chmod 0755 "$fake_bin/systemd-sysusers" "$fake_bin/getent"
+observer_access=$root/etc/ci-fleet-deployer/observer
+observer_package=$root/opt/ci-fleet-deployer/observer
+observer_exports=$root/var/lib/ci-fleet-deployer-observer/exports
+observer_ref=$(git -C "$repo_root" rev-parse HEAD)
+before_observer_adapter=$(wc -l <"$FAKE_ADAPTER_LOG")
+install -d -m 0700 "$observer_access"
+printf '%s\n' '{"operator_access":"authenticated-authorized-https","upstream":"loopback-backend-bearer","client_authentication_headers":"stripped"}' >"$observer_access/gateway.json"
+printf 'fixture%036d' 0 >"$observer_access/backend-bearer"
+chmod 0600 "$observer_access/"*
+expect_failure 'tester host state is present' env FAKE_SYSTEMD_LOADED_UNITS='ci-fleet-tester-observer.socket loaded active' \
+  "$installer" --enable-observer --ref "$observer_ref" >/dev/null
+expect_failure 'unit has overrides' env FAKE_OBSERVER_DROPIN=/fixture/override.conf \
+  "$installer" --enable-observer --ref "$observer_ref" >/dev/null
+expect_failure 'web identity collides' env FAKE_STATIC_OBSERVER=1 \
+  "$installer" --enable-observer --ref "$observer_ref" >/dev/null
+port_failure=$(expect_failure 'loopback port 80' env FAKE_OBSERVER_PORT_BUSY=1 FAKE_DOCKER_UNAVAILABLE=1 \
+  "$installer" --enable-observer --ref "$observer_ref")
+grep -Fq 'changed=yes rollback_available=no next=retry-or-disable-observer' <<<"$port_failure" ||
+  fail 'observer port conflict hid partial installation'
+[[ ! -e "$root/var/lib/ci-fleet-deployer/unit-ci-fleet-deployer-observer.socket" ]] || fail 'conflicting observer socket was enabled'
+timer_failure=$(expect_failure 'next=retry-or-disable-observer' env FAKE_OBSERVER_TIMER_FAIL=1 \
+  "$installer" --enable-observer --ref "$observer_ref")
+[[ $timer_failure == *changed=yes* && ! -e "$root/var/lib/ci-fleet-deployer/unit-ci-fleet-deployer-observer.socket" ]] ||
+  fail 'publisher timer failure hid partial enable or enabled boot links'
+expect_success env FAKE_DOCKER_UNAVAILABLE=1 "$installer" --enable-observer --ref "$observer_ref" >/dev/null
+[[ -f "$observer_package/scripts/deployer_observer.py" && -d "$observer_exports" ]] || fail 'observer package or export tree missing'
+expect_failure 'disable the deployer observer before uninstalling' "$installer" --uninstall --config "$config" >/dev/null
+expect_success env FAKE_DOCKER_UNAVAILABLE=1 "$installer" --disable-observer >/dev/null
+[[ ! -e "$observer_package" && ! -e "$observer_exports" && -f "$observer_access/backend-bearer" ]] ||
+  fail 'deployer observer disable did not remove only managed observer data'
+[[ $(wc -l <"$FAKE_ADAPTER_LOG") == "$before_observer_adapter" ]] || fail 'observer lifecycle ran the deployer adapter'
+rm -f "$fake_bin/systemd-sysusers" "$fake_bin/getent"
+if [[ ${1:-} == --observer-only ]]; then
+  printf 'DEPLOYER_OBSERVER_INSTALL_TESTS_OK\n'
+  exit 0
+fi
+
 second=$(CI_FLEET_DEPLOYER_TEST_SANDBOX=1 expect_success "$installer" --install --config "$config")
 grep -Fq 'result=NO_CHANGE' <<<"$second" || fail 'second install was not idempotent'
 check=$(expect_success "$installer" --check --config "$config")
