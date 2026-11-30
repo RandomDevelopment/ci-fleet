@@ -166,8 +166,17 @@ class TesterObserverTests(unittest.TestCase):
         self.docker["InvocationID"] = "34" * 16
         self.assertIsNone(self.publish()["environments"][0]["observation"])
         self.docker["InvocationID"] = INVOCATION
-        self.last_health = {"ActiveState": "failed", "Result": "exit-code",
-                            "ExecMainStartTimestamp": str(self.now - 2)}
+        finished = time.strftime("Mon %Y-%m-%d %H:%M:%S UTC", time.gmtime(self.now - 10))
+        self.last_health["ExecMainExitTimestamp"] = finished
+        result = self.publish()["maintenance"]["health"]
+        self.assertEqual((result["last_result"], result["last_finished_at"]), ("succeeded", self.now - 10))
+        started = time.strftime("Mon %Y-%m-%d %H:%M:%S UTC", time.gmtime(self.now - 2))
+        with patch.object(snapshot.subprocess, "run") as systemctl:
+            systemctl.return_value.stdout = f"ActiveState=failed\nResult=exit-code\nExecMainStartTimestamp={started}\n"
+            self.last_health = snapshot.unit_properties("ci-fleet-tester-health.service", "ExecMainStartTimestamp")
+            self.assertEqual(systemctl.call_args.kwargs["env"], {"LC_ALL": "C", "TZ": "UTC"})
+        self.assertIsNone(self.publish()["environments"][0]["observation"])
+        self.last_health["ExecMainStartTimestamp"] = "invalid"
         self.assertIsNone(self.publish()["environments"][0]["observation"])
         self.docker = {"ActiveState": "failed"}
         self.last_health = {"ActiveState": "failed", "Result": "exit-code", "StatusText": "raw.probe.internal"}

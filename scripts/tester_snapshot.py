@@ -2,6 +2,7 @@
 """Publish allowlisted tester evidence without running a tester lifecycle command."""
 
 from contextlib import contextmanager, ExitStack
+from datetime import datetime, timezone
 import fcntl
 import grp
 import os
@@ -180,7 +181,8 @@ def unit_properties(unit, *properties):
     try:
         output = subprocess.run(["systemctl", "--timestamp=unix", "show",
                                  *[f"--property={name}" for name in properties], unit],
-                                capture_output=True, text=True, check=True, timeout=2).stdout
+                                capture_output=True, text=True, check=True, timeout=2,
+                                env={"LC_ALL": "C", "TZ": "UTC"}).stdout
         return dict(line.split("=", 1) for line in output.splitlines() if "=" in line)
     except (OSError, ValueError, subprocess.SubprocessError):
         return {}
@@ -190,7 +192,17 @@ def unit_time(value):
     try:
         return unix(value.removeprefix("@"))
     except ValueError:
-        return None
+        pass
+    # Some systemd versions still print these properties in the pretty format.
+    printed = re.fullmatch(r"[A-Z][a-z]{2} ([0-9-]{10} [0-9:]{8}) UTC", value)
+    if printed:
+        try:
+            parsed = datetime.fromisoformat(printed[1]).replace(tzinfo=timezone.utc)
+            seconds = int(parsed.timestamp())
+            return seconds if timestamp(seconds) else None
+        except ValueError:
+            pass
+    return None
 
 
 def unit_state(properties):
@@ -227,6 +239,11 @@ def collect(root, now):
     environments = state / "environments"
     docker_state, invocation = docker_service()
     health_service, last_health_start = maintenance("health", now)
+    health_after = last_health_start or 0
+    if health_service["service"] == "unknown":
+        health_after = None
+    elif health_service["last_result"] == "failed":
+        health_after = last_health_start + 1 if last_health_start is not None else None
     try:
         boot = (root / "proc/sys/kernel/random/boot_id").read_text().strip()
     except OSError:
@@ -262,9 +279,9 @@ def collect(root, now):
                         try:
                             path = environments / entry.name
                             row = read_environment(path, now)
-                            if pending == "none_recorded":
+                            if pending == "none_recorded" and health_after is not None:
                                 row["observation"] = health(path, evidence, revision, boot, invocation,
-                                                            max(last_health_start or 0, row["recorded_at"]), now)
+                                                            max(health_after, row["recorded_at"]), now)
                             require(len(snapshot["environments"]) < MAX_ENVIRONMENTS)
                             snapshot["environments"].append(row)
                         except (OSError, ValueError):
