@@ -1,6 +1,6 @@
 # Authenticated controller status reporting
 
-The status channel extends the local health collector with a redacted, versioned report for routine remote observation. It is backend infrastructure for a future read-only console. It does not expose a controller listener or permit host actions.
+The status channel extends the local health collector with a redacted, versioned report for routine remote observation. The [fleet overview](FLEET-OVERVIEW.md) reads the receiver. Status reporting does not expose a controller listener or permit host actions.
 
 ## Flow
 
@@ -8,7 +8,7 @@ The status channel extends the local health collector with a redacted, versioned
 2. The reporter serializes `schemas/status-report-v1.json`, signs the request with that controller's independent key, and sends `POST /v1/status` over HTTPS.
 3. A receiver bound to loopback validates identity, signature, freshness, nonce, size, schema, and ordering before storing the report.
 4. A TLS reverse proxy exposes the receiver. The receiver itself refuses a non-loopback bind.
-5. A later console can use the authenticated read-only API. Mutation endpoints do not exist.
+5. The fleet overview uses the authenticated read-only API to compare retained reports with reviewed inventory.
 
 The five-minute health timer is the normal submission schedule. The receiver rejects submissions less than 30 seconds apart and bodies larger than 32 KiB.
 
