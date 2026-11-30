@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from contextlib import suppress
 from datetime import datetime, timezone
 import hmac
 from html import escape
@@ -10,7 +11,8 @@ from http.client import HTTPConnection, HTTPException
 from http.server import BaseHTTPRequestHandler
 import json
 from pathlib import Path
-from threading import Lock
+import socket
+from threading import Lock, Timer
 import time
 
 from status_receiver import BoundedHTTPServer, CONTROLLER_ID, StatusReceiver, read_secret
@@ -18,6 +20,7 @@ from status_receiver import BoundedHTTPServer, CONTROLLER_ID, StatusReceiver, re
 
 MAX_INVENTORY_BYTES = 64 * 1024
 MAX_READ_BYTES = 8 * 1024 * 1024
+RECEIVER_READ_SECONDS = 3
 INVENTORY_STATES = {"active", "drained", "disabled"}
 
 
@@ -46,15 +49,29 @@ def load_inventory(path):
 
 def read_latest(port, token):
     # Use a fixed loopback target and path. HTTPConnection does not follow redirects.
-    connection = HTTPConnection("127.0.0.1", port, timeout=3)
+    connection = HTTPConnection("127.0.0.1", port, timeout=1)
     try:
-        connection.request("GET", "/v1/controllers", headers={"Authorization": f"Bearer {token}"})
-        with connection.getresponse() as response:
-            if response.status != 200 or response.getheader("Content-Type") != "application/json":
-                raise ValueError("invalid receiver response")
-            body = response.read(MAX_READ_BYTES + 1)
-        if len(body) > MAX_READ_BYTES:
-            raise ValueError("receiver response exceeds size limit")
+        connection.connect()
+        transport = connection.sock
+
+        def interrupt_read():
+            with suppress(OSError):
+                transport.shutdown(socket.SHUT_RDWR)
+
+        deadline = Timer(RECEIVER_READ_SECONDS, interrupt_read)
+        deadline.start()
+        try:
+            connection.request("GET", "/v1/controllers", headers={"Authorization": f"Bearer {token}"})
+            with connection.getresponse() as response:
+                if response.status != 200 or response.getheader("Content-Type") != "application/json":
+                    raise ValueError("invalid receiver response")
+                length = response.length
+                body = response.read(MAX_READ_BYTES + 1)
+            if len(body) > MAX_READ_BYTES or (length is not None and len(body) != length):
+                raise ValueError("invalid receiver response length")
+        finally:
+            deadline.cancel()
+            deadline.join()
     finally:
         connection.close()
 
@@ -164,10 +181,9 @@ def controller_card(controller, state, report, now, grace, unavailable):
             f'<p class="freshness">{freshness}</p>{evidence}</article>')
 
 
-def overview_page(inventory, grace, reports, now):
+def overview_page(inventory, grace, reports, now, notice):
     unavailable = reports is None
-    notice = ('<p class="notice">The status receiver is unavailable. Only reviewed inventory is shown.</p>'
-              if unavailable else "")
+    notice = f'<p class="notice">{escape(notice)}</p>' if notice else ""
     reports = reports or {}
     unmatched = len(reports.keys() - inventory.keys())
     if unmatched:
@@ -234,7 +250,8 @@ def create_server(port, inventory, grace, gateway_token, receiver_port, receiver
                 self.send_header("WWW-Authenticate", 'Bearer realm="ci-fleet-overview"')
             self.end_headers()
             if self.command != "HEAD":
-                self.wfile.write(body)
+                with suppress(OSError):
+                    self.wfile.write(body)
 
         def do_GET(self):
             auth = self.headers.get_all("Authorization", [])
@@ -244,17 +261,19 @@ def create_server(port, inventory, grace, gateway_token, receiver_port, receiver
             if self.path != "/":
                 self.send_body(404, b"Not found.\n")
                 return
-            if not read_slot.acquire(blocking=False):
-                self.send_body(503, b"Overview busy. Reload to try again.\n")
-                return
-            try:
+            reports = None
+            notice = ""
+            if read_slot.acquire(blocking=False):
                 try:
                     reports = read_latest(receiver_port, receiver_token)
                 except (OSError, HTTPException, ValueError, RecursionError, OverflowError):
-                    reports = None
-            finally:
-                read_slot.release()
-            self.send_body(503 if reports is None else 200, overview_page(inventory, grace, reports, int(clock())),
+                    notice = "The status receiver is unavailable. Only reviewed inventory is shown."
+                finally:
+                    read_slot.release()
+            else:
+                notice = "The overview is busy. Only reviewed inventory is shown. Reload to try again."
+            page = overview_page(inventory, grace, reports, int(clock()), notice)
+            self.send_body(503 if reports is None else 200, page,
                            "text/html; charset=utf-8")
 
         do_HEAD = do_GET

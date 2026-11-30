@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 import json
 from http.client import HTTPConnection
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 import tempfile
-from threading import Thread
+from threading import Event, Thread
 import unittest
 from unittest.mock import patch
 
@@ -39,8 +40,8 @@ class FleetOverviewTests(unittest.TestCase):
             token or self.receiver_token, clock=lambda: self.now,
         ))
 
-    def request(self, port, *, token=None, method="GET", path="/", duplicate=False):
-        connection = HTTPConnection("127.0.0.1", port, timeout=3)
+    def request(self, port, *, token=None, method="GET", path="/", duplicate=False, timeout=3):
+        connection = HTTPConnection("127.0.0.1", port, timeout=timeout)
         self.addCleanup(connection.close)
         connection.putrequest(method, path)
         if token is not None:
@@ -143,6 +144,61 @@ class FleetOverviewTests(unittest.TestCase):
         self.assertEqual(page.count("Report status unknown"), len(self.inventory))
         self.assertNotIn('class="freshness">No retained report', page)
         self.assertNotIn("Missed report grace period", page)
+
+    def test_overview_keeps_inventory_while_another_receiver_read_is_in_flight(self):
+        port = self.start_overview(1)
+        entered, release = Event(), Event()
+
+        def hold_read(*args):
+            entered.set()
+            if not release.wait(3):
+                raise TimeoutError
+            return {}
+
+        results = []
+        with patch.object(overview, "read_latest", side_effect=hold_read) as read:
+            client = Thread(target=lambda: results.append(self.request(port, token=self.gateway_token)[0]))
+            client.start()
+            try:
+                self.assertTrue(entered.wait(3))
+                status, _, page = self.request(port, token=self.gateway_token)
+                self.assertEqual(status, 503)
+                self.assertIn("The overview is busy", page)
+                self.assertIn("drained-ci", page)
+                self.assertEqual(page.count("Report status unknown"), len(self.inventory))
+                read.assert_called_once()
+            finally:
+                release.set()
+                client.join()
+        self.assertEqual(results, [200])
+
+    def test_receiver_read_deadline_returns_inventory(self):
+        release = Event()
+
+        class PartialReceiver(BaseHTTPRequestHandler):
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", "2")
+                self.end_headers()
+                self.wfile.write(b"{")
+                if release.wait(3):
+                    self.wfile.write(b"}")
+
+            def log_message(self, *args):
+                pass
+
+        receiver_port = self.start(ThreadingHTTPServer(("127.0.0.1", 0), PartialReceiver))
+        port = self.start_overview(receiver_port)
+        try:
+            with patch.object(overview, "RECEIVER_READ_SECONDS", 0.1):
+                # The overview must respond before the backend's one-second inactivity timeout.
+                status, _, page = self.request(port, token=self.gateway_token, timeout=0.8)
+        finally:
+            release.set()
+        self.assertEqual(status, 503)
+        self.assertIn("The status receiver is unavailable", page)
+        self.assertEqual(page.count("Report status unknown"), len(self.inventory))
 
 
 if __name__ == "__main__":

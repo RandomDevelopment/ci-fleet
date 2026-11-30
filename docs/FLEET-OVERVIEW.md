@@ -27,7 +27,8 @@ reported at generation time.
   They cannot add an inventory entry or change its lifecycle state.
 - If the receiver cannot return validated reports, the overview returns
   HTTP 503 with the reviewed inventory and unknown report status. Reload
-  to retry. A report's age cannot establish current endpoint health.
+  to retry. An overlapping read shows the inventory with a busy notice.
+  A report's age cannot establish current endpoint health.
 
 The page derives age from the signed generation timestamp. The read API
 does not provide receipt age. The overview makes no worker connections and
@@ -72,7 +73,9 @@ Run the overview as a separate unprivileged account on the dedicated
 receiver host, with no untrusted local workloads or accounts. Its only
 backend request is an authenticated `GET /v1/controllers` to the configured
 loopback port. It follows no redirects, reads up to 8 MiB per response,
-and allows one backend read at a time. Polling the overview is unnecessary.
+and allows one backend read at a time. It allows one second for the
+loopback connect and three seconds total for the HTTP exchange. Polling the
+overview is unnecessary.
 The reader does not require the receiver's database or signing keys.
 
 An approved HTTPS gateway must authenticate and authorize operators before
