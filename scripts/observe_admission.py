@@ -4,12 +4,10 @@
 import argparse
 from dataclasses import dataclass
 from datetime import datetime
-import http.client
 import json
 import os
 from pathlib import Path
 import re
-import signal
 import subprocess
 import time
 
@@ -81,45 +79,51 @@ class GitHubRead:
         remaining = self.deadline - time.monotonic()
         if remaining <= 0:
             raise ObservationError("api_timeout")
-        connection = http.client.HTTPSConnection(HOST, timeout=min(10, remaining))
-
-        def deadline_expired(_signum, _frame):
-            raise ObservationError("api_timeout")
-
-        previous = signal.signal(signal.SIGALRM, deadline_expired)
+        # Bound the whole transfer, including a stalled native DNS resolver.
+        command = [
+            "curl", "--disable", "--silent", "--noproxy", "*", "--proto", "=https",
+            "--request", "GET", "--connect-timeout", "10", "--max-filesize", str(MAX_BODY),
+            "--header", "Accept: application/vnd.github+json",
+            "--header", "X-GitHub-Api-Version: 2022-11-28",
+            "--header", "Cache-Control: no-cache",
+            "--user-agent", "ci-fleet-admission-observer",
+            "--config", "-", "--write-out",
+            "\\n%{http_code}\\n%header{link}\\n%header{x-ratelimit-remaining}\\n%header{retry-after}\\n",
+            f"https://{HOST}{path}",
+        ]
         try:
-            signal.setitimer(signal.ITIMER_REAL, remaining)
-            connection.request("GET", path, headers={
-                "Authorization": f"Bearer {self.token}",
-                "Accept": "application/vnd.github+json",
-                "X-GitHub-Api-Version": "2022-11-28",
-                "User-Agent": "ci-fleet-admission-observer",
-                "Cache-Control": "no-cache",
-            })
-            response = connection.getresponse()
-            if response.status == 200:
-                body = response.read(MAX_BODY + 1)
-                if time.monotonic() >= self.deadline:
-                    raise ObservationError("api_timeout")
-                if isinstance(response.length, int) and response.length > 0:
-                    raise ObservationError("api_failure")
-                return document(body, "invalid_response"), response.getheader("Link", "")
-            if response.status == 429 or response.status == 403 and (
-                response.getheader("X-RateLimit-Remaining") == "0" or response.getheader("Retry-After")
-                or b"rate limit" in response.read(4096).lower()
-            ):
-                raise ObservationError("rate_limited")
-            if response.status in {401, 403}:
-                raise ObservationError("permission_denied")
-            if response.status == 404:
-                raise ObservationError("not_found")
-            raise ObservationError("api_failure")
-        except (http.client.HTTPException, OSError, UnicodeError):
+            result = subprocess.run(
+                command, input=f'header = "Authorization: Bearer {self.token}"\n'.encode("ascii"),
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=remaining, env={"PATH": os.defpath},
+            )
+        except subprocess.TimeoutExpired:
+            raise ObservationError("api_timeout") from None
+        except OSError:
             raise ObservationError("api_failure") from None
-        finally:
-            signal.setitimer(signal.ITIMER_REAL, 0)
-            signal.signal(signal.SIGALRM, previous)
-            connection.close()
+        if result.returncode == 28 or time.monotonic() >= self.deadline:
+            raise ObservationError("api_timeout")
+        if result.returncode == 63:
+            raise ObservationError("invalid_response")
+        if result.returncode != 0:
+            raise ObservationError("api_failure")
+        try:
+            body, status, link, remaining_limit, retry_after, trailer = result.stdout.rsplit(b"\n", 5)
+            if trailer:
+                raise ValueError
+            link = link.decode("ascii")
+        except ValueError:
+            raise ObservationError("invalid_response") from None
+        if status == b"200":
+            return document(body, "invalid_response"), link
+        if status == b"429" or status == b"403" and (
+            remaining_limit == b"0" or retry_after or b"rate limit" in body[:4096].lower()
+        ):
+            raise ObservationError("rate_limited")
+        if status in {b"401", b"403"}:
+            raise ObservationError("permission_denied")
+        if status == b"404":
+            raise ObservationError("not_found")
+        raise ObservationError("api_failure")
 
 
 @dataclass(frozen=True)

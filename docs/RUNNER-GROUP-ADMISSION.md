@@ -12,7 +12,8 @@ Use the already reviewed configuration commit, pool name, and numeric group ID
 from the approved organization enrollment record. Confirm that these inputs
 describe the pool the consumer is meant to use. The observer reads
 `fleet.json` from that exact commit in the local configuration repository.
-It requires Python 3.11 or newer and Git with `--no-lazy-fetch` support.
+It requires Python 3.11 or newer, curl 8.4 or newer, and Git with
+`--no-lazy-fetch` support.
 
 Supply an already authorized, short-lived GitHub credential through
 `CI_FLEET_OBSERVATION_TOKEN` from the operator's protected credential mechanism.

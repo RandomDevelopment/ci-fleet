@@ -2,12 +2,12 @@
 """Exercise GitHub observations with fictional inputs and a GET-only transport."""
 
 from copy import deepcopy
-from http.client import HTTPException
 import json
 from pathlib import Path
-import signal
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -281,51 +281,56 @@ class AdmissionTests(unittest.TestCase):
                 self.assertNotIn("runner_id", report.get("job", {}))
 
     def test_rest_transport_uses_only_get_and_controls_failures(self):
-        with patch.object(observer.http.client, "HTTPSConnection") as connect:
+        with patch.object(observer.subprocess, "run") as run:
             with self.assertRaisesRegex(observer.ObservationError, "^invalid_credential$"):
                 observer.GitHubRead("fictional\r\nsecret")(ORG)
-            connect.assert_not_called()
-            connection = connect.return_value
-            response = connection.getresponse.return_value
-            response.getheader.side_effect = lambda key, default=None: default
-            response.read.return_value = b'{"login":"Example-Org"}'
+            run.assert_not_called()
             request = observer.GitHubRead("fictional-token")
             for status, reason in ((200, None), (401, "permission_denied"), (403, "permission_denied"),
                                    (429, "rate_limited"), (302, "api_failure"), (503, "api_failure")):
                 with self.subTest(status=status):
-                    response.status = status
+                    output = b'{"login":"Example-Org"}\n%d\n\n\n\n' % status
+                    run.return_value = subprocess.CompletedProcess([], 0, stdout=output)
                     if reason:
                         with self.assertRaisesRegex(observer.ObservationError, "^" + reason + "$"):
                             request(ORG)
                     else:
                         self.assertEqual(request(ORG)[0], {"login": "Example-Org"})
-            response.status = 403
-            response.getheader.side_effect = lambda key, default=None: "0" if key == "X-RateLimit-Remaining" else default
+            run.return_value = subprocess.CompletedProcess([], 0, stdout=b'{}\n403\n\n0\n\n')
             with self.assertRaisesRegex(observer.ObservationError, "^rate_limited$"):
                 request(ORG)
-            connection.getresponse.side_effect = HTTPException("private error")
+            run.side_effect = OSError("private error")
             with self.assertRaisesRegex(observer.ObservationError, "^api_failure$"):
                 request(ORG)
-            self.assertEqual({call.args for call in connection.request.call_args_list}, {("GET", ORG)})
+            for call in run.call_args_list:
+                command = call.args[0]
+                self.assertEqual(command[:2], ["curl", "--disable"])
+                self.assertEqual(command[command.index("--request") + 1], "GET")
+                self.assertEqual(command[-1], "https://api.github.com" + ORG)
+                self.assertNotIn("fictional-token", " ".join(command))
+                self.assertNotIn("--location", command)
+                self.assertIn(b"fictional-token", call.kwargs["input"])
 
-    def test_deadline_interrupts_pending_http_read_and_restores_alarm(self):
-        def deadline(_signum, _frame):
-            self.fail("observer did not install a deadline handler")
+    def test_deadline_terminates_a_blocked_http_process(self):
+        run = subprocess.run
+        pids = []
 
-        with patch.object(observer.http.client, "HTTPSConnection") as connect:
-            connection = connect.return_value
-            response = connection.getresponse.return_value
-            response.status = 200
-            response.read.side_effect = lambda _size: signal.raise_signal(signal.SIGALRM)
-            previous = signal.signal(signal.SIGALRM, deadline)
+        def block(_command, **kwargs):
+            self.assertLessEqual(kwargs["timeout"], 1.0)
+            fixture = "import os, signal; print(os.getpid(), flush=True); signal.pause()"
             try:
-                report = observer.observe_policy(self.policy, observer.GitHubRead("fictional-token"), clock=lambda: NOW)
-                self.assertEqual(report["reasons"], ["api_timeout"])
-                self.assertIs(signal.getsignal(signal.SIGALRM), deadline)
-                self.assertEqual(signal.getitimer(signal.ITIMER_REAL), (0.0, 0.0))
-                connection.close.assert_called_once()
-            finally:
-                signal.signal(signal.SIGALRM, previous)
+                run([sys.executable, "-c", fixture], **kwargs)
+            except subprocess.TimeoutExpired as error:
+                pids.append(int(error.stdout))
+                raise
+
+        request = observer.GitHubRead("fictional-token")
+        request.deadline = time.monotonic() + 1
+        with patch.object(observer.subprocess, "run", side_effect=block):
+            report = observer.observe_policy(self.policy, request, clock=lambda: NOW)
+        self.assertEqual(report["reasons"], ["api_timeout"])
+        self.assertEqual(len(pids), 1)
+        self.assertFalse(Path(f"/proc/{pids[0]}").exists())
 
 
 if __name__ == "__main__":
