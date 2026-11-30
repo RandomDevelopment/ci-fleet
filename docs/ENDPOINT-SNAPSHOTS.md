@@ -155,6 +155,10 @@ the listener. Run URLs use the configured GitHub origin, currently
 `https://github.com`, and validated owner, repository and workflow run ID.
 The opaque job ID has no verified REST correlation.
 
+Use the separate [runner-group and job observer](RUNNER-GROUP-ADMISSION.md)
+for live GitHub policy and exact-attempt REST evidence. Snapshot convergence,
+listener demand, and worker job activity each retain their own scope and time.
+
 `jobs.json` caps the projection at 4 MiB. It orders nonterminal records
 first, then terminal records by source finish time when available or local
 completion time. It reports retained, exported and omitted counts, including

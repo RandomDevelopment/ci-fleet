@@ -35,6 +35,12 @@ See [managed image verification](MANAGED-IMAGES.md).
 
 It reports but never prunes, restarts, or repairs resources. Project source, logs, environment values, tokens, and private keys are never included.
 
+Local health covers the reported host and controller checks. Installer
+`CHECK_OK` and reconciliation `converged` cover their local desired/applied
+boundary. Verify live GitHub admission separately with the
+[runner-group observer](RUNNER-GROUP-ADMISSION.md). Use successful listener
+polls, capacity and job records separately when diagnosing progress.
+
 Docker network inspection is read-only. Healthy headroom is reported when free
 subnets remain above the reviewed reserve, low water and legacy/nonconforming
 networks are warnings, and exhaustion is critical. A malformed policy or failed
