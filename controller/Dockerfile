@@ -20,7 +20,7 @@ ARG CI_FLEET_COMMIT=unknown
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X main.version=${CI_FLEET_VERSION} -X main.commitSHA=${CI_FLEET_COMMIT}" -o /out/ci-fleet-controller . \
     && touch -d "@${SOURCE_DATE_EPOCH}" /out/ci-fleet-controller
 
-FROM debian:13.7-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2
+FROM debian:13.8-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0
 ARG SOURCE_DATE_EPOCH=1786752000
 ARG DEBIAN_SNAPSHOT=20261012T000000Z
 ARG CI_FLEET_COMMIT=unknown
