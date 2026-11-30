@@ -74,12 +74,15 @@ using a checkpoint. Docker observes the required proxy independently of
 controller process status. See the [dependency failure record](https://github.com/RandomDevelopment/ci-fleet/issues/113).
 
 A pre-transaction rejection records its known reason. A verified rollback,
-an unverified rollback, and a missing outcome remain distinct. The timer can
+an unverified rollback, and a missing outcome remain distinct. A trusted
+unverified rollback can still be reported when the applied revision is
+unknown. The timer can
 remain active and systemd can show `success` for a retryable exit. Read the
 attempt state and transaction outcome for reconciliation evidence. An
 interrupted attempt can retain an in-progress state. The next automatic
 same-commit attempt checks health before it reports convergence or promotes
-the applied revision to last-known-good. Network reserve,
+the applied revision to last-known-good. A fetch failure preserves the
+pending health check. A rejected drift repair remains eligible for retry. Network reserve,
 exhaustion, inspection failure, deferred cleanup and uncertainty after a
 Docker request have separate codes. Use the
 [maintenance runbook](HOST-MAINTENANCE.md) to verify the relevant guards.

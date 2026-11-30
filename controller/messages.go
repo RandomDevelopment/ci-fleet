@@ -39,6 +39,7 @@ func (s *Scaler) Scale(ctx context.Context, message *scaleset.RunnerScaleSetMess
 		if message.Statistics == nil {
 			return fmt.Errorf("scale-set message has no statistics")
 		}
+		s.runners.observeCompletions(message.JobCompletedMessages)
 		s.assignedJobs = message.Statistics.TotalAssignedJobs
 		if message.MessageID != listener.InitialMessageID {
 			// Finish an admitted batch through cleanup, as with the previous listener.

@@ -132,6 +132,8 @@ func TestOverlappingRunnerCleanupPreservesTheListenerBatch(t *testing.T) {
 func TestJobCompletionPreventsExitDiagnosticDuringRemoval(t *testing.T) {
 	const name = "ci-fleet-example-0123abcd"
 	const id = "runner-id"
+	const first = "ci-fleet-example-89abcdef"
+	const firstID = "first-runner-id"
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	removalStarted, finish := make(chan struct{}), make(chan struct{})
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -144,7 +146,7 @@ func TestJobCompletionPreventsExitDiagnosticDuringRemoval(t *testing.T) {
 		case strings.HasSuffix(r.URL.Path, "/logs"):
 			w.WriteHeader(http.StatusOK)
 		case r.Method == http.MethodDelete:
-			if r.URL.Query().Get("force") == "1" {
+			if strings.HasSuffix(r.URL.Path, "/"+firstID) {
 				close(removalStarted)
 				select {
 				case <-finish:
@@ -171,9 +173,13 @@ func TestJobCompletionPreventsExitDiagnosticDuringRemoval(t *testing.T) {
 		jobs:        &jobObserver{batches: make(chan jobBatch, 4)},
 		config:      Config{MaxRunners: 1, StatusFile: t.TempDir() + "/status.json"}}
 	scaler.runners.addBusy(name, id)
+	scaler.runners.addBusy(first, firstID)
 	completion := make(chan error, 1)
 	go func() {
-		completion <- scaler.HandleJobCompleted(ctx, &scaleset.JobCompleted{RunnerName: name})
+		completion <- scaler.Scale(ctx, &scaleset.RunnerScaleSetMessage{
+			Statistics:           &scaleset.RunnerScaleSetStatistic{},
+			JobCompletedMessages: []*scaleset.JobCompleted{{RunnerName: first}, {RunnerName: name}},
+		})
 	}()
 	select {
 	case <-removalStarted:
@@ -185,8 +191,11 @@ func TestJobCompletionPreventsExitDiagnosticDuringRemoval(t *testing.T) {
 	if err := <-completion; err != nil {
 		t.Fatal(err)
 	}
-	if len(scaler.diagnostics.events) != 0 || len(scaler.jobs.batches) != 0 {
+	if len(scaler.diagnostics.events) != 0 || len(scaler.jobs.batches) != 1 {
 		t.Fatal("normal completion emitted an exit observation")
+	}
+	if batch := <-scaler.jobs.batches; len(batch.events) != 2 || batch.events[0].kind != "complete" || batch.events[1].kind != "complete" {
+		t.Fatalf("unexpected job evidence: %+v", batch)
 	}
 }
 

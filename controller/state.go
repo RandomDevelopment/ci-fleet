@@ -1,6 +1,10 @@
 package main
 
-import "sync"
+import (
+	"sync"
+
+	"github.com/actions/scaleset"
+)
 
 type runnerState struct {
 	mu         sync.Mutex
@@ -105,9 +109,24 @@ func (r *runnerState) canObserveExit(name, id string) bool {
 	return r.completing[name] != id && (r.idle[name] == id || r.busy[name] == id)
 }
 
+// Stamp the entire authenticated batch before any callback can wait on Docker.
+func (r *runnerState) observeCompletions(jobs []*scaleset.JobCompleted) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, job := range jobs {
+		if job != nil && job.RunnerName != "" {
+			r.markCompletion(job.RunnerName)
+		}
+	}
+}
+
 func (r *runnerState) completion(name string) (string, bool, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	return r.markCompletion(name)
+}
+
+func (r *runnerState) markCompletion(name string) (string, bool, bool) {
 	if id, ok := r.busy[name]; ok {
 		r.completing[name] = id
 		return id, true, true

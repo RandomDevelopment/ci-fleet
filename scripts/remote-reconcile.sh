@@ -122,18 +122,25 @@ PY
 save_reconcile_state() {
   local status=${1:-} desired_commit=${2:-} applied_commit=${3:-} health=${4:-} message=${5:-} mark_success=${6:-false}
   local transaction_phase=${7:-} failure_reason=${8:-} strict=${9:-false} transaction_outcome=${10:-} write_status=0
+  local pending_health_commit=${11:-}
   local desired_evidence=$temp_dir/desired-engine.json
   if [[ "$installed_ref" == true || "$accept_installed" == true || -n "$explicit_ref" ]]; then
     desired_evidence=$reconcile_state_file
   fi
   install -d -m 0700 "$reconcile_state_dir"
-  python3 - "$reconcile_state_file" "$status" "$desired_commit" "$applied_commit" "$health" "$message" "$mark_success" "$transaction_phase" "$failure_reason" "${installed_controller:-}" "$desired_evidence" "$transaction_outcome" <<'PY' 2>/dev/null || write_status=$?
-import json, os, sys, tempfile
+  python3 - "$reconcile_state_file" "$status" "$desired_commit" "$applied_commit" "$health" "$message" "$mark_success" "$transaction_phase" "$failure_reason" "${installed_controller:-}" "$desired_evidence" "$transaction_outcome" "$pending_health_commit" <<'PY' 2>/dev/null || write_status=$?
+import json, os, re, stat, sys, tempfile
 
 path = sys.argv[1]
 now = int(__import__("time").time())
 try:
-    previous = json.load(open(path, encoding="utf-8"))
+    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(fd, encoding="utf-8") as handle:
+        info = os.fstat(handle.fileno())
+        owner = os.geteuid() if os.environ.get("CI_FLEET_TESTING") == "1" else 0
+        if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600 or info.st_uid != owner or info.st_nlink != 1:
+            raise ValueError("reconciliation state is unsafe")
+        previous = json.load(handle)
     if not isinstance(previous, dict):
         raise ValueError("reconciliation state must be an object")
     last_success_at = previous.get("last_success_at")
@@ -169,6 +176,16 @@ except (OSError, ValueError, RecursionError):
     pass
 if sys.argv[12] in {"applied", "rollback_unverified"}:
     state["transaction_outcome"] = sys.argv[12]
+pending = sys.argv[13]
+if not pending and previous.get("controller") == sys.argv[10]:
+    pending = previous.get("pending_health_commit", "")
+    if previous.get("status") == "converged" and previous.get("health") == "unknown":
+        if previous.get("applied_commit") == previous.get("desired_commit"):
+            pending = previous.get("applied_commit", "")
+if (isinstance(pending, str) and re.fullmatch(r"[0-9a-f]{40}", pending)
+        and not (state["transaction_phase"] == "pre_transaction" or state["status"] == "rolled_back"
+                 or state["status"] == "converged" and sys.argv[7] == "true")):
+    state["pending_health_commit"] = pending
 fd, tmp = tempfile.mkstemp(prefix=".reconcile-state.", dir=os.path.dirname(path), text=True)
 try:
     with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -246,10 +263,10 @@ with os.fdopen(fd, encoding="utf-8") as handle:
     if not stat.S_ISREG(info.st_mode) or stat.S_IMODE(info.st_mode) != 0o600 or info.st_uid != owner or info.st_nlink != 1:
         raise SystemExit(1)
     state = json.load(handle)
-pending = isinstance(state, dict) and (
-    (state.get("controller"), state.get("desired_commit")) == (controller, commit)
-    and (state.get("status") in {"reconciling", "failed"}
-         or state.get("status") == "converged" and state.get("health") == "unknown")
+pending = isinstance(state, dict) and state.get("controller") == controller and (
+    state.get("pending_health_commit") == commit
+    or state.get("status") == "converged" and state.get("health") == "unknown"
+    and state.get("desired_commit") == state.get("applied_commit") == commit
 )
 raise SystemExit(0 if pending else 1)
 PYTHON
@@ -705,7 +722,7 @@ if [[ "$desired_commit" == "$installed_config_ref" && -z "$explicit_ref" ]]; the
       fi
       health_status=healthy
       if [[ "$accept_installed" == true || "$verification_pending" == true ]]; then
-        save_reconcile_state 'reconciling' "$desired_commit" "$installed_config_ref" 'unknown' 'installed configuration checked; verifying health' false '' '' true \
+        save_reconcile_state 'reconciling' "$desired_commit" "$installed_config_ref" 'unknown' 'installed configuration checked; verifying health' false '' '' true '' "$installed_config_ref" \
           || die 'installed acceptance state persistence unverified'
         health_status=$(run_health_check "$temp_dir/health.json")
         health_desired_state=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["desired_state"])' "$temp_dir/health.json" 2>/dev/null || echo unknown)
@@ -727,10 +744,6 @@ if [[ "$desired_commit" == "$installed_config_ref" && -z "$explicit_ref" ]]; the
       note "CONVERGED controller=${installed_controller} config_ref=${installed_config_ref}"
       exit 0
     fi
-  fi
-  if [[ "$verification_pending" == true ]]; then
-    note 'PENDING installed check did not pass; health remains unverified'
-    exit 3
   fi
   if [[ "$accept_installed" == true ]]; then
     save_reconcile_state 'failed' "$desired_commit" "$installed_config_ref" 'unknown' 'installed configuration check rejected; no repair attempted'
@@ -795,7 +808,7 @@ git -C "$pinned_dir" checkout -q "$desired_commit"
 
 # Reconcile
 note "RECONCILING controller=${installed_controller} config_ref=${desired_commit}"
-save_reconcile_state 'reconciling' "$desired_commit" "$installed_config_ref" 'unknown' "reconciling to ${desired_commit}"
+save_reconcile_state 'reconciling' "$desired_commit" "$installed_config_ref" 'unknown' "reconciling to ${desired_commit}" false '' '' false '' "$desired_commit"
 incumbent_commit=$installed_config_ref
 incumbent_controller=$installed_controller
 incumbent_repo=$installed_config_repo
@@ -822,7 +835,7 @@ if CI_FLEET_TRANSACTION_RESULT_FD=7 CI_FLEET_INSTALLER_LOCK_FD=9 "$installer" --
   note "RECONCILED controller=${installed_controller} config_ref=${installed_config_ref}"
 
   # Run health check
-  save_reconcile_state 'reconciling' "$desired_commit" "$desired_commit" 'unknown' "applied ${desired_commit}; checking health"
+  save_reconcile_state 'reconciling' "$desired_commit" "$desired_commit" 'unknown' "applied ${desired_commit}; checking health" false '' '' false '' "$desired_commit"
   if [[ -n "$explicit_ref" ]]; then
     [[ "$installed_config_ref" == "$desired_commit" && "$installed_controller_state" == drained ]] || die 'explicit recovery installed state readback rejected'
     python3 "$script_dir/explicit_recovery.py" "$temp_dir/recovery-candidate.json" "$temp_dir/recovery-candidate.json" \
@@ -912,7 +925,7 @@ else
   fi
   [[ "$outcome" != rejected ]] || outcome=unknown
   if [[ "$outcome" == applied ]]; then
-    save_reconcile_state 'failed' "$desired_commit" "$desired_commit" 'unknown' "reconcile failed after apply: ${upg_err:-unknown}" false '' '' false applied
+    save_reconcile_state 'failed' "$desired_commit" "$desired_commit" 'unknown' "reconcile failed after apply: ${upg_err:-unknown}" false '' '' false applied "$desired_commit"
     exit 3
   fi
   if [[ "$upgrade_status" == 20 && "$outcome" == rollback_verified ]]; then

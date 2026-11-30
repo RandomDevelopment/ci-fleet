@@ -523,6 +523,7 @@ raise SystemExit({"healthy": 0, "maintenance": 0, "warning": 1, "unhealthy": 2}.
             fake_bin / "git",
             f"""#!/usr/bin/env bash
 if [[ ${{1:-}} == -C && ${{3:-}} == fetch ]]; then
+  [[ ${{FAKE_FETCH_FAIL:-0}} != 1 ]] || exit 1
   exec {shlex.quote(real_git or 'git')} -C "$2" fetch -q --depth=1 "$REMOTE_FIXTURE_REPO" "$REMOTE_FIXTURE_REF"
 fi
 exec {shlex.quote(real_git or 'git')} "$@"
@@ -965,6 +966,11 @@ exec {shlex.quote(sys.executable)} "$@"
         del self.env["FAKE_INTERRUPT_FINAL_HEALTH"]
         self.assertEqual(self._run("healthy", arguments=("--no-op",)).returncode, 3)
         self.assertEqual(self._reconcile_state(), state)
+        self.env["FAKE_FETCH_FAIL"] = "1"
+        failed_fetch = self._run("healthy")
+        self.assertNotEqual(failed_fetch.returncode, 0)
+        self.assertEqual(self._reconcile_state()["pending_health_commit"], self.desired_ref)
+        del self.env["FAKE_FETCH_FAIL"]
         rejected = self._run("unhealthy")
         self.assertEqual(rejected.returncode, 3, rejected.stdout + rejected.stderr)
         self.assertEqual(self._reconcile_state()["status"], "failed")
@@ -972,6 +978,7 @@ exec {shlex.quote(sys.executable)} "$@"
         recovered = self._run("healthy")
         self.assertEqual(recovered.returncode, 0, recovered.stdout + recovered.stderr)
         self.assertEqual(self._reconcile_state()["status"], "converged")
+        self.assertNotIn("pending_health_commit", self._reconcile_state())
         self.assertEqual(self._lkg_ref(), self.desired_ref)
         self.assertEqual([call["args"][0] for call in self._installer_calls()], ["--upgrade", "--check", "--check"])
 
@@ -1075,6 +1082,18 @@ exec {shlex.quote(sys.executable)} "$@"
         self.assertIn("post-commit cleanup failed", state["message"])
         self.assertNotIn("ROLLBACK_UNVERIFIED", result.stdout + result.stderr)
         self.assertNotIn("ROLLBACK_UNVERIFIED", json.dumps(state))
+
+    def test_same_commit_rejection_retries_drift_repair(self):
+        self._write_installed_ref(self.desired_ref)
+        record = json.dumps({"schema_version": 1, "outcome": "rejected",
+                             "phase": "pre_transaction", "reason": "docker_disk_capacity"})
+        result = self._run("healthy", policy_state="corrupt", transaction_record=record)
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        repaired = self._run("healthy", policy_state="corrupt")
+        self.assertEqual(repaired.returncode, 0, repaired.stdout + repaired.stderr)
+        self.assertEqual([call["args"][0] for call in self._installer_calls()],
+                         ["--check", "--upgrade", "--check", "--upgrade"])
+        self.assertEqual(self._reconcile_state()["status"], "converged")
 
     def test_same_commit_policy_loss_or_corruption_is_drift_and_repaired(self):
         for policy_state in ("missing", "corrupt"):

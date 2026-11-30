@@ -278,6 +278,15 @@ class WorkerObserverTests(unittest.TestCase):
                 self.now = NOW + 1000
                 self.assertEqual(self.json("/api/v1/diagnostics")[1]["observations"][0]["freshness"], "stale")
                 self.now = NOW
+        docs["reconciliation"].update(status="failed", applied_commit="", transaction_outcome="rollback_unverified")
+        for errors in ({}, {"installation": "source_unavailable"}):
+            with self.subTest(errors=errors):
+                self.endpoint(docs, errors=errors)
+                _, export = self.json("/api/v1/diagnostics")
+                self.assertEqual([row["code"] for row in export["observations"]], ["reconcile_rollback_unverified"])
+                snapshot_sources = self.json("/api/v1/endpoint")[1]["sources"]
+                self.assertNotIn("applied_commit", snapshot_sources["reconciliation"]["data"])
+                self.assertEqual(export["evidence"]["applied"]["config_revision"], None if errors else "1" * 40)
         self.endpoint()
         record = self.json("/api/v1/diagnostics")[1]
         self.assertEqual(record["observations"], [])

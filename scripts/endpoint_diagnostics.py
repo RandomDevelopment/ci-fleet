@@ -103,7 +103,7 @@ def diagnostic_export(snapshot, now):
     reconcile, transaction = sources["reconciliation"], sources["transaction"]
     state = reconcile["data"].get("state")
     outcome = transaction["data"].get("outcome")
-    if state in {"failed", "rolled_back", "reconciling", "invalid"}:
+    if state in {"failed", "rolled_back", "reconciling", "invalid"} or outcome == "rollback_unverified":
         details = {
             "rejected": (transaction["data"].get("reason"), "pre_transaction", "no_transaction"),
             "rollback_verified": ("reconcile_rollback_verified", "rollback", "rollback_verified"),

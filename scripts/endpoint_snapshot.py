@@ -472,15 +472,24 @@ def project_desired_engine(value: dict, sources: dict, controller: str) -> dict:
                     observed_at=timestamp(desired.get("observed_at"), sources["reconciliation"]["observed_at"]))
 
 
-def project_transaction(value: dict, sources: dict, controller: str) -> dict:
+def project_transaction(value: dict, sources: dict, controller: str, now: int) -> dict:
+    phase, reason = value.get("transaction_phase"), value.get("failure_reason")
+    outcome = value.get("transaction_outcome")
+    if (outcome == "rollback_unverified" and value.get("status") == "failed"
+            and phase in (None, "") and reason in (None, "")
+            and value.get("controller") == controller and commit(value.get("desired_commit"))):
+        observed = timestamp(value.get("checked_at"), now)
+        installed_at = sources["installation"]["data"].get("installed_at")
+        if installed_at is not None and observed < installed_at:
+            raise SnapshotError("revision_unverified")
+        return evidence({"outcome": outcome}, observed_at=observed)
+
     reconciliation = require_observed(sources["reconciliation"])
     policy = require_observed(sources["installation"])
     if (value.get("controller") != controller
             or reconciliation.get("applied_commit") != policy["applied_commit"]
             or not commit(reconciliation.get("desired_commit"))):
         raise SnapshotError("revision_unverified")
-    phase, reason = value.get("transaction_phase"), value.get("failure_reason")
-    outcome = value.get("transaction_outcome")
     if phase not in (None, "") or reason not in (None, ""):
         if (phase != "pre_transaction" or not isinstance(reason, str) or reason not in TRANSACTION_REASONS
                 or reconciliation["state"] != "failed" or outcome is not None):
@@ -488,9 +497,8 @@ def project_transaction(value: dict, sources: dict, controller: str) -> dict:
         result = {"outcome": "rejected", "phase": phase, "reason": reason}
     elif reconciliation["state"] == "rolled_back" and outcome in (None, "rollback_verified"):
         result = {"outcome": "rollback_verified"}
-    elif (reconciliation["state"] == "failed" and outcome in ("applied", "rollback_unverified")
-          or reconciliation["state"] == "converged" and outcome == "applied"):
-        if outcome == "applied" and reconciliation["applied_commit"] != reconciliation["desired_commit"]:
+    elif reconciliation["state"] in {"failed", "converged"} and outcome == "applied":
+        if reconciliation["applied_commit"] != reconciliation["desired_commit"]:
             raise SnapshotError("revision_unverified")
         result = {"outcome": outcome}
     else:
@@ -607,7 +615,7 @@ def build_snapshot(controller: str, documents: Mapping[str, dict | None], errors
     for name in CONTROLLER_ENROLLMENT:
         observe(name, "controller", lambda v: project_controller_enrollment(name, v, sources))
     observe("desired_engine_revision", "reconciliation", lambda v: project_desired_engine(v, sources, controller))
-    observe("transaction", "reconciliation", lambda v: project_transaction(v, sources, controller))
+    observe("transaction", "reconciliation", lambda v: project_transaction(v, sources, controller, now))
     for name, source in (("controller_failures", "controller_diagnostics"), ("cleanup_failures", "cleanup_diagnostics")):
         observe(name, source, lambda v: project_failure_file(name, v, controller, now, old.get(name)))
     observe("host_failures", "health", lambda _: project_host_failures(sources["health"], old.get("host_failures")))
@@ -844,6 +852,14 @@ def validate_new_sources(sources: dict) -> None:
             if (approved["config_commit"] != require("installation")["data"].get("applied_commit")
                     or observed < health["observed_at"] or not delivery_consistent(approved["state"], health["data"])):
                 raise SnapshotError("invalid_snapshot")
+        if name == "transaction" and approved["outcome"] == "rollback_unverified":
+            reconcile = sources["reconciliation"]
+            installed_at = sources["installation"]["data"].get("installed_at")
+            if (installed_at is not None and observed < installed_at
+                    or reconcile["availability"] == "available"
+                    and (reconcile["data"]["state"] != "failed" or observed != reconcile["observed_at"])):
+                raise SnapshotError("invalid_snapshot")
+            continue
         if name in {"desired_engine_revision", "transaction"}:
             reconcile = require("reconciliation")
             config = reconcile["data"]
@@ -857,7 +873,7 @@ def validate_new_sources(sources: dict) -> None:
             elif (config.get("applied_commit") != require("installation")["data"]["applied_commit"]
                   or not commit(config.get("desired_commit"))
                   or approved["outcome"] not in {
-                      "failed": {"applied", "rejected", "rollback_unverified"},
+                      "failed": {"applied", "rejected"},
                       "rolled_back": {"rollback_verified"},
                       "converged": {"applied"},
                   }.get(config["state"], set())
