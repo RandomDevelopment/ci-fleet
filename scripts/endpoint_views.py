@@ -4,8 +4,10 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from html import escape
+import json
 from urllib.parse import urlencode
 
+from endpoint_diagnostics import diagnostic_export
 from endpoint_jobs import RESULTS, run_link
 from endpoint_snapshot import SOURCE_NAMES
 
@@ -18,7 +20,7 @@ HEALTH_LABELS = {
     "inode_docker": "Docker inodes", "docker": "Docker daemon", "restarts": "Controller restarts",
     "docker_network_headroom": "Docker subnet headroom", "docker_network_inspection": "Docker network inspection",
     "capacity": "Capacity health check", "capacity_service": "Capacity sampler service",
-    "timer_health": "Health timer", "timer_cleanup": "Cleanup timer", "timer_drift": "Drift timer",
+    "reconcile": "Reconciliation service check", "timer_health": "Health timer", "timer_cleanup": "Cleanup timer", "timer_drift": "Drift timer",
     "timer_updates": "Package update timer", "timer_reconcile": "Reconciliation timer",
     "timer_capacity": "Capacity timer", "updates": "Package update status", "updates_service": "Package update service",
 }
@@ -192,6 +194,51 @@ def metric(value, unit):
     return f"{value:,}"
 
 
+def failure_observations(snapshot, now):
+    if snapshot.get("published_at") is None:
+        return section("Worker diagnostics", "<p>Failure evidence is unavailable.</p>")
+    export = diagnostic_export(snapshot, now)
+    cards = []
+    for row in export["observations"]:
+        fields = (("Component", text(row["component"])),
+                  ("Transaction phase", words(row["phase"])),
+                  ("First observed", time_text(row["first_observed_at"])),
+                  ("Last observed", time_text(row["last_observed_at"])),
+                  ("Evidence timestamp", time_text(row["evidence_at"])),
+                  ("Evidence freshness", words(row["freshness"])),
+                  ("Recovery", words(row["recovery"])))
+        cards.append(f'<details><summary><code>{row["code"]}</code> · {text(row["summary"])}</summary>'
+                     + definitions(fields) + f'<p><a href="{row["runbook"]}">Runbook or issue</a></p></details>')
+    sources = snapshot["sources"]
+    notes = definitions((label, source_note(sources[name], now)) for label, name in (
+        ("Controller failure evidence", "controller_failures"),
+        ("Cleanup evidence", "cleanup_failures"),
+        ("Host failure evidence", "host_failures"),
+        ("Transaction evidence", "transaction"),
+    ))
+    if not cards:
+        cards.append("<p>No failure observations are available. Current recovery is unknown.</p>")
+    preview = escape(json.dumps(export, ensure_ascii=True, indent=2, sort_keys=True))
+    return section("Worker diagnostics", notes + "".join(cards)
+                   + '<p>Maintenance observations give no authority to remove resources.</p>'
+                   + '<details><summary>Preview diagnostic export</summary>'
+                   + '<p>The JSON includes controlled observations, evidence times, freshness, '
+                   + 'reconciliation and systemd states, and applied, manager and runtime revisions.</p>'
+                   + f'<pre class="diagnostic-preview" id="diagnostic-preview" tabindex="0">{preview}</pre>'
+                   + '<button type="button" id="diagnostic-download">Download preview JSON</button>'
+                   + '</details>')
+
+
+def reconciliation_unit(source, now):
+    report = source["data"]
+    rows = (("Reconciliation service result", words(report.get("unit_result"))),
+            ("Reconciliation timer state", words(report.get("timer_state"))),
+            ("Systemd evidence", source_note(source, now)))
+    return (definitions(rows)
+            + "<p>An active timer can retry a rejected attempt. Systemd can report success for a retryable "
+            + "exit. Check reconciliation and transaction evidence for the outcome.</p>")
+
+
 def health(snapshot, now):
     sources = snapshot["sources"]
     report, capacity, controller = (sources[name] for name in ("health", "capacity", "controller"))
@@ -226,7 +273,8 @@ def health(snapshot, now):
     else:
         capacity_note = source_note(capacity, now)
     return ('<div class="columns">' + section("Anonymous capacity history", capacity_body, note=capacity_note)
-            + section("Host checks", report_body, note=source_note(report, now)) + "</div>")
+            + section("Host checks", report_body, note=source_note(report, now)) + "</div>"
+            + failure_observations(snapshot, now))
 
 
 def configuration(snapshot, now):
@@ -245,6 +293,7 @@ def configuration(snapshot, now):
         ("Applied engine policy", text(policy["data"].get("engine_ref"))),
         ("Applied policy evidence", source_note(policy, now)),
     ))
+    review += reconciliation_unit(sources["reconcile_systemd"], now)
     review += ("<p>The desired-engine source records validation of the approved configuration. "
                "Snapshot v1 has no individual reviewer or approval record.</p>")
     runtime = []
@@ -256,11 +305,20 @@ def configuration(snapshot, now):
         source = sources[name]
         runtime.append((label, f'{text(source["data"].get(field))}<small>{source_note(source, now)}</small>'))
     image = sources["image_verification"]
+    container = sources["runtime_container"]
+    for label, key, formatter in (("Actual container image revision", "revision", text),
+                                   ("Actual container state", "state", words),
+                                   ("Required socket proxy", "proxy_state", words)):
+        runtime.append((label, f'{formatter(container["data"].get(key))}<small>{source_note(container, now)}</small>'))
     revisions = definitions(runtime) + labeled_data(image["data"], (
         ("Image verification", "state", words), ("Verified engine revision", "revision", text),
         ("Verified architecture", "architecture", text),
     )) + f'<p class="evidence">{source_note(image, now)}</p>'
-    revisions += "<p>Image verification covers local bindings recorded by the verifier. The running engine comes from controller status.</p>"
+    revisions += ('<p>The running engine comes from controller status. Docker reports the actual container '
+                  'state and the image revision label, including while a container is restarting. Compare these '
+                  'with applied policy before using a rollback checkpoint.</p>'
+                  '<p><a href="https://github.com/RandomDevelopment/ci-fleet/issues/113">Socket proxy dependencies</a> · '
+                  '<a href="https://github.com/RandomDevelopment/ci-fleet/issues/36">Managed image rebuild inputs</a></p>')
     limits = labeled_data(configured["data"], (
         ("Runner CPU cores", "runner_cpu_cores", text), ("Runner memory (MiB)", "runner_memory_mib", text),
         ("Minimum runners", "minimum_runners", text), ("Configured maximum", "maximum_runners", text),
@@ -272,7 +330,8 @@ def configuration(snapshot, now):
                            ("Policy evidence", source_note(policy, now))))
     return ('<div class="columns">' + section("Desired and applied", review, note=source_note(reconciled, now))
             + section("Engine and manager", revisions) + '</div>'
-            + section("Limits and routing", limits, note=source_note(configured, now)))
+            + section("Limits and routing", limits, note=source_note(configured, now))
+            + failure_observations(snapshot, now))
 
 
 def enrollment(snapshot, now):

@@ -41,6 +41,26 @@ def usage():
 
 
 class StorageTests(unittest.TestCase):
+    def test_cleanup_diagnostic_file_retains_occurrences_without_arbitrary_payloads(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            directory = root / "var/lib/ci-fleet"
+            directory.mkdir(parents=True, mode=0o700)
+            path = directory / "cleanup-diagnostic.json"
+            with patch.dict(os.environ, {"CI_FLEET_ROOT_PREFIX": str(root)}), patch.object(cleanup.time, "time", return_value=NOW):
+                cleanup.save_cleanup_diagnostics("example-ci", {"network_cleanup_deferred": NOW - 8})
+                cleanup.save_cleanup_diagnostics("example-ci", {"network_cleanup_deferred": NOW - 2,
+                                                                 "cleanup_result_uncertain": NOW - 1,
+                                                                 "fixture-private-log": NOW})
+                original = path.read_bytes()
+                self.assertEqual(json.loads(original)["failures"], {
+                    "network_cleanup_deferred": {"first_at": NOW - 8, "last_at": NOW - 2},
+                    "cleanup_result_uncertain": {"first_at": NOW - 1, "last_at": NOW - 1},
+                })
+                with patch.object(cleanup.os, "replace", side_effect=PermissionError), redirect_stdout(io.StringIO()):
+                    cleanup.save_cleanup_diagnostics("example-ci", {"cleanup_failed": NOW})
+                self.assertEqual(path.read_bytes(), original)
+                self.assertFalse(path.with_suffix(".json.tmp").exists())
     def test_failed_fresh_policy_is_prospective_but_original_ids_remain_protected(self):
         for portable in (False, True):
             with self.subTest(portable=portable), tempfile.TemporaryDirectory() as directory, \

@@ -12,6 +12,7 @@ from threading import Lock
 import time
 from urllib.parse import parse_qsl
 
+from endpoint_diagnostics import diagnostic_export
 from endpoint_jobs import RESULTS, record_key
 from endpoint_snapshot import SnapshotError, SnapshotReader
 from endpoint_snapshot_store import StoreError, encode_json
@@ -23,7 +24,7 @@ CURSOR = re.compile(r"([0-9a-f]{64})\.([0-9a-f]{64})")
 ASSET_DIR = Path(__file__).with_name("endpoint_ui_assets")
 ASSETS = {"/worker.css": ("text/css; charset=utf-8", "worker.css"),
           "/worker.js": ("text/javascript; charset=utf-8", "worker.js")}
-API = {"/api/v1/endpoint", "/api/v1/jobs", "/api/v1/capacity"}
+API = {"/api/v1/endpoint", "/api/v1/jobs", "/api/v1/capacity", "/api/v1/diagnostics"}
 JOB_STATES = ("running", "completed", "unknown")
 
 
@@ -144,6 +145,8 @@ class WorkerObserver:
                         "controller": evidence["controller"], "clock_state": evidence["clock_state"],
                         "published_at": evidence["published_at"], "publisher_freshness": evidence["publisher_freshness"],
                         "capacity": evidence["sources"]["capacity"]}
+        if path == "/api/v1/diagnostics":
+            evidence = diagnostic_export(evidence, now)
         if path == "/api/v1/endpoint":
             evidence = {"read_schema_version": 1, **evidence}
         if path in API:

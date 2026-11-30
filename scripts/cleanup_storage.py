@@ -2,6 +2,7 @@
 """Bound storage on an explicitly admitted, disposable ordinary-CI daemon."""
 
 import argparse
+import fcntl
 from datetime import datetime
 import http.client
 import json
@@ -12,9 +13,12 @@ import signal
 import socket
 import subprocess
 import time
+from threading import Thread
 import urllib.request
 
 import cleanup_networks as coordination
+from endpoint_diagnostics import CLEANUP_CODES
+import endpoint_snapshot_store as store
 from desired_state import load_engine_capabilities, parse_env
 from managed_image_identity import read_bindings
 
@@ -26,6 +30,75 @@ TARGET_PERCENT = 65
 CACHE_KEEP_BYTES = 10 * 1024**3
 MAX_IMAGES = 50
 PASS_SECONDS = 120
+
+
+class MaintenanceUncertain(ValueError):
+    pass
+
+
+class StorageDeferred(ValueError):
+    pass
+
+
+def save_cleanup_diagnostics(controller: str, observations: dict[str, int]) -> None:
+    if not observations or not re.fullmatch(r"[a-z0-9][a-z0-9-]{0,62}", controller):
+        return
+    name = "cleanup-diagnostic.json"
+    staged = name + ".tmp"
+    path = coordination.host_path("/var/lib/ci-fleet")
+    directory = None
+    try:
+        directory = store._open_directory(path)
+        info = os.fstat(directory)
+        if info.st_uid != 0 or info.st_mode & 0o7777 != 0o700:
+            return
+        store._no_acl(directory, "unsafe_path")
+        # Concurrent maintenance recorders skip the write if the lock is held.
+        fcntl.flock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        failures = {}
+        try:
+            raw = store._read_at(directory, name, modes=(0o600,), max_bytes=8192, gid=0)
+            previous = store.decode_json(raw)
+        except FileNotFoundError:
+            previous = {}
+        if previous.get("version") == 1 and previous.get("controller") == controller:
+            entries = previous.get("failures")
+            if isinstance(entries, dict):
+                for code in CLEANUP_CODES & entries.keys():
+                    entry = entries[code]
+                    if (isinstance(entry, dict) and type(entry.get("first_at")) is int
+                            and type(entry.get("last_at")) is int
+                            and 0 < entry["first_at"] <= entry["last_at"] <= int(time.time())):
+                        failures[code] = {key: entry[key] for key in ("first_at", "last_at")}
+        for code, observed in observations.items():
+            if code in CLEANUP_CODES:
+                prior = failures.get(code, {})
+                failures[code] = {"first_at": min(prior.get("first_at", observed), observed),
+                                  "last_at": max(prior.get("last_at", observed), observed)}
+        try:
+            os.unlink(staged, dir_fd=directory)
+        except FileNotFoundError:
+            pass
+        try:
+            with os.fdopen(os.open(staged, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600,
+                                   dir_fd=directory), "wb") as handle:
+                handle.write(store.encode_json({"version": 1, "controller": controller, "failures": failures}))
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(staged, name, src_dir_fd=directory, dst_dir_fd=directory)
+            os.fsync(directory)
+        finally:
+            try:
+                os.unlink(staged, dir_fd=directory)
+            except FileNotFoundError:
+                pass
+    except FileNotFoundError:
+        pass
+    except (OSError, store.StoreError):
+        print("DIAGNOSTIC cleanup evidence unavailable")
+    finally:
+        if directory is not None:
+            os.close(directory)
 
 
 def docker_json(path: str):
@@ -196,7 +269,7 @@ def protected_images(usage: dict | None = None) -> set[str]:
         opaque = {reference for reference in protected - portable_references
                   if re.fullmatch(r"sha256:[0-9a-f]{64}", reference)}
         if opaque - aliases:
-            raise ValueError("opaque rollback image identities are unresolved in Docker accounting; storage removal deferred")
+            raise StorageDeferred("opaque rollback image identities are unresolved in Docker accounting; storage removal deferred")
     return protected
 
 
@@ -251,12 +324,12 @@ def mutate(*args: str, timeout: float) -> None:
                 raise subprocess.CalledProcessError(process.returncode, process.args, stdout, stderr)
     except subprocess.CalledProcessError as error:
         if "Error response from daemon:" not in (error.stderr or ""):
-            raise ValueError("Docker maintenance result uncertain; marker retained") from None
+            raise MaintenanceUncertain("Docker maintenance result uncertain; marker retained") from None
         marker.unlink()
         coordination.sync_directory(marker.parent)
         raise ValueError("Docker rejected maintenance; no forced removal attempted") from None
     except (OSError, subprocess.TimeoutExpired):
-        raise ValueError("Docker maintenance result uncertain; marker retained") from None
+        raise MaintenanceUncertain("Docker maintenance result uncertain; marker retained") from None
     else:
         marker.unlink()
         coordination.sync_directory(marker.parent)
@@ -368,7 +441,7 @@ def report_workloads(usage: dict) -> None:
         print(f"REPORT container {container['Id']} state={container.get('State', 'unknown')} {status}; no run-based removal")
 
 
-def cleanup_storage(*, apply: bool, usage: dict | None = None) -> None:
+def cleanup_storage(*, apply: bool, usage: dict | None = None, observe=None) -> None:
     admission = os.environ.get("CI_FLEET_DOCKER_STORAGE_RETENTION", "")
     if admission not in {"", ADMISSION}:
         raise ValueError("unknown Docker storage retention admission")
@@ -399,6 +472,8 @@ def cleanup_storage(*, apply: bool, usage: dict | None = None) -> None:
         return
     if any((item.get("Labels") or {}).get(coordination.PROXY_PROTOCOL_LABEL) != "v2"
            for item in usage["Containers"] if item.get("State") in {"running", "restarting", "paused"}):
+        if observe is not None:
+            observe("storage_cleanup_deferred")
         print("DEFER storage cleanup old-or-uncoordinated-proxy")
         return
     deadline = time.monotonic() + PASS_SECONDS
@@ -426,6 +501,8 @@ def cleanup_storage(*, apply: bool, usage: dict | None = None) -> None:
     after = disk_percent()
     print(f"HEADROOM Docker after={after}% target={TARGET_PERCENT}%")
     if after > TARGET_PERCENT:
+        if observe is not None:
+            observe("storage_cleanup_deferred")
         print("DEFER storage headroom-insufficient; retain protected resources and investigate growth")
 
 
@@ -434,16 +511,53 @@ def main():
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--instance", default=os.environ.get("CI_FLEET_INSTANCE", ""))
     args = parser.parse_args()
-    diagnostic_usage = {"Containers": docker_containers()}
-    report_workloads(diagnostic_usage)
 
-    def maintenance(apply):
-        cleanup_expired(apply=apply, instance=args.instance,
-                        usage={"Containers": docker_containers()} if apply else diagnostic_usage)
+    observations = {}
 
-    coordination.cleanup_networks(apply=args.apply, instance=args.instance, maintenance=maintenance, storage=cleanup_storage)
-    if not args.apply:
-        print("DRY_RUN no changes made; pass --apply to remove eligible resources")
+    def observe(code):
+        if args.apply:
+            observations[code] = int(time.time())
+
+    try:
+        diagnostic_usage = {"Containers": docker_containers()}
+        report_workloads(diagnostic_usage)
+
+        def maintenance(apply):
+            cleanup_expired(apply=apply, instance=args.instance,
+                            usage={"Containers": docker_containers()} if apply else diagnostic_usage)
+
+        def storage(apply):
+            try:
+                cleanup_storage(apply=apply, observe=observe)
+            except (StorageDeferred, coordination.MaintenanceDeferred):
+                observe("storage_cleanup_deferred")
+                raise
+
+        coordination.cleanup_networks(apply=args.apply, instance=args.instance, maintenance=maintenance,
+                                      storage=storage, observe=observe)
+        if not args.apply:
+            print("DRY_RUN no changes made; pass --apply to remove eligible resources")
+    except coordination.MaintenanceDeferred:
+        if "storage_cleanup_deferred" not in observations:
+            observe("network_cleanup_deferred")
+        raise
+    except MaintenanceUncertain:
+        observe("cleanup_result_uncertain")
+        raise
+    except StorageDeferred:
+        raise
+    except (KeyError, TypeError, ValueError, OSError, subprocess.SubprocessError):
+        if "cleanup_result_uncertain" not in observations:
+            observe("cleanup_failed")
+        raise
+    finally:
+        if observations and os.environ.get("CI_FLEET_ENDPOINT_UI_ENABLED") == "1":
+            try:
+                writer = Thread(target=save_cleanup_diagnostics, args=(args.instance, observations), daemon=True)
+                writer.start()
+                writer.join(0.1)
+            except RuntimeError:
+                print("DIAGNOSTIC cleanup evidence unavailable")
 
 
 if __name__ == "__main__":

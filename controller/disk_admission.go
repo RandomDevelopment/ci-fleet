@@ -96,8 +96,12 @@ func diskPolicy() diskRecovery {
 }
 
 func (d *diskAdmission) check() bool {
+	return d.checkState() == "ready"
+}
+
+func (d *diskAdmission) checkState() string {
 	if d == nil {
-		return false
+		return "unknown"
 	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -185,7 +189,7 @@ func (d *diskAdmission) check() bool {
 		blockedSince = nil
 	}
 	d.status = diskAdmissionStatus{1, state, reason, observed, blockedSince, recoveredAt, filesystems, diskPolicy()}
-	return d.ready
+	return state
 }
 
 // Integer quotient/remainder comparisons avoid float rounding and int64 overflow.

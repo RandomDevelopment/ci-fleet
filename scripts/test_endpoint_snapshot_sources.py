@@ -78,6 +78,60 @@ class SnapshotSourceTests(unittest.TestCase):
             return child
         return patch.object(sources.subprocess, "Popen", side_effect=launch)
 
+    def test_runtime_metadata_matches_installed_worker_and_stays_separate_from_the_process(self):
+        container = {"id": "1" * 64, "image": "sha256:" + "2" * 64, "state": "restarting",
+                     "project": "ci-fleet", "service": "controller", "instance_matches": "yes"}
+        with patch.object(sources, "_docker", side_effect=[container, {"revision": "a" * 40}, container]) as docker:
+            observed = sources._runtime_container("example-ci", 5)
+            self.assertEqual(observed["revision"], "a" * 40)
+            self.assertEqual(observed["state"], "restarting")
+            self.assertEqual(docker.call_args_list[1].args[-1], container["image"])
+            self.assertEqual(set(observed), {"revision", "state", "observed_at"})
+        with patch.object(sources, "_docker", side_effect=[container, {"revision": "a" * 40},
+                                                           {**container, "id": "3" * 64}]):
+            with self.assertRaisesRegex(sources.SourceError, "revision_unverified"):
+                sources._runtime_container("example-ci", 5)
+        with patch.object(sources, "_docker", return_value={**container, "instance_matches": ""}) as docker:
+            with self.assertRaisesRegex(sources.SourceError, "identity_mismatch"):
+                sources._runtime_container("example-ci", 5)
+            docker.assert_called_once()
+
+    def test_restarting_container_shows_proxy_observation_without_controller_exec(self):
+        container = {"id": "1" * 64, "image": "sha256:" + "2" * 64, "state": "restarting",
+                     "project": "ci-fleet", "service": "controller", "instance_matches": "yes", "proxy_required": "yes"}
+        for listed, proxy, expected in (
+            (b"", None, "absent"),
+            (b"3" * 64, {"state": "running", "health": "healthy"}, "healthy"),
+            (sources.SourceError("source_timeout"), None, "unknown"),
+        ):
+            with self.subTest(expected=expected), \
+                    patch.object(sources, "_command_output", side_effect=[listed]), \
+                    patch.object(sources, "_docker", side_effect=[container, {"revision": "a" * 40}, container, proxy]) as docker:
+                observed = sources._runtime_container("example-ci", 5)
+                self.assertEqual((observed["state"], observed["proxy_state"]), ("restarting", expected))
+                self.assertFalse(any(call.args[0] == "exec" for call in docker.call_args_list))
+
+    def test_systemd_is_collected_without_a_valid_reconciliation_record(self):
+        self.write("reconciliation", b"{")
+        systemd = {"unit_result": "success", "timer_state": "active", "observed_at": 123}
+        with patch.object(sources, "_docker_status", return_value={}), \
+                patch.object(sources, "_runtime_container", return_value={}), \
+                patch.object(sources, "_reconcile_systemd", return_value=systemd):
+            observed, errors = sources.collect_documents("example-ci", root=self.root, observer_gid=0)
+        self.assertEqual(errors["reconciliation"], "source_invalid")
+        self.assertEqual(observed["reconcile_systemd"], systemd)
+
+    def test_systemd_properties_are_allowlisted_independently(self):
+        with patch.object(sources, "_command_output", side_effect=[b"LoadState=loaded\nResult=success\nExecMainExitTimestampMonotonic=123\n",
+                                                                      b"LoadState=loaded\nActiveState=active\n"]):
+            values = sources._reconcile_systemd(5)
+        self.assertEqual((values["unit_result"], values["timer_state"]), ("success", "active"))
+        with patch.object(sources, "_command_output", side_effect=[b"LoadState=loaded\nResult=success\nExecMainExitTimestampMonotonic=0\n",
+                                                                      b"LoadState=loaded\nActiveState=active\n"]):
+            values = sources._reconcile_systemd(5)
+        self.assertNotIn("unit_result", values)
+        self.assertEqual(values["timer_state"], "active")
+
     def assert_reader_error(self, code: str, program: str, *, timeout: float = 2.0) -> None:
         started = time.monotonic()
         with self.reader(program):

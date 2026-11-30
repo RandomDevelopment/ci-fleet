@@ -117,7 +117,7 @@ The report records identifiers and outcomes, not credential values, tokens, priv
 
 | Symptom | Check | Safe next action |
 | --- | --- | --- |
-| Job remains queued | Complete `runs-on` expression, runner-group authorization, controller health, and scale-set identity | Correct reviewed policy or labels; do not raise capacity blindly. |
+| Job remains queued | Exact attempt, complete `runs-on` expression, live runner-group policy, and current listener and workload evidence | Follow the [queued job comparison](RUNNER-GROUP-ADMISSION.md#compare-an-older-queue-entry-with-a-fresh-probe). |
 | Installer cannot read private configuration | Credential visibility for the root-run installer and scheduled drift service | Provide the documented narrow read path; do not copy a repository-writing token onto the worker. |
 | Health service looks inactive | It is a timer-driven oneshot, so stale `systemctl status` is not a fresh evaluation | Start the health service explicitly, then run installer `--check` as documented in the quickstart. |
 | Host is not clean after a job | Fleet ownership labels scoped to the runner/job, not global Docker state | Stop onboarding, preserve evidence, and use scoped cleanup only; never run global prune. |

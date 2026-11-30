@@ -22,7 +22,7 @@ This is a foundation interface, not an enrollment or installation procedure. Pre
 
 The strict local envelope has `schema_version`, `role`, `controller`, `published_at`, `clock_state`, and `sources`. The role is `worker`. Each fixed source has `source_version`, `availability`, `observed_at`, `last_success_at`, `error`, and an allowlisted `data` object. Unknown versions or fields fail validation. The reader accepts the original v1 foundation source set and supplies unsupported boot and session entries on readback. Update the reader before publishing the expanded v1 source set. Older controller, health, and reconciliation producers may omit the new proof fields.
 
-Availability is `available`, `not_configured`, `unsupported`, `unavailable`, or `unknown`. Missing measurements remain absent. Foundation sources can retain last-success data with its original timestamp after a failed read. The added adapters discard their data when the observation or its binding fails. Sources fail independently.
+Availability is `available`, `not_configured`, `unsupported`, `unavailable`, or `unknown`. Missing measurements remain absent. Foundation sources, diagnostic histories and actual container evidence can retain last-success data with its original timestamp after a failed read. Other adapters discard their data when the observation or its binding fails. Sources fail independently.
 
 Failed configuration and reconciliation reads retain evidence only when both snapshots have the same verified installation record and the retained observation is at or after that installation. A changed or unavailable installation discards dependent evidence as `revision_unverified`, even when the read fails before projection. Publication preserves incumbents with unsupported envelope/source versions or a different identity and fails before collecting sources. Only missing or malformed incumbents permit first-publication recovery.
 
@@ -54,18 +54,58 @@ The authenticated read response adds derived `freshness` to each source and `pub
 | Desired engine | The reconciler records the controller's engine revision and validation time from the approved default-branch configuration. An installed-only check or explicit recovery preserves that result and its time. A lock timeout leaves the existing record intact. A rejected default-branch candidate or older reconciliation record yields no desired-engine evidence. |
 | Image verification | Reuses the existing managed-image verifier for the protected, portable controller and runner bindings. A bounded read-only Docker check verifies the local image objects, platform and daemon/store binding against the rendered policy. Exports the successful check time, engine revision and architecture. Legacy installs without portable proof remain unsupported. The check does not identify the image a container is using. |
 | Capacity | Uses the active pool's valid anonymous samples from the last seven days. Exports the latest included sample time, sample and runner-observation counts, and p50/p95 for approved CPU, memory, swap, root/Docker disk and inode metrics. An idle, empty or unreadable history supplies no current measurement. Individual samples and job associations stay private. |
-| Transaction | Uses the controlled pre-transaction rejection phase/reason, terminal verified rollback, or installer outcome preserved by reconciliation. The record must identify the controller and match the applied configuration. Convergence, legacy records without controller identity, and free-text messages alone supply no transaction proof. |
+| Transaction | Uses the controlled pre-transaction rejection phase/reason, terminal verified rollback, or installer outcome preserved by reconciliation. The record must identify the controller. Positive outcomes must match the applied configuration. An explicitly unverified rollback remains visible without an applied revision readback. Convergence, legacy records without controller identity, and free-text messages alone supply no transaction proof. |
 
 The jobs source carries the generation, pending status, and listener and coverage evidence described below. The installation engine field records applied policy. The controller's reported software revision, selected filesystem release, desired engine and verified image bindings each have their own source.
 
 Health helpers can substitute zero counts or a configured engine revision after failed reads. The snapshot excludes those fallback values and uses existing health reports and capacity samples without rerunning their probes. The Docker status read has a 64 KiB output cap and a five-second deadline. Image verification has a separate five-second budget. The capacity history read is capped at 128 MiB and the sampler's 26,000-record limit. Its aggregation has a 15-second processing budget. The snapshot reports unavailable when the history exceeds those bounds.
 
-Disk-admission details are not part of this v1 projection. A future controller
-field does not automatically become an approved export, and counts or health
-severity cannot substitute for its decision. The
+The failure projection records blocked and unknown disk-admission decisions
+when demand calls for additional runners. It does not export disk measurements
+or thresholds. Counts or health severity cannot substitute for the admission
+decision. The
 [disk-pressure observation note](DISK-PRESSURE-OBSERVATION.md) records the
 current-source evidence limits and non-normative proposal for #166/#118/#120.
 Snapshot v1's listener poll evidence does not describe disk admission.
+
+## Durable failure evidence
+
+The optional observer records controller failure codes in a root-owned
+`diagnostics` directory under the existing Docker maintenance lock mount.
+A bounded background queue writes an atomic mode-`0600` file with first and
+last timestamps per code. A failed write or full queue can leave missing
+observations. The directory survives controller replacement and runner
+removal within the host boot. The publisher keeps previously observed codes
+and their original occurrence times in the persistent endpoint export.
+Events that never reached that export can be lost when the host reboots.
+An older controller can still read the unchanged job-history store.
+
+The cleanup service records controlled deferrals, failures and uncertain
+results in the protected controller state directory after its maintenance
+work. It gives this write a short shutdown budget. The observer keeps those
+observations separate from cleanup unit state. A reported deferral can follow
+earlier operations in the same maintenance pass. The observer never uses
+its records to decide whether to remove resources.
+
+The publisher independently checks the actual Docker container and its
+immutable image metadata, within a two-second budget. It confirms that the
+container, installed worker identity and image ID still match after the
+read. When the container requires a socket proxy, the same budget covers
+the Compose proxy observation. A restarting controller need not answer
+an exec request. Unconfirmed proxy state remains unknown. Docker read failures
+retain the last observation with its original time. The publisher independently
+reads the fixed reconciliation service result and timer
+activity from loaded systemd units. Each read has a half-second budget.
+A successful service result also requires evidence that the unit ran.
+These observations supply no transaction result.
+
+The reader marks failure occurrences older than 15 minutes stale, even
+when the publisher has reread the same evidence. A stale,
+unavailable, or missing source gives no proof of current recovery. Trusted
+reconciliation evidence takes precedence over messages, and observations
+exclude arbitrary error bodies, runner logs and operator-supplied commands.
+For the projection and field list, see [Worker diagnostics](WORKER-VIEWS.md#diagnose-a-worker-failure).
+
 
 ## Protected publication
 
@@ -114,6 +154,10 @@ source when supplied. Start and completion observation times are local to
 the listener. Run URLs use the configured GitHub origin, currently
 `https://github.com`, and validated owner, repository and workflow run ID.
 The opaque job ID has no verified REST correlation.
+
+Use the separate [runner-group and job observer](RUNNER-GROUP-ADMISSION.md)
+for live GitHub policy and exact-attempt REST evidence. Snapshot convergence,
+listener demand, and worker job activity each retain their own scope and time.
 
 `jobs.json` caps the projection at 4 MiB. It orders nonterminal records
 first, then terminal records by source finish time when available or local

@@ -370,9 +370,21 @@ How it works:
 8. An explicit installer rejection before transaction start preserves the installed configuration. Failures inside a transaction use the installer's checkpoint recovery; recovery must be verified before reporting rollback success.
 9. State is recorded at `/var/lib/ci-fleet/reconcile/state.json` with desired commit, applied commit, health, failure description, and controlled rejection phase/reason when available.
 
+`CHECK_OK` verifies the selected installation against the pinned configuration.
+`converged` records the reconciler's local desired/applied result. GitHub's
+effective organization runner-group policy has a separate
+[read-only admission observation](RUNNER-GROUP-ADMISSION.md). A consumer
+readiness decision needs current evidence for the intended pool and workload.
+
 Bounded retries up to three attempts handle transient fetch or API failures.
 
 ### Rejected upgrades and uncertain recovery
+
+On a worker with the optional observer, compare transaction evidence with
+the applied policy, actual container image, and systemd status in the
+[diagnostic view](WORKER-VIEWS.md#diagnose-a-worker-failure). A candidate
+can be applied while final health and reconciliation are still unverified.
+
 
 The installer reports an explicit rejection through its private transaction-result
 descriptor only when `die` stops it during initial read-only admission. Once the

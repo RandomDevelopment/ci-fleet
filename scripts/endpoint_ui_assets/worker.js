@@ -104,4 +104,14 @@ document.addEventListener("visibilitychange", () => {
   schedule();
 });
 document.addEventListener("focusout", () => queueMicrotask(schedule));
+document.addEventListener("click", (event) => {
+  if (event.target.id !== "diagnostic-download") return;
+  const preview = document.getElementById("diagnostic-preview");
+  const url = URL.createObjectURL(new Blob([preview.textContent], { type: "application/json" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = "ci-fleet-worker-diagnostics.json";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+});
 schedule();

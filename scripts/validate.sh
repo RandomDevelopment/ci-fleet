@@ -80,6 +80,8 @@ validation_command python-compile python3 -m py_compile \
   scripts/explicit_recovery.py \
   scripts/test_explicit_recovery.py \
   scripts/test_health.py \
+  scripts/observe_admission.py \
+  scripts/test_observe_admission.py \
   scripts/test_status_receiver.py \
   scripts/test_quickstart.py \
   scripts/test_update_actions_runner.py
