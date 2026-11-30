@@ -76,13 +76,14 @@ controller process status. See the [dependency failure record](https://github.co
 A pre-transaction rejection records its known reason. A verified rollback,
 an unverified rollback, and a missing outcome remain distinct. A trusted
 unverified rollback can still be reported when the applied revision is
-unknown. The timer can
-remain active and systemd can show `success` for a retryable exit. Read the
-attempt state and transaction outcome for reconciliation evidence. An
+unknown. The timer can remain active and systemd can show `success` for a
+retryable exit. Read the attempt state and transaction outcome for
+reconciliation evidence. An
 interrupted attempt can retain an in-progress state. The next automatic
 same-commit attempt checks health before it reports convergence or promotes
 the applied revision to last-known-good. A fetch failure preserves the
-pending health check. A rejected drift repair remains eligible for retry. Network reserve,
+pending health check. A rejected drift repair preserves any health check
+that was already pending and remains eligible for retry. Network reserve,
 exhaustion, inspection failure, deferred cleanup and uncertainty after a
 Docker request have separate codes. Use the
 [maintenance runbook](HOST-MAINTENANCE.md) to verify the relevant guards.

@@ -183,7 +183,7 @@ if not pending and previous.get("controller") == sys.argv[10]:
         if previous.get("applied_commit") == previous.get("desired_commit"):
             pending = previous.get("applied_commit", "")
 if (isinstance(pending, str) and re.fullmatch(r"[0-9a-f]{40}", pending)
-        and not (state["transaction_phase"] == "pre_transaction" or state["status"] == "rolled_back"
+        and not (state["status"] == "rolled_back"
                  or state["status"] == "converged" and sys.argv[7] == "true")):
     state["pending_health_commit"] = pending
 fd, tmp = tempfile.mkstemp(prefix=".reconcile-state.", dir=os.path.dirname(path), text=True)
@@ -806,7 +806,11 @@ pinned_dir=$temp_dir/pinned-config
 cp -a "$fetch_dir" "$pinned_dir"
 git -C "$pinned_dir" checkout -q "$desired_commit"
 
-# Reconcile
+# Preserve an existing obligation if the new attempt is rejected before it starts.
+prior_pending_health=none
+if installed_verification_pending; then
+  prior_pending_health=$installed_config_ref
+fi
 note "RECONCILING controller=${installed_controller} config_ref=${desired_commit}"
 save_reconcile_state 'reconciling' "$desired_commit" "$installed_config_ref" 'unknown' "reconciling to ${desired_commit}" false '' '' false '' "$desired_commit"
 incumbent_commit=$installed_config_ref
@@ -919,7 +923,7 @@ else
   outcome=$(transaction_outcome)
   if [[ "$upgrade_status" == 2 && "$outcome" == rejected ]]; then
     rejection_reason=$(transaction_outcome reason)
-    save_reconcile_state 'failed' "$desired_commit" "$installed_config_ref" 'unknown' "reconcile rejected before transaction: ${rejection_reason}" false pre_transaction "$rejection_reason"
+    save_reconcile_state 'failed' "$desired_commit" "$installed_config_ref" 'unknown' "reconcile rejected before transaction: ${rejection_reason}" false pre_transaction "$rejection_reason" false '' "$prior_pending_health"
     note "REJECTED phase=pre_transaction reason=${rejection_reason}"
     exit 3
   fi

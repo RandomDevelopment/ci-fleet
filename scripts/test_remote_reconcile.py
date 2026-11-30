@@ -973,6 +973,11 @@ exec {shlex.quote(sys.executable)} "$@"
         self.assertNotEqual(failed_fetch.returncode, 0)
         self.assertEqual(self._reconcile_state()["pending_health_commit"], self.desired_ref)
         del self.env["FAKE_FETCH_FAIL"]
+        record = json.dumps({"schema_version": 1, "outcome": "rejected",
+                             "phase": "pre_transaction", "reason": "docker_disk_capacity"})
+        rejected_repair = self._run("healthy", policy_state="corrupt", transaction_record=record)
+        self.assertEqual(rejected_repair.returncode, 3, rejected_repair.stdout + rejected_repair.stderr)
+        self.assertEqual(self._reconcile_state()["pending_health_commit"], self.desired_ref)
         rejected = self._run("unhealthy")
         self.assertEqual(rejected.returncode, 3, rejected.stdout + rejected.stderr)
         self.assertEqual(self._reconcile_state()["status"], "failed")
@@ -982,7 +987,8 @@ exec {shlex.quote(sys.executable)} "$@"
         self.assertEqual(self._reconcile_state()["status"], "converged")
         self.assertNotIn("pending_health_commit", self._reconcile_state())
         self.assertEqual(self._lkg_ref(), self.desired_ref)
-        self.assertEqual([call["args"][0] for call in self._installer_calls()], ["--upgrade", "--check", "--check"])
+        self.assertEqual([call["args"][0] for call in self._installer_calls()],
+                         ["--upgrade", "--check", "--upgrade", "--check", "--check"])
 
     def test_failed_last_known_good_restore_preserves_readback_and_typed_result(self):
         for outcome in ("rollback_unverified", "unknown"):
