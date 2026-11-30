@@ -51,6 +51,7 @@ TASKS = [
     ('endpoint-ui', ['python3', 'scripts/test_endpoint_ui.py'], False),
     ('tester-observer', ['python3', 'scripts/test_tester_observer.py'], False),
     ('status-receiver', ['python3', 'scripts/test_status_receiver.py'], False),
+    ('fleet-overview', ['python3', 'scripts/test_fleet_overview.py'], False),
     ('quickstart', ['python3', 'scripts/test_quickstart.py'], False),
     ('github-bootstrap', ['scripts/test-bootstrap-github.sh'], True),
     ('commit-policy', ['python3', 'scripts/test_validate_commits.py'], False),

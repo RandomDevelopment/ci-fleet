@@ -1,6 +1,6 @@
 # Authenticated controller status reporting
 
-The status channel extends the local health collector with a redacted, versioned report for routine remote observation. It is backend infrastructure for a future read-only console. It does not expose a controller listener or permit host actions.
+The status channel extends the local health collector with a redacted, versioned report for routine remote observation. The [fleet overview](FLEET-OVERVIEW.md) reads the receiver. Status reporting does not expose a controller listener or permit host actions.
 
 ## Flow
 
@@ -8,7 +8,7 @@ The status channel extends the local health collector with a redacted, versioned
 2. The reporter serializes `schemas/status-report-v1.json`, signs the request with that controller's independent key, and sends `POST /v1/status` over HTTPS.
 3. A receiver bound to loopback validates identity, signature, freshness, nonce, size, schema, and ordering before storing the report.
 4. A TLS reverse proxy exposes the receiver. The receiver itself refuses a non-loopback bind.
-5. A later console can use the authenticated read-only API. Mutation endpoints do not exist.
+5. The fleet overview uses the authenticated read-only API to compare retained reports with reviewed inventory.
 
 The five-minute health timer is the normal submission schedule. The receiver rejects submissions less than 30 seconds apart and bodies larger than 32 KiB.
 
@@ -122,7 +122,7 @@ Residual risks:
 - ordinary runner jobs are already host-root-equivalent through the Docker socket and can read any host-local reporting key; this channel prevents cross-controller impersonation but does not attest a controller against malicious code already running on that controller. Isolate job Docker onto a separate trust boundary before treating reports as adversarial to job code;
 - compromise of the receiver exposes retained status and all receiver-side reporting keys;
 - HMAC keys are symmetric; use a managed asymmetric identity service later if receiver compromise becomes part of the impersonation threat model;
-- the read bearer token is suitable for the backend foundation, not browser distribution. A future console should terminate user authentication before this API.
+- the [fleet overview](FLEET-OVERVIEW.md) holds the receiver read token server-side. An approved HTTPS gateway authenticates and authorizes operators before the overview reads the API.
 
 ## Deliberately excluded
 

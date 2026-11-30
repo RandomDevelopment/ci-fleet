@@ -132,7 +132,7 @@ Reuse the [anonymous local capacity history](CAPACITY-TELEMETRY.md) and its week
 
 [Issue #120](https://github.com/RandomDevelopment/ci-fleet/issues/120) presents controlled diagnostics. It consumes trusted rejection phase and sanitized reason from [#110](https://github.com/RandomDevelopment/ci-fleet/issues/110). Distinguish rejection before a transaction, verified rollback, uncertain interruption, and unverified rollback. Preserve outstanding-operation guards and maintenance uncertainty. A diagnostic download contains only the displayed allowlist, includes a preview, and stays within the response limit above. Full job and controller log access is separate work.
 
-The [central console in #123](https://github.com/RandomDevelopment/ci-fleet/issues/123) consumes the separately deployed authenticated receiver and reviewed expected inventory. Preserve outbound-only reporting, signed status-report v1, reporting rate, redaction, and retention. It receives no local job history or capacity samples. Its backend read token stays server-side.
+The [fleet overview](FLEET-OVERVIEW.md) consumes the separately deployed authenticated receiver and reviewed expected inventory. Preserve outbound-only reporting, signed status-report v1, reporting rate, redaction, and retention. It receives no local job history or capacity samples. Its backend read token stays server-side.
 
 The current receiver read API returns report payloads and their generation times. It does not expose database receipt time. Receipt-age display requires a separately versioned authenticated read-response extension without changing the signed report payload. Worker-local monitoring does not depend on receiver activation.
 
