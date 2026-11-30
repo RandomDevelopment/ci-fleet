@@ -129,6 +129,67 @@ func TestOverlappingRunnerCleanupPreservesTheListenerBatch(t *testing.T) {
 	}
 }
 
+func TestJobCompletionPreventsExitDiagnosticDuringRemoval(t *testing.T) {
+	const name = "ci-fleet-example-0123abcd"
+	const id = "runner-id"
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	removalStarted, finish := make(chan struct{}), make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/wait"):
+			json.NewEncoder(w).Encode(map[string]int{"StatusCode": 0})
+		case strings.HasSuffix(r.URL.Path, "/json"):
+			json.NewEncoder(w).Encode(map[string]any{"State": map[string]any{"Status": "exited"}})
+		case strings.HasSuffix(r.URL.Path, "/logs"):
+			w.WriteHeader(http.StatusOK)
+		case r.Method == http.MethodDelete:
+			if r.URL.Query().Get("force") == "1" {
+				close(removalStarted)
+				select {
+				case <-finish:
+				case <-r.Context().Done():
+				}
+			}
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer func() {
+		cancel()
+		server.Close()
+	}()
+	docker, err := dockerclient.NewClientWithOpts(dockerclient.WithHost(server.URL), dockerclient.WithHTTPClient(server.Client()), dockerclient.WithVersion("1.48"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer docker.Close()
+	scaler := &Scaler{runners: newRunnerState(), dockerClient: docker, logger: slog.New(slog.DiscardHandler),
+		diagnostics: &diagnostics{events: make(chan diagnosticEvent, 4)},
+		jobs:        &jobObserver{batches: make(chan jobBatch, 4)},
+		config:      Config{MaxRunners: 1, StatusFile: t.TempDir() + "/status.json"}}
+	scaler.runners.addBusy(name, id)
+	completion := make(chan error, 1)
+	go func() {
+		completion <- scaler.HandleJobCompleted(ctx, &scaleset.JobCompleted{RunnerName: name})
+	}()
+	select {
+	case <-removalStarted:
+	case <-ctx.Done():
+		t.Fatal("completion did not start removal")
+	}
+	scaler.watchRunner(ctx, name, id)
+	close(finish)
+	if err := <-completion; err != nil {
+		t.Fatal(err)
+	}
+	if len(scaler.diagnostics.events) != 0 || len(scaler.jobs.batches) != 0 {
+		t.Fatal("normal completion emitted an exit observation")
+	}
+}
+
 func TestRunnerRemovalResults(t *testing.T) {
 	const inProgress = "removal of container runner-id is already in progress"
 	for _, test := range []struct {

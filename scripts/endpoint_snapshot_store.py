@@ -63,7 +63,7 @@ def _directory(metadata: os.stat_result, *, sticky_tmp: bool = False) -> None:
              "unsafe_path")
 
 
-def _open_directory(path: Path) -> int:
+def _open_directory(path: Path, *, sticky_paths: tuple[Path, ...] = (Path("/tmp"),)) -> int:
     _require(path.is_absolute() and ".." not in path.parts, "unsafe_path")
     descriptor = os.open("/", DIRECTORY_FLAGS)
     try:
@@ -74,7 +74,7 @@ def _open_directory(path: Path) -> int:
             os.close(descriptor)
             descriptor = child
             current /= name
-            _directory(os.fstat(descriptor), sticky_tmp=current == Path("/tmp"))
+            _directory(os.fstat(descriptor), sticky_tmp=current in sticky_paths)
         return descriptor
     except BaseException:
         os.close(descriptor)

@@ -3,14 +3,15 @@ package main
 import "sync"
 
 type runnerState struct {
-	mu     sync.Mutex
-	idle   map[string]string
-	busy   map[string]string
-	exited map[string]string
+	mu         sync.Mutex
+	idle       map[string]string
+	busy       map[string]string
+	exited     map[string]string
+	completing map[string]string
 }
 
 func newRunnerState() runnerState {
-	return runnerState{idle: make(map[string]string), busy: make(map[string]string), exited: make(map[string]string)}
+	return runnerState{idle: make(map[string]string), busy: make(map[string]string), exited: make(map[string]string), completing: make(map[string]string)}
 }
 
 func (r *runnerState) count() int {
@@ -92,16 +93,27 @@ func (r *runnerState) forgetExited(name, expectedID string) {
 	defer r.mu.Unlock()
 	if r.exited[name] == expectedID {
 		delete(r.exited, name)
+		if r.completing[name] == expectedID {
+			delete(r.completing, name)
+		}
 	}
+}
+
+func (r *runnerState) canObserveExit(name, id string) bool {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.completing[name] != id && (r.idle[name] == id || r.busy[name] == id)
 }
 
 func (r *runnerState) completion(name string) (string, bool, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if id, ok := r.busy[name]; ok {
+		r.completing[name] = id
 		return id, true, true
 	}
 	if id, ok := r.idle[name]; ok {
+		r.completing[name] = id
 		return id, true, true
 	}
 	if id, ok := r.exited[name]; ok {
@@ -113,7 +125,7 @@ func (r *runnerState) completion(name string) (string, bool, bool) {
 func (r *runnerState) forget(name, expectedID string) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	for _, runners := range []map[string]string{r.idle, r.busy, r.exited} {
+	for _, runners := range []map[string]string{r.idle, r.busy, r.exited, r.completing} {
 		if runners[name] == expectedID {
 			delete(runners, name)
 		}
@@ -136,5 +148,6 @@ func (r *runnerState) drain() map[string]string {
 	clear(r.idle)
 	clear(r.busy)
 	clear(r.exited)
+	clear(r.completing)
 	return all
 }

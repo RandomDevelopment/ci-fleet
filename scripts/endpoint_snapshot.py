@@ -14,6 +14,7 @@ import time
 from pathlib import Path
 from typing import Any, Mapping
 
+from endpoint_diagnostics import CLEANUP_CODES, CONTROLLER_CODES, HOST_CODES
 from endpoint_jobs import AGE as JOB_MAX_AGE
 from endpoint_jobs import CURRENT_COVERAGE_GAPS
 from endpoint_jobs import allowance_clock, fingerprint, invalidate_allowance, publish_history, valid_summary, validate_projection
@@ -46,10 +47,13 @@ BASELINE_HEALTH_IDS = {
 }
 STATES = {"active", "drained", "disabled"}
 RECONCILIATION = {"bootstrap", "converged", "drift", "failed", "invalid", "pending", "reconciling", "rolled_back"}
-STALE_AFTER = {"controller": 120, "enrollment_identity": 120, "enrollment_listener": 120,
+STALE_AFTER = {"controller": 120, "enrollment_identity": 120, "enrollment_listener": 120, "enrollment_authentication": 120,
+               "enrollment_scale_set": 120,
                "runtime_revision": 120, "manager_revision": 120, "staged_manager_revision": 900,
                "image_verification": 120, "capacity": 120, "health": 900, "reconciliation": 900,
-               "enrollment_reporting": 900, "desired_engine_revision": 900, "transaction": 900, "jobs": 120}
+               "enrollment_reporting": 900, "desired_engine_revision": 900, "transaction": 900, "jobs": 120,
+               "controller_failures": 900, "cleanup_failures": 900, "host_failures": 900,
+               "runtime_container": 120, "reconcile_systemd": 120}
 UNSUPPORTED_SOURCES = {"enrollment_owner_confirmation"}
 CONTROLLER_ENROLLMENT = {
     "enrollment_authentication": ("session_opened_at", "authenticated"),
@@ -103,6 +107,19 @@ def checks(value: Any) -> bool:
             and all(isinstance(item, dict) and set(item) == {"id", "status"}
                     and item["id"] in HEALTH_IDS and item["status"] in {"ok", "warning", "critical"} for item in value)
             and len({item["id"] for item in value}) == len(value))
+
+
+FAILURE_SOURCES = {"controller_failures": CONTROLLER_CODES, "cleanup_failures": CLEANUP_CODES,
+                   "host_failures": HOST_CODES}
+RETAINED_DIAGNOSTICS = set(FAILURE_SOURCES) | {"runtime_container"}
+DIAGNOSTIC_SOURCES = RETAINED_DIAGNOSTICS | {"reconcile_systemd"}
+
+
+def failure_times(value: Any, codes: set[str]) -> bool:
+    return (isinstance(value, dict) and value.keys() <= codes
+            and all(isinstance(times, dict) and set(times) == {"first_at", "last_at"}
+                    and integer(times["first_at"]) and integer(times["last_at"])
+                    and 0 < times["first_at"] <= times["last_at"] for times in value.values()))
 
 
 def capacity_metrics(value: Any) -> bool:
@@ -165,6 +182,16 @@ DATA_FIELDS = {
     "transaction": {"outcome": choice("rejected", "rollback_verified", "applied", "rollback_unverified"),
                     "phase": choice("pre_transaction"),
                     "reason": choice(*TRANSACTION_REASONS)},
+    "runtime_container": {
+        "revision": commit, "state": choice("created", "running", "paused", "restarting", "removing", "exited", "dead"),
+        "proxy_state": choice("absent", "healthy", "unhealthy", "starting", "unavailable", "unknown"),
+    },
+    "reconcile_systemd": {
+        "unit_result": choice("success", "exit-code", "signal", "timeout", "resources", "start-limit-hit", "core-dump", "oom-kill"),
+        "timer_state": choice("active", "inactive", "failed", "activating", "deactivating"),
+    },
+    **{name: {"failures": lambda value, codes=codes: failure_times(value, codes)}
+       for name, codes in FAILURE_SOURCES.items()},
     "jobs": {"scale_set": token, "pending": lambda v: type(v) is bool,
              "source_available": lambda v: type(v) is bool, "last_poll_at": integer,
              "generation": lambda v: v is None or isinstance(v, str),
@@ -173,7 +200,8 @@ DATA_FIELDS = {
     **{name: {} for name in UNSUPPORTED_SOURCES},
 }
 SOURCE_NAMES = set(DATA_FIELDS)
-LEGACY_SOURCE_NAMES = SOURCE_NAMES - {"boot", "controller_session"}
+BASE_SOURCE_NAMES = SOURCE_NAMES - DIAGNOSTIC_SOURCES
+LEGACY_SOURCE_NAMES = BASE_SOURCE_NAMES - {"boot", "controller_session"}
 
 
 def timestamp(value: Any, now: int) -> int:
@@ -214,6 +242,8 @@ def validate_data(name: str, value: dict) -> None:
         "health": {"status", "checks", "desired_state"},
         "reconciliation": {"state"},
         "transaction": {"outcome"},
+        "reconcile_systemd": set(),
+        "runtime_container": {"revision", "state"},
         "jobs": set(DATA_FIELDS["jobs"]) - {"demand"},
     }.get(name, set(DATA_FIELDS[name]))
     if name == "installation":
@@ -222,7 +252,7 @@ def validate_data(name: str, value: dict) -> None:
                 raise SnapshotError("invalid_snapshot")
         else:
             required = set(DATA_FIELDS["installation"])
-    if not required <= value.keys():
+    if not value or not required <= value.keys():
         raise SnapshotError("invalid_snapshot")
     if (name == "installation" and value["record_state"] == "installed"
             and value["policy_state"] != "disabled" and value["reviewed_maximum"] > value["capacity_budget"]):
@@ -370,7 +400,10 @@ def project_reconciliation(value: dict, now: int, installation: dict, controller
     observed = timestamp(value.get("checked_at"), now)
     if observed < installation["data"]["installed_at"]:
         raise SnapshotError("revision_unverified")
-    result = {"state": value.get("status")}
+    state = value.get("status")
+    if state == "converged" and value.get("health") == "unknown":
+        state = "reconciling"
+    result = {"state": state}
     for name in ("desired_commit", "applied_commit"):
         if value.get(name):
             result[name] = value[name]
@@ -465,6 +498,38 @@ def project_transaction(value: dict, sources: dict, controller: str) -> dict:
     return evidence(result, observed_at=sources["reconciliation"]["observed_at"])
 
 
+def project_failure_file(name: str, value: dict, controller: str, now: int, previous: dict | None) -> dict:
+    if value.get("controller") != controller:
+        raise SnapshotError("identity_mismatch")
+    if type(value.get("version")) is not int or value["version"] != 1:
+        raise SnapshotError("source_invalid")
+    failures = value.get("failures")
+    result = data(name, {"failures": failures})
+    for times in failures.values():
+        timestamp(times["last_at"], now)
+    if previous:
+        for code, times in previous["data"].get("failures", {}).items():
+            if code not in failures:
+                failures[code] = times
+            else:
+                failures[code] = {"first_at": min(times["first_at"], failures[code]["first_at"]),
+                                  "last_at": max(times["last_at"], failures[code]["last_at"])}
+    return evidence(result, observed_at=now)
+
+
+def project_host_failures(health_source: dict, previous: dict | None) -> dict:
+    checks = {row["id"]: row["status"] for row in require_observed(health_source)["checks"]}
+    observed = health_source["observed_at"]
+    failures = copy.deepcopy(previous["data"].get("failures", {})) if previous else {}
+    if previous and previous["last_success_at"] is not None and previous["last_success_at"] > observed:
+        raise SnapshotError("clock_uncertain")
+    for check, code in (("docker", "docker_unavailable"), ("docker_socket_proxy", "docker_proxy_unavailable"),
+                        ("cleanup", "cleanup_unit_unverified")):
+        if checks.get(check) == "critical":
+            prior = failures.get(code, {})
+            failures[code] = {"first_at": prior.get("first_at", observed), "last_at": observed}
+    return evidence({"failures": failures}, observed_at=observed)
+
 def delivery_consistent(state: str, health: dict) -> bool:
     warning = any(check["id"] == "status_delivery" and check["status"] in {"warning", "critical"}
                   for check in health["checks"])
@@ -472,7 +537,7 @@ def delivery_consistent(state: str, health: dict) -> bool:
 
 
 def clock_state(sources: Mapping[str, dict], now: int) -> str:
-    if any(source["error"] == "clock_uncertain" for source in sources.values()):
+    if any(source["error"] == "clock_uncertain" for name, source in sources.items() if name not in DIAGNOSTIC_SOURCES):
         return "uncertain"
     health = sources["health"]
     observed = health["last_success_at"]
@@ -508,7 +573,7 @@ def build_snapshot(controller: str, documents: Mapping[str, dict | None], errors
                 validate_data(name, observed["data"])
             sources[name] = observed
         except (SnapshotError, SourceError) as error:
-            retained = old.get(name) if name in FOUNDATION_SOURCES else None
+            retained = old.get(name) if name in FOUNDATION_SOURCES | RETAINED_DIAGNOSTICS else None
             if name in {"configuration", "reconciliation"} and retained and retained["data"]:
                 installation = sources["installation"]
                 prior_installation = old["installation"]
@@ -543,6 +608,12 @@ def build_snapshot(controller: str, documents: Mapping[str, dict | None], errors
         observe(name, "controller", lambda v: project_controller_enrollment(name, v, sources))
     observe("desired_engine_revision", "reconciliation", lambda v: project_desired_engine(v, sources, controller))
     observe("transaction", "reconciliation", lambda v: project_transaction(v, sources, controller))
+    for name, source in (("controller_failures", "controller_diagnostics"), ("cleanup_failures", "cleanup_diagnostics")):
+        observe(name, source, lambda v: project_failure_file(name, v, controller, now, old.get(name)))
+    observe("host_failures", "health", lambda _: project_host_failures(sources["health"], old.get("host_failures")))
+    for name in ("runtime_container", "reconcile_systemd"):
+        observe(name, name, lambda v: evidence({key: v[key] for key in DATA_FIELDS[name] if key in v},
+                                               observed_at=timestamp(v.get("observed_at"), now)))
     for name in ("runtime_revision", "manager_revision"):
         observe(name, name, lambda v: evidence({"revision": v.get("revision")},
                                                observed_at=timestamp(v.get("observed_at"), now)))
@@ -634,7 +705,7 @@ def _validate_snapshot(value: Any, *, controller: str) -> None:
         raise SnapshotError("identity_mismatch")
     if not integer(value["published_at"]) or value["clock_state"] not in {"synchronized", "uncertain", "unknown"}:
         raise SnapshotError("invalid_snapshot")
-    if not isinstance(value["sources"], dict) or set(value["sources"]) not in (SOURCE_NAMES, LEGACY_SOURCE_NAMES):
+    if not isinstance(value["sources"], dict) or set(value["sources"]) not in (SOURCE_NAMES, BASE_SOURCE_NAMES, LEGACY_SOURCE_NAMES):
         raise SnapshotError("invalid_snapshot")
     legacy = set(value["sources"]) == LEGACY_SOURCE_NAMES
     for name, source in value["sources"].items():
@@ -667,8 +738,11 @@ def _validate_snapshot(value: Any, *, controller: str) -> None:
             raise SnapshotError("invalid_snapshot")
         if (name in UNSUPPORTED_SOURCES or legacy and name not in FOUNDATION_SOURCES) and source != failure("unsupported"):
             raise SnapshotError("invalid_snapshot")
-        if name not in FOUNDATION_SOURCES and source["data"] and source["availability"] != "available":
+        if name not in FOUNDATION_SOURCES | RETAINED_DIAGNOSTICS and source["data"] and source["availability"] != "available":
             raise SnapshotError("invalid_snapshot")
+        if name in FAILURE_SOURCES and source["data"]:
+            for times in source["data"]["failures"].values():
+                timestamp(times["last_at"], source["last_success_at"])
         if name == "jobs" and source["availability"] == "available" and not valid_summary(source["data"], source["observed_at"]):
             raise SnapshotError("invalid_snapshot")
         if name == "installation" and "installed_at" in source["data"]:
@@ -892,7 +966,7 @@ def publish(controller: str, *, observer_gid: int, root: Path = Path("/"), now: 
             if error.code not in {"invalid_snapshot", "source_invalid", "snapshot_too_large"}:
                 raise
             previous = None
-        documents, errors = collect_documents(controller, root=root)
+        documents, errors = collect_documents(controller, root=root, observer_gid=observer_gid)
         try:
             value = build_snapshot(controller, documents, errors, now=int(time.time()) if now is None else now,
                                    previous=previous)

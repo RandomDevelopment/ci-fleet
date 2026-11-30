@@ -217,8 +217,42 @@ class SnapshotTests(unittest.TestCase):
         doc["applied_commit"] = "3" * 40
         self.assertEqual(self.build(docs)["sources"]["transaction"]["error"], "revision_unverified")
 
+    def test_failure_sources_keep_last_observation_after_loss_and_restart(self):
+        docs = documents()
+        docs["controller_diagnostics"] = {"version": 1, "controller": CONTROLLER,
+                                          "failures": {"runner_exit": {"first_at": NOW - 60, "last_at": NOW - 50}}}
+        docs["runtime_container"] = {"revision": "4" * 40, "state": "restarting", "observed_at": NOW - 2}
+        previous = self.build(docs)
+        del docs["controller_diagnostics"], docs["runtime_container"]
+        errors = {"controller_diagnostics": "not_found", "runtime_container": "source_unavailable", "controller": "source_unavailable"}
+        subsequent = self.build(docs, errors, previous=previous, now=NOW + 60)
+        for name in ("controller_failures", "runtime_container"):
+            retained = subsequent["sources"][name]
+            self.assertEqual(retained["data"], previous["sources"][name]["data"])
+            self.assertIsNone(retained["observed_at"])
+            self.assertEqual(retained["last_success_at"], previous["sources"][name]["observed_at"])
+        self.assertEqual(subsequent["sources"]["installation"]["data"]["engine_ref"], "2" * 40)
+        self.assertEqual(subsequent["sources"]["controller"]["data"]["software_version"], "3" * 40)
+        self.assertEqual(subsequent["sources"]["runtime_container"]["data"]["revision"], "4" * 40)
+        self.assertEqual(self.build(docs)["sources"]["controller_failures"]["data"], {})
+
+    def test_malformed_or_future_failure_evidence_does_not_replace_other_sources(self):
+        docs = documents()
+        docs["controller_diagnostics"] = {"version": 1, "controller": CONTROLLER,
+                                          "failures": {"runner_exit": {"first_at": NOW - 1, "last_at": NOW + 1}}}
+        value = self.build(docs)
+        self.assertEqual(value["sources"]["controller_failures"]["error"], "clock_uncertain")
+        self.assertEqual(value["clock_state"], "synchronized")
+        self.assertEqual(value["sources"]["controller"]["availability"], "available")
+        docs["controller_diagnostics"]["controller"] = "another-worker"
+        self.assertEqual(self.build(docs)["sources"]["controller_failures"]["error"], "identity_mismatch")
+        docs["reconciliation"].update(status="converged", health="unknown")
+        self.assertEqual(self.build(docs)["sources"]["reconciliation"]["data"]["state"], "reconciling")
+
     def test_legacy_v1_incumbent_can_be_read_and_replaced(self):
         previous = self.build()
+        for name in snapshot.DIAGNOSTIC_SOURCES:
+            previous["sources"].pop(name)
         previous["sources"].pop("boot")
         previous["sources"].pop("controller_session")
         for name in previous["sources"].keys() - snapshot.FOUNDATION_SOURCES:

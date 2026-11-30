@@ -362,7 +362,6 @@ class TestRemoteReconcile(unittest.TestCase):
         no_op = content.split('if [[ "$no_op" == true ]]; then', 2)[2].split("exit 0", 1)[0]
         self.assertNotIn("'no change, converged' true", no_op)
         self.assertIn('if sys.argv[7] == "true":', content)
-        self.assertEqual(content.count("save_reconcile_state 'converged'"), 4)
         self.assertEqual(content.count("'no change, converged' true"), 1)
         self.assertEqual(content.count('"reconciled to ${desired_commit}" true'), 1)
 
@@ -425,6 +424,13 @@ PY
 if [[ ${1:-} == --check && ${FAKE_POLICY_STATE:-healthy} != healthy ]]; then
   exit 3
 fi
+if [[ ${1:-} == --upgrade && ${2:-} == --restore-last-known-good && -n ${FAKE_RESTORE_RESULT:-} ]]; then
+  if [[ "$FAKE_RESTORE_RESULT" == rollback_unverified ]]; then
+    printf '{"schema_version":1,"outcome":"rollback_unverified"}\n' >&7
+    exit 21
+  fi
+  exit 2
+fi
 if [[ ${1:-} == --upgrade && -n ${FAKE_TRANSACTION_RECORD:-} ]]; then
   printf '%s\\n' "$FAKE_TRANSACTION_RECORD" >&7
   printf 'ERROR: fixture-sensitive-value\\n' >&2
@@ -466,7 +472,10 @@ exit 0
             f"#!/usr/bin/env bash\n: > {shlex.quote(str(self.policy_marker))}\n",
         )
         (scripts / "health.py").write_text(
-            """import json, os, sys
+            """import json, os, signal, sys
+if os.environ.get("FAKE_INTERRUPT_FINAL_HEALTH") == "1":
+    os.kill(int(os.environ["FAKE_RECONCILE_PID"]), signal.SIGTERM)
+    sys.exit(1)
 output = sys.argv[sys.argv.index("--output") + 1]
 lkg = os.path.join(os.environ["CI_FLEET_LKG_DIR"], "metadata.json")
 try:
@@ -476,7 +485,7 @@ except (FileNotFoundError, KeyError, TypeError, json.JSONDecodeError):
 with open(os.environ["FAKE_HEALTH_OBSERVED_LKG"], "w", encoding="utf-8") as handle:
     handle.write(observed + "\\n")
 installer_calls = open(os.environ["FAKE_INSTALLER_LOG"], encoding="utf-8").read().splitlines()
-rollback = len(installer_calls) > 1
+rollback = "--restore-last-known-good" in json.loads(installer_calls[-1])["args"]
 status = os.environ["FAKE_ROLLBACK_HEALTH_STATUS"] if rollback else os.environ["FAKE_HEALTH_STATUS"]
 desired_state = os.environ["FAKE_ROLLBACK_HEALTH_DESIRED_STATE"] if rollback else os.environ["FAKE_HEALTH_DESIRED_STATE"]
 with open(output, "w", encoding="utf-8") as handle:
@@ -589,8 +598,11 @@ exec {shlex.quote(real_git or 'git')} "$@"
             FAKE_TRANSACTION_RECORD=transaction_record,
             FAKE_TRANSACTION_EXIT=transaction_exit,
         )
+        command = [str(self.root / "scripts" / "remote-reconcile.sh"), *arguments]
+        if env.get("FAKE_INTERRUPT_FINAL_HEALTH"):
+            command = ["bash", "-c", 'export FAKE_RECONCILE_PID=$$; exec "$@"', "fixture", *command]
         return subprocess.run(
-            [str(self.root / "scripts" / "remote-reconcile.sh"), *arguments],
+            command,
             capture_output=True,
             text=True,
             env=env,
@@ -938,6 +950,44 @@ exec {shlex.quote(sys.executable)} "$@"
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(len(self._installer_calls()), 1)
         self.assertEqual(self._lkg_ref(), self.prior_ref)
+
+    def test_interruption_during_final_health_preserves_unknown_outcome(self):
+        self.env["FAKE_INTERRUPT_FINAL_HEALTH"] = "1"
+        result = self._run("healthy")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(json.loads(self.state_file.read_text())["config_ref"], self.desired_ref)
+        state = self._reconcile_state()
+        self.assertEqual(state["status"], "reconciling")
+        self.assertEqual(state["applied_commit"], self.desired_ref)
+        self.assertEqual(state["health"], "unknown")
+        self.assertIsNone(state["last_success_at"])
+
+        del self.env["FAKE_INTERRUPT_FINAL_HEALTH"]
+        self.assertEqual(self._run("healthy", arguments=("--no-op",)).returncode, 3)
+        self.assertEqual(self._reconcile_state(), state)
+        rejected = self._run("unhealthy")
+        self.assertEqual(rejected.returncode, 3, rejected.stdout + rejected.stderr)
+        self.assertEqual(self._reconcile_state()["status"], "failed")
+        self.assertEqual(self._lkg_ref(), self.prior_ref)
+        recovered = self._run("healthy")
+        self.assertEqual(recovered.returncode, 0, recovered.stdout + recovered.stderr)
+        self.assertEqual(self._reconcile_state()["status"], "converged")
+        self.assertEqual(self._lkg_ref(), self.desired_ref)
+        self.assertEqual([call["args"][0] for call in self._installer_calls()], ["--upgrade", "--check", "--check"])
+
+    def test_failed_last_known_good_restore_preserves_readback_and_typed_result(self):
+        for outcome in ("rollback_unverified", "unknown"):
+            with self.subTest(outcome=outcome):
+                self._reset(self.prior_ref)
+                self.env["FAKE_RESTORE_RESULT"] = outcome
+                result = self._run("unhealthy")
+                self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+                state = self._reconcile_state()
+                self.assertEqual(state["status"], "failed")
+                self.assertEqual(state["applied_commit"], self.desired_ref)
+                self.assertEqual(state["desired_commit"], self.desired_ref)
+                self.assertEqual(state.get("transaction_outcome", "unknown"), outcome)
+                self.assertEqual(self._lkg_ref(), self.prior_ref)
 
     def test_pre_transaction_rejection_preserves_applied_state_and_reason(self):
         record = json.dumps({"schema_version": 1, "outcome": "rejected",

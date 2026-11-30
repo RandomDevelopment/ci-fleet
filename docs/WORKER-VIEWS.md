@@ -20,8 +20,10 @@ observer after capability rollout and gateway preparation.
   time. Exported gaps and omitted records remain visible. Clock uncertainty
   leaves terminal results available with their original evidence. Elapsed
   time identifies the local start and whether the finish came from the source
-  or a local completion observation. GitHub run links use the validated owner,
-  repository, and workflow run ID.
+  or a local completion observation. A runner exit can mark a job only when
+  the current authenticated listener session recorded a single verified
+  assignment to the watched runner. An unmatched exit stays runner-only.
+  GitHub run links use the validated owner, repository, and workflow run ID.
 - **Health.** The five-minute health report supplies check outcomes, including
   subnet headroom, OOM evidence, controller restarts, and timer checks. It does
   not supply numeric values for those checks. Anonymous seven-day capacity
@@ -43,6 +45,69 @@ the views. A retained value shows its original time and last-success status.
 An unavailable or invalid export leaves the relevant view navigable with
 unknown observations. A missing metric does not show as zero or passed.
 
+## Diagnose a worker failure
+
+Open **Worker diagnostics** in Health or Configuration. Expand a code for
+the component, transaction phase when known, occurrence times, evidence
+timestamp, freshness, recovery, and runbook. First and last occurrence refer
+to the retained observations for a code across the worker. They do not delimit
+an outage. A recent publisher timestamp cannot make an old failure current.
+An empty or unavailable source leaves recovery unknown.
+
+In Configuration, compare the applied configuration and engine with the
+selected runtime, the manager selection, the controller process's report,
+and the image revision on the actual container. Docker can inspect a
+restarting container when the controller cannot publish status. Its image
+revision comes from the observed immutable image ID's metadata and does not
+verify reviewed image content. The installed engine and local image
+verification are separate evidence. Review the
+[managed image guide](MANAGED-IMAGES.md) and its
+[rebuild input constraints](https://github.com/RandomDevelopment/ci-fleet/issues/36).
+
+A staged manager selection can leave the applied runtime at its earlier
+revision. If a candidate requires a socket proxy and the manager did not
+start it, the controller may restart with a Docker connection failure.
+A Docker connection failure alone leaves the daemon or proxy cause unverified.
+Use the [manager transition procedure](DESIRED-STATE.md#check-upgrade-roll-back-and-remove)
+and compare the actual image, controller state and proxy evidence before
+using a checkpoint. Docker observes the required proxy independently of
+controller process status. See the [dependency failure record](https://github.com/RandomDevelopment/ci-fleet/issues/113).
+
+A pre-transaction rejection records its known reason. A verified rollback,
+an unverified rollback, and a missing outcome remain distinct. The timer can
+remain active and systemd can show `success` for a retryable exit. Read the
+attempt state and transaction outcome for reconciliation evidence. An
+interrupted attempt can retain an in-progress state. The next automatic
+same-commit attempt checks health before it reports convergence or promotes
+the applied revision to last-known-good. Network reserve,
+exhaustion, inspection failure, deferred cleanup and uncertainty after a
+Docker request have separate codes. Use the
+[maintenance runbook](HOST-MAINTENANCE.md) to verify the relevant guards.
+Observations give no authority to delete resources.
+
+### Share a diagnostic export
+
+In **Preview diagnostic export**, review the exact JSON and select
+**Download preview JSON**. The authenticated JSON endpoint returns the latest
+projection. Both use this field list.
+
+| Scope | Fields |
+| --- | --- |
+| Document | `schema_version`, `published_at`, `publisher_freshness`, `clock_state`, `observations`, `evidence` |
+| Each observation | `code`, `component`, `summary`, `runbook`, `phase`, `first_observed_at`, `last_observed_at`, `evidence_at`, `freshness`, `recovery` |
+| Each evidence group | `availability`, `freshness`, `evidence_at` |
+| Reconciliation and systemd | `reconciliation.state`, `transaction.outcome`, `systemd.unit_result`, `systemd.timer_state` |
+| Revisions | `applied.config_revision`, `applied.engine_revision`, `selected_runtime.revision`, `manager.revision`, `controller_runtime.state`, `controller_runtime.revision`, `controller_runtime.proxy_state` |
+
+The evidence object also lists availability for `controller_failures`,
+`cleanup_failures`, and `host_failures`. The export includes one observation
+per retained failure code and a fixed number of reconciliation and revision
+observations. It excludes credentials, environment values, private URLs,
+source files, command lines, resource names, job identities, and logs.
+Controller logs can include forwarded runner output. The observer gives no
+access to those logs.
+
+
 ## Repository interface
 
 `scripts/endpoint_ui.py` takes a validated `SnapshotReader` through
@@ -60,9 +125,10 @@ The authenticated routes support `GET` and `HEAD`.
 | `/worker.css`, `/worker.js` | Bundled styles and polling script |
 | `/api/v1/endpoint` | Snapshot v1 with derived freshness |
 | `/api/v1/capacity` | Capacity evidence from the same snapshot |
+| `/api/v1/diagnostics` | Bounded shareable diagnostics with `schema_version: 1` |
 | `/api/v1/jobs` | Retained job history, its liveness and coverage, and up to 50 matching records |
 
-Read APIs include `read_schema_version: 1`. Job routes accept
+The endpoint, capacity, and job read APIs include `read_schema_version: 1`. Job routes accept
 `repository` as a case-insensitive substring of the owner and repository,
 `state` as the recorded state, `result` as the recorded result, and
 `cursor` from the prior page. A cursor expires when its validated export

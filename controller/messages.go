@@ -12,12 +12,13 @@ import (
 
 type diskAwareSession struct {
 	listener.Client
-	disk   *diskAdmission
-	pollAt *atomic.Int64
+	disk        *diskAdmission
+	diagnostics *diagnostics
+	pollAt      *atomic.Int64
 }
 
 func (s diskAwareSession) GetMessage(ctx context.Context, lastMessageID, maxCapacity int) (*scaleset.RunnerScaleSetMessage, error) {
-	if !s.disk.check() {
+	if !s.diagnostics.admitDisk(s.disk) {
 		maxCapacity = 0
 	}
 	message, err := s.Client.GetMessage(ctx, lastMessageID, maxCapacity)
@@ -43,7 +44,7 @@ func (s *Scaler) Scale(ctx context.Context, message *scaleset.RunnerScaleSetMess
 			// Finish an admitted batch through cleanup, as with the previous listener.
 			ctx = context.WithoutCancel(ctx)
 		}
-		if len(message.JobAvailableMessages) > 0 && (s.disk == nil || s.disk.check()) {
+		if len(message.JobAvailableMessages) > 0 && s.checkDisk() {
 			if s.messageClient == nil {
 				return fmt.Errorf("job acquisition requires a message session")
 			}

@@ -54,10 +54,11 @@ func TestDiskBlockedPinnedListenerAcknowledgesOfferAndCompletesActiveJob(t *test
 		return m, nil
 	}
 	scaler := &Scaler{disk: disk, runners: newRunnerState(), dockerClient: docker, messageClient: client, logger: slog.New(slog.DiscardHandler), config: Config{MaxRunners: 2, StatusFile: t.TempDir() + "/status.json"}}
+	scaler.diagnostics = &diagnostics{events: make(chan diagnosticEvent, 8)}
 	scaler.enrollment = &controllerEnrollment{ScaleSetName: "example-set", MatchedAt: 1, SessionOpenedAt: 2}
 	scaler.runners.addIdle("prior-assignment", "active-id")
 	scaler.runners.addIdle("prewarm", "idle-id")
-	l, err := listener.New(diskAwareSession{Client: client, disk: disk, pollAt: &scaler.listenerPollAt}, listener.Config{ScaleSetID: 42, MaxRunners: 2})
+	l, err := listener.New(diskAwareSession{Client: client, disk: disk, diagnostics: scaler.diagnostics, pollAt: &scaler.listenerPollAt}, listener.Config{ScaleSetID: 42, MaxRunners: 2})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,6 +70,14 @@ func TestDiskBlockedPinnedListenerAcknowledgesOfferAndCompletesActiveJob(t *test
 	}
 	if !slices.Equal(client.pollCapacity, []int{0, 0}) {
 		t.Fatalf("listener advertised capacity during pressure: %v", client.pollCapacity)
+	}
+	if len(scaler.diagnostics.events) != 3 {
+		t.Fatalf("expected two suppressed capacity polls and one declined offer, got %d observations", len(scaler.diagnostics.events))
+	}
+	for range len(scaler.diagnostics.events) {
+		if observed := <-scaler.diagnostics.events; observed.code != diskBlocked {
+			t.Fatalf("unexpected diagnostic: %+v", observed)
+		}
 	}
 	data, err := os.ReadFile(scaler.config.StatusFile)
 	if err != nil {
