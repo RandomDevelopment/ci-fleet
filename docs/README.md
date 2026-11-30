@@ -73,6 +73,7 @@ These pages are normative for compatible projects and hosts:
 - [Fleet health monitoring](HEALTH-MONITORING.md)
 - [Authenticated controller status reporting](STATUS-REPORTING.md)
 - [Status receiver deployment](STATUS-RECEIVER-DEPLOYMENT.md)
+- [Read-only fleet overview](FLEET-OVERVIEW.md)
 - [Git-authored controller desired state](DESIRED-STATE.md)
 - [Secrets model](SECRETS.md)
 - [Security policy](../SECURITY.md)

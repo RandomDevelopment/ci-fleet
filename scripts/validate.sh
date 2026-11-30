@@ -62,6 +62,8 @@ validation_command python-compile python3 -m py_compile \
   scripts/test_endpoint_ui.py \
   scripts/status_auth.py \
   scripts/status_receiver.py \
+  scripts/fleet_overview.py \
+  scripts/test_fleet_overview.py \
   scripts/scan_committed_secrets.py \
   scripts/update_actions_runner.py \
   scripts/test_desired_state.py \
