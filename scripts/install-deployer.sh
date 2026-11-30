@@ -7,6 +7,7 @@ repo_root=$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)
 mode=
 config=
 observer_ref=
+observer_changed=no
 validated_config=
 error_reported=0
 root=${CI_FLEET_DEPLOYER_ROOT:-}
@@ -145,10 +146,15 @@ EOF
 }
 report() {
   local result=$1 changed=$2 next=$3 rollback=${4:-no}
+  if [[ $mode == enable-observer && $observer_changed == yes && ( $result == FAILED || $result == BLOCKED ) ]]; then
+    changed=yes
+    next=retry-or-disable-observer
+  fi
   printf 'REPORT action=%s result=%s environment=%s target=%s version=%s digest=%s health=%s changed=%s rollback_available=%s next=%s\n' \
     "$action" "$result" "$environment" "$target" "$core_ref" "${artifact#*@}" "$health" "$changed" "$rollback" "$next"
 }
 rollback_available() {
+  if [[ $mode == enable-observer || $mode == disable-observer ]]; then printf no; return; fi
   [[ ${validating_rollback_marker:-0} != 1 ]] || { printf no; return; }
   [[ -n ${previous_state:-} && -f ${previous_state:-/nonexistent} && ! -L ${previous_state:-/nonexistent} && -n ${previous_policy:-} && -f ${previous_policy:-/nonexistent} && ! -L ${previous_policy:-/nonexistent} ]] || { printf no; return; }
   [[ $(stat -c '%u:%a' "$previous_state" 2>/dev/null) == "$expected_uid:600" && $(stat -c '%u:%a' "$previous_policy" 2>/dev/null) == "$expected_uid:600" ]] || { printf no; return; }
@@ -2145,8 +2151,28 @@ verify_observer_units() {
   done
 }
 
+verify_observer_identity() {
+  local database entry dynamic active status
+  for database in passwd group; do
+    status=0
+    getent -s files "$database" ci-fleet-deployer-web >/dev/null || status=$?
+    [[ $status == 2 ]] || block 'deployer observer web identity collides with a local account'
+    status=0
+    entry=$(getent "$database" ci-fleet-deployer-web) || status=$?
+    if [[ $status == 2 ]]; then continue; fi
+    [[ $status == 0 ]] || block 'could not inspect deployer observer web identity'
+    dynamic=$(getent -s systemd "$database" ci-fleet-deployer-web) ||
+      block 'deployer observer web identity collides with an existing account'
+    active=$(systemctl show --property=ActiveState,DynamicUser,User ci-fleet-deployer-observer.service)
+    if [[ $entry != "$dynamic" ]] || ! grep -Fxq 'ActiveState=active' <<<"$active" ||
+      ! grep -Fxq 'DynamicUser=yes' <<<"$active" || ! grep -Fxq 'User=ci-fleet-deployer-web' <<<"$active"; then
+      block 'deployer observer web identity cannot be verified'
+    fi
+  done
+}
+
 enable_observer() {
-  local observer_group=ci-fleet-deployer-observer output gid members name path metadata blob file_mode kind
+  local observer_group=ci-fleet-deployer-observer output gid members name path metadata blob file_mode kind socket_before
   local access=$etc_root/observer
   local -a payload=(scripts/deployer_observer.py scripts/deployer_snapshot.py scripts/endpoint_snapshot_store.py
     scripts/observer_http.py scripts/tester_observer.css)
@@ -2162,6 +2188,7 @@ enable_observer() {
   [[ $(git -C "$repo_root" --no-replace-objects rev-parse 'HEAD^{commit}') == "$observer_ref" ]] ||
     block 'observer revision must match the exact reviewed checkout HEAD'
   verify_observer_units >/dev/null
+  verify_observer_identity
 
   if [[ -e $observer_stage || -L $observer_stage ]]; then
     secure_observer_stage
@@ -2195,6 +2222,7 @@ enable_observer() {
   else
     chmod 0555 "$observer_stage" "$observer_stage/scripts" "$observer_stage/host" "$observer_stage/host/systemd"
     mv -T -- "$observer_stage" "$observer"
+    observer_changed=yes
     sync -f "$install_root"
   fi
   staging_path=
@@ -2208,18 +2236,30 @@ enable_observer() {
     block 'a local account uses the deployer observer group'
   fi
   for path in "$observer_store" "$observer_store/exports"; do
-    if [[ ! -e $path && ! -L $path ]]; then install -d -m 0750 -g "$gid" "$path"; fi
+    if [[ ! -e $path && ! -L $path ]]; then
+      install -d -m 0750 -g "$gid" "$path"
+      observer_changed=yes
+    fi
     secure_directory "$path" 750 0
     [[ $(stat -c %g "$path") == "$gid" ]] || block 'deployer export group differs from the dedicated group'
   done
   for name in "${observer_units[@]}"; do
-    [[ -L $systemd_root/$name ]] || ln -s "$observer/host/systemd/$name" "$systemd_root/$name"
+    if [[ ! -L $systemd_root/$name ]]; then
+      ln -s "$observer/host/systemd/$name" "$systemd_root/$name"
+      observer_changed=yes
+    fi
   done
   systemctl daemon-reload
   verify_observer_units loaded >/dev/null
+  socket_before=$(systemctl show --property=ActiveState --value "$observer_socket") ||
+    block 'could not read deployer observer socket status'
   systemctl start "$observer_socket" || block 'cannot start deployer observer on loopback port 80; inspect the existing listener'
+  observer_changed=yes
+  if ! systemctl start "$observer_timer"; then
+    if [[ $socket_before != active ]]; then systemctl stop "$observer_socket" || true; fi
+    block 'could not start deployer observer publisher timer'
+  fi
   systemctl enable "$observer_socket" "$observer_timer"
-  systemctl start "$observer_timer"
   report CHANGED yes none
 }
 

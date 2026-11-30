@@ -3,11 +3,12 @@
 
 from contextlib import contextmanager
 from datetime import datetime, timezone
-import fcntl
 import grp
+import hashlib
 from itertools import islice
 import os
 from pathlib import Path
+import pwd
 import re
 import stat
 import subprocess
@@ -32,6 +33,16 @@ REQUEST_KEYS = set("SCHEMA_VERSION ENVIRONMENT TARGET_ID SOURCE_COMMIT ARTIFACT_
                    "POLICY_IDENTITY APPROVAL_ID APPROVED_AT".split())
 CHECKPOINT_KEYS = set("SCHEMA_VERSION ENVIRONMENT TARGET_ID CHECKPOINT_ID RECORDED_AT".split())
 CAPABILITY_KEYS = set("SCHEMA_VERSION ENVIRONMENT TARGET_ID ENVIRONMENT_PROTECTION EXACT_HEAD CAPABILITY_ID CHECKED_AT".split())
+POLICY_REQUIRED = set("SCHEMA_VERSION CORE_REF ENVIRONMENT TARGET_ID DEPLOYER_IDENTITY DOCKER_SOCKET ADAPTER_PATH "
+                      "ADAPTER_SHA256 CREDENTIAL_PROVIDER CREDENTIAL_REF CREDENTIAL_SCOPE APPROVAL_PROVIDER "
+                      "APPROVAL_EVIDENCE_PATH CHECKPOINT_EVIDENCE_PATH SOURCE_COMMIT ARTIFACT_IMAGE NETWORK_HOST "
+                      "MIN_DISK_GIB REQUIRE_COMPOSE".split())
+POLICY_OPTIONAL = set("APPROVAL_CAPABILITY_EVIDENCE_PATH PRODUCTION_AUTHORIZATION_EVIDENCE_PATH "
+                      "ROLLBACK_EXCLUSIVE_SERVICES ROLLBACK_STOP_TIMEOUT_SECONDS ROLLBACK_STOP_SIGNAL".split())
+CORE_SCRIPTS = ("scripts/install-deployer.sh", "scripts/deployer-runtime.sh", "scripts/deployer_adapter.py")
+CORE_UNITS = ("ci-fleet-deployer-cleanup.service", "ci-fleet-deployer-cleanup.timer",
+              "ci-fleet-deployer-drain.service", "ci-fleet-deployer-health.service",
+              "ci-fleet-deployer-health.timer", "ci-fleet-deployer.service")
 PAIR_FIELDS = {
     "core_ref": "CORE_REF", "environment": "ENVIRONMENT", "target": "TARGET_ID",
     "deployer_identity": "DEPLOYER_IDENTITY", "source_commit": "SOURCE_COMMIT", "artifact": "ARTIFACT_IMAGE",
@@ -46,14 +57,15 @@ TRANSACTION_GUARDS = {"transaction_adapter": "adapter-unit", "rollback_health": 
 SERVICES = {"deployment": "ci-fleet-deployer.service", "health": "ci-fleet-deployer-health.service",
             "cleanup": "ci-fleet-deployer-cleanup.service"}
 UNIT_STATES = {"active", "inactive", "failed", "activating", "deactivating", "unknown"}
-EVIDENCE_STATES = {"missing", "invalid", "unknown", "mismatch", "matches", "recorded", "unconfirmed"}
+EVIDENCE_STATES = {"missing", "invalid", "unknown", "mismatch", "matches", "recorded", "retained", "unconfirmed"}
 TRANSACTION_PHASES = {"none_recorded", "preparing", "convergence_pending", "rollback_pending",
                       "rollback_stop_recorded", "rollback_commit_pending", "rollback_commit_recorded", "unknown"}
 GUARD_STATES = {"present", "absent", "unknown"}
-BLOCKERS = set(GUARDS) | TRANSACTION_GUARDS.keys() | {"operation_lock_busy", "operation_lock_unavailable", "guard_evidence_unknown",
+BLOCKERS = set(GUARDS) | TRANSACTION_GUARDS.keys() | {"operation_lock_busy", "operation_lock_unavailable",
+                         "operation_evidence_changed", "guard_evidence_unknown",
                          "transaction_pending", "transaction_unknown", "runtime_identity_unknown",
                          "deployed_evidence_unknown", "last_known_good_unverified", "approval_evidence_unverified",
-                         "checkpoint_evidence_unverified", "production_restricted"}
+                         "checkpoint_evidence_unverified", "rollback_readiness_unverified", "production_restricted"}
 
 
 def require(condition):
@@ -151,17 +163,58 @@ def state_pair(state_path, policy_path, now):
     return state, policy, utc(state.get("installed_at"), now)
 
 
+def local_reference(value, directory_name):
+    base = Path("/etc/ci-fleet-deployer") / directory_name
+    require(isinstance(value, str))
+    path = Path(value)
+    require(path.is_absolute() and path != base and path.is_relative_to(base) and
+            ".." not in path.parts and value == str(path))
+    return path
+
+
+def retained_policy(policy):
+    require(POLICY_REQUIRED <= policy.keys() <= POLICY_REQUIRED | POLICY_OPTIONAL)
+    require(matches(re.compile(r"[0-9a-f]{64}"), policy["ADAPTER_SHA256"]) and
+            policy["CREDENTIAL_SCOPE"] == policy["ENVIRONMENT"])
+    local_reference(policy["ADAPTER_PATH"], "adapters")
+    local_reference(policy["APPROVAL_EVIDENCE_PATH"], "evidence")
+    local_reference(policy["CHECKPOINT_EVIDENCE_PATH"], "evidence")
+    require(policy["APPROVAL_PROVIDER"] in {"manual-exact-head", "external-exact-head", "github-environment"})
+    if policy["APPROVAL_PROVIDER"] == "github-environment":
+        local_reference(policy.get("APPROVAL_CAPABILITY_EVIDENCE_PATH"), "evidence")
+    provider = policy["CREDENTIAL_PROVIDER"]
+    if provider == "file":
+        local_reference(policy["CREDENTIAL_REF"], "credentials")
+    else:
+        require(provider == "external" and re.fullmatch(r"external:[a-z0-9][a-z0-9-]{0,31}:[A-Za-z0-9._/-]{1,128}",
+                                                        policy["CREDENTIAL_REF"]))
+
+
+def verify_release(release):
+    # The core installer hashes its fixed scripts followed by the sorted unit paths.
+    aggregate = hashlib.sha256()
+    with directory(release, 0o755), directory(release / "deploy", 0o755):
+        with directory(release / "deploy/deployer", 0o755) as fd, os.scandir(fd) as entries:
+            require(sorted(entry.name for entry in islice(entries, len(CORE_UNITS) + 1)) == list(CORE_UNITS))
+        for name in (*CORE_SCRIPTS, *(f"deploy/deployer/{unit}" for unit in CORE_UNITS)):
+            content = store.read_bytes(release / name, gid=ROOT_GID, directory_mode=0o755,
+                                       modes=(0o755 if name.startswith("scripts/") else 0o644,),
+                                       max_bytes=256 * 1024)
+            require(content)
+            aggregate.update(f"{hashlib.sha256(content).hexdigest()}  {name}\n".encode("ascii"))
+        expected = store.read_bytes(release / ".ci-fleet-tree-sha256", gid=ROOT_GID, directory_mode=0o755,
+                                    modes=(0o644,), max_bytes=65)
+        require(expected == (aggregate.hexdigest() + "\n").encode("ascii"))
+
+
 def evidence(state, identity_value=None, recorded_at=None):
     return {"status": state, "identity": identity_value, "recorded_at": recorded_at}
 
 
 def evidence_path(root, reference):
-    require(isinstance(reference, str))
-    path = Path(reference)
     base = Path("/etc/ci-fleet-deployer/evidence")
     # Host references are canonical absolute paths. Tests map them into their fixture root.
-    require(path.is_absolute() and path != base and path.is_relative_to(base) and
-            ".." not in path.parts and reference == str(path))
+    path = local_reference(reference, "evidence")
     with directory(root / base.relative_to("/"), 0o700):
         return root / path.relative_to("/")
 
@@ -229,7 +282,9 @@ def audit_tail(log):
             store._regular(metadata, modes=(0o600,), max_bytes=metadata.st_size, gid=ROOT_GID)
             store._no_acl(audit, "unsafe_file")
             offset = max(0, metadata.st_size - 65536)
-            data = os.pread(audit, 65536, offset).split(b"\n")
+            raw = os.pread(audit, metadata.st_size - offset, offset)
+            require(len(raw) == metadata.st_size - offset and raw.endswith(b"\n"))
+            data = raw.split(b"\n")
             return reversed(data[bool(offset):-1])
         finally:
             os.close(audit)
@@ -247,7 +302,7 @@ def deployment_receipt(log, state, policy, selected_at, now):
             if (fields.get("environment"), fields.get("target")) != scope(policy):
                 continue
             action = fields.get("action")
-            if action is None and fields.get("result") == "failed" and fields.get("phase") != "pre-adapter":
+            if action in {None, "rollback"} and fields.get("result") not in {"success", "unhealthy"}:
                 return "unconfirmed", None
             if fields.get("result") not in {"success", "unhealthy"} or action not in {None, "rollback"}:
                 continue
@@ -269,18 +324,18 @@ def deployment_receipt(log, state, policy, selected_at, now):
     return "unconfirmed", None
 
 
-def presence(path, locked):
+def presence(path, consistent):
     try:
         metadata = path.lstat()
         # A malformed marker remains an outstanding concern.
         return "present" if metadata.st_uid == store.OWNER_UID else "unknown"
     except FileNotFoundError:
-        return "absent" if locked else "unknown"
+        return "absent" if consistent else "unknown"
     except OSError:
         return "unknown"
 
 
-def transaction(state, journal_root, locked):
+def transaction(state, journal_root, consistent):
     try:
         candidates = []
         for parent in (state, journal_root):
@@ -294,10 +349,10 @@ def transaction(state, journal_root, locked):
             except FileNotFoundError:
                 require(parent == journal_root)
         if not candidates:
-            return "none_recorded" if locked else "unknown", {}
+            return "none_recorded" if consistent else "unknown", {}
         candidate = candidates[0]
         with directory(candidate, 0o700):
-            markers = {name: presence(candidate / filename, locked) for name, filename in TRANSACTION_GUARDS.items()}
+            markers = {name: presence(candidate / filename, consistent) for name, filename in TRANSACTION_GUARDS.items()}
             if candidate.name.startswith(".transaction-preparing."):
                 return "preparing", markers
             try:
@@ -316,15 +371,18 @@ def transaction(state, journal_root, locked):
             else:
                 commit = candidate
             marker = commit / "application-rollback-committed"
-            pending = presence(marker.with_suffix(".pending"), locked)
+            pending = presence(marker.with_suffix(".pending"), consistent)
             if pending == "present":
                 return "rollback_commit_pending", markers
-            if presence(marker, locked) == "present":
-                protected(marker, 1024)
-                return "rollback_commit_recorded", markers
-            if presence(candidate / "exclusive-stop.json", locked) == "present":
+            if pending == "unknown":
+                return "unknown", markers
+            if presence(marker, consistent) == "present":
+                if protected(marker, 10) == b"committed\n":
+                    return "rollback_commit_recorded", markers
+                return "unknown", markers
+            if presence(candidate / "exclusive-stop.json", consistent) == "present":
                 return "rollback_stop_recorded", markers
-            if any(presence(path, locked) == "unknown" for path in
+            if any(presence(path, consistent) == "unknown" for path in
                    (marker, marker.with_suffix(".pending"), candidate / "exclusive-stop.json")):
                 return "unknown", markers
             return "rollback_pending", markers
@@ -336,7 +394,7 @@ def observations(root, lock, status, now):
     state = root / "var/lib/ci-fleet-deployer"
     install = root / "opt/ci-fleet-deployer"
     log = root / "var/log/ci-fleet-deployer"
-    locked = status == "available"
+    consistent = status == "available"
     guards = {}
     for name, path in GUARDS.items():
         guards[name] = "unknown"
@@ -348,24 +406,24 @@ def observations(root, lock, status, now):
             marker, sticky = lock / "adapter-unit", lock.parent
         try:
             with directory(marker.parent, 0o700, sticky_directory=sticky):
-                guards[name] = presence(marker, locked)
+                guards[name] = presence(marker, consistent)
         except FileNotFoundError:
             if name == "runtime_adapter":
                 try:
                     with directory(state, 0o700):
-                        guards[name] = presence(marker.parent, locked)
+                        guards[name] = presence(marker.parent, consistent)
                     if guards[name] == "present":
                         guards[name] = "unknown"
                 except (OSError, ValueError):
                     pass
         except (OSError, ValueError):
             pass
-    phase, transaction_guards = transaction(state, install / ".installer-transactions", locked)
+    phase, transaction_guards = transaction(state, install / ".installer-transactions", consistent)
     guards.update({name: transaction_guards.get(name, "absent" if phase == "none_recorded" else "unknown")
                    for name in TRANSACTION_GUARDS})
     blockers = [name for name, result in guards.items() if result == "present"]
     if status != "available":
-        blockers.append("operation_lock_" + status)
+        blockers.append("operation_evidence_changed" if status == "changed" else "operation_lock_" + status)
     if "unknown" in guards.values():
         blockers.append("guard_evidence_unknown")
     if phase != "none_recorded":
@@ -377,7 +435,7 @@ def observations(root, lock, status, now):
         "checkpoint": evidence("unknown"), "deployed": evidence("unknown"), "last_known_good": evidence("unknown"),
         "rollback_baseline": None,
     }
-    if not locked:
+    if not consistent:
         return snapshot
     try:
         with directory(state, 0o700):
@@ -395,8 +453,7 @@ def observations(root, lock, status, now):
     try:
         revision = installed["core_ref"]
         require(store.read_selection(install / "current") == "releases/" + revision)
-        store.check_file(install / "releases" / revision / "scripts/deployer-runtime.sh", modes=(0o755,),
-                         max_bytes=256 * 1024)
+        verify_release(install / "releases" / revision)
         if phase == "none_recorded":
             snapshot["runtime_revision"] = revision
     except (OSError, ValueError):
@@ -430,14 +487,20 @@ def observations(root, lock, status, now):
                 snapshot["rollback_baseline"] = identity(record)
                 snapshot[field] = evidence(result, identity(record) if result == "recorded" else None, completed)
             else:
-                result = "recorded" if phase == "none_recorded" else "unconfirmed"
-                snapshot[field] = evidence(result, identity(record), at)
+                snapshot[field] = evidence("unconfirmed", identity(record), at)
+                if phase == "none_recorded":
+                    retained_policy(record)
+                    verify_release(install / "releases" / record["CORE_REF"])
+                    snapshot[field]["status"] = "retained"
         except (OSError, ValueError) as error:
-            snapshot[field] = evidence(status_for_error(error))
+            if snapshot[field]["identity"] is None:
+                snapshot[field] = evidence(status_for_error(error))
     if snapshot["deployed"]["status"] != "recorded":
         blockers.append("deployed_evidence_unknown")
-    if snapshot["last_known_good"]["status"] != "recorded":
+    if snapshot["last_known_good"]["status"] != "retained":
         blockers.append("last_known_good_unverified")
+    else:
+        blockers.append("rollback_readiness_unverified")
     return snapshot
 
 
@@ -453,23 +516,72 @@ def service_state(unit):
     return "unknown"
 
 
+def lock_held(fd):
+    metadata = os.fstat(fd)
+    match = (os.major(metadata.st_dev), os.minor(metadata.st_dev), metadata.st_ino)
+    # /proc/locks reports flock ownership without acquiring a competing lock.
+    with open("/proc/locks", "rb") as locks:
+        for index, line in enumerate(islice(locks, 8193), start=1):
+            require(index <= 8192)
+            fields = line.split()
+            if len(fields) >= 6 and fields[1] == b"FLOCK":
+                major, minor, inode = fields[5].split(b":")
+                if (int(major, 16), int(minor, 16), int(inode)) == match:
+                    return True
+    return False
+
+
+def publication_fence(root, lock):
+    state = root / "var/lib/ci-fleet-deployer"
+    install = root / "opt/ci-fleet-deployer"
+    log = root / "var/log/ci-fleet-deployer"
+    paths = (lock, lock / "adapter-unit", state, state / ".adapter-recovery", state / "active-operation",
+             state / "active-policy.conf", state / "install-state.json", state / "request.conf",
+             state / "last-request.conf", state / "drained", state / "last-known-good.json",
+             state / "last-known-good-policy.conf", state / "deployed", install / "current",
+             install / ".installer-transactions", log / "audit.log", log / "pending-consumption.json")
+    versions = []
+    for path in paths:
+        try:
+            item = path.lstat()
+            versions.append((item.st_dev, item.st_ino, item.st_ctime_ns, item.st_mtime_ns, item.st_size))
+        except FileNotFoundError:
+            versions.append(None)
+    return versions
+
+
 def collect(root, now):
     lock = None
     try:
         lock = lock_path(root)
         with directory(lock, 0o700, sticky_directory=lock.parent) as fd:
-            fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
-            return observations(root, lock, "available", now)
-    except BlockingIOError:
-        return observations(root, lock, "busy", now)
+            if lock_held(fd):
+                return observations(root, lock, "busy", now)
+            # The fence catches a completed write between reads without delaying deployer operations.
+            before = publication_fence(root, lock)
+            metadata = os.fstat(fd)
+            if before[0] is None or before[0][:2] != (metadata.st_dev, metadata.st_ino):
+                return observations(root, lock, "changed", now)
+            first = observations(root, lock, "available", now)
+            second = observations(root, lock, "available", now)
+            if first == second and before == publication_fence(root, lock) and not lock_held(fd):
+                return second
+            return observations(root, lock, "changed", now)
     except (OSError, ValueError):
         return observations(root, lock, "unavailable", now)
 
 
 def main():
     try:
-        if len(sys.argv) == 3 and sys.argv[1] == "check-access":
+        if len(sys.argv) == 3 and sys.argv[1] in {"check-access", "check-socket-access"}:
             check_access(Path(sys.argv[2]))
+            if sys.argv[1] == "check-socket-access":
+                for lookup in (pwd.getpwnam, grp.getgrnam):
+                    try:
+                        lookup("ci-fleet-deployer-web")
+                    except KeyError:
+                        continue
+                    raise ValueError("observer_web_identity_in_use")
             return 0
         require(len(sys.argv) == 1 and os.geteuid() == 0)
         now = int(time.time())

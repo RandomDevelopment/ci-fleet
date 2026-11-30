@@ -36,18 +36,20 @@ EVIDENCE_LABELS = {
 EVIDENCE_TEXT = {
     "missing": "No record found", "invalid": "Invalid or unreadable evidence", "unknown": "Unknown",
     "mismatch": "Evidence does not match", "matches": "Matching evidence", "recorded": "Recorded",
-    "unconfirmed": "Outcome unconfirmed",
+    "retained": "Retained identity. Rollback readiness unverified.", "unconfirmed": "Outcome unconfirmed",
 }
 BLOCKER_LABELS = {
     **GUARD_LABELS,
     "operation_lock_busy": "Another deployer operation holds the lock",
     "operation_lock_unavailable": "Operation lock unavailable",
+    "operation_evidence_changed": "Evidence changed during observation",
     "guard_evidence_unknown": "Guard evidence unavailable",
     "transaction_pending": "Installer transaction needs reconciliation",
     "transaction_unknown": "Installer transaction state unknown",
     "runtime_identity_unknown": "Selected runtime revision unverified",
     "deployed_evidence_unknown": "Completed deployment unverified",
     "last_known_good_unverified": "Last-known-good evidence unverified",
+    "rollback_readiness_unverified": "Rollback prerequisites require independent verification",
     "approval_evidence_unverified": "Exact-target approval evidence unverified",
     "checkpoint_evidence_unverified": "Checkpoint evidence unverified",
     "production_restricted": "Production deployment, cleanup and rollback remain restricted",

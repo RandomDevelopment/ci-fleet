@@ -542,6 +542,12 @@ It installs only managed observer files and units. If port 80 is busy,
 socket startup fails before the installer enables it at boot. Inspect the
 existing listener through its owning runbook. The installer leaves it running.
 The observer and existing application ingress use their own listeners.
+An interrupted or failed enablement can leave its package, export directory, or
+unit links in place. If socket startup succeeded before another step failed,
+the observer may also be listening. The installer reports `changed=yes` and
+`next=retry-or-disable-observer` when the attempt changes managed state. Retry
+with the same reviewed checkout or run `--disable-observer` before uninstalling.
+The web account and group name must be available for systemd's dynamic identity.
 
 Through the gateway, use `/` for the view and `/api/v1/deployer` for its read
 response. A separate publisher samples protected evidence every 30 seconds
@@ -552,8 +558,9 @@ adapter execution, the rootless Docker socket, broker control, or recovery journ
 Only the publisher reads protected deployment records. It runs no application,
 adapter, or recovery command. There are no browser action controls.
 
-- The selected runtime revision matches the installed policy and core pointer.
-  An interrupted transaction can make the selection unverified.
+- The selected runtime revision matches the installed policy and core pointer
+  only after the publisher checks the local release manifest and its files.
+  An interrupted transaction or a changed release makes the selection unverified.
 - Requested and approved identities come from different records. The publisher
   checks their full artifact references and exports only source commits and
   digests. Approval and checkpoint ages use the timestamps in their evidence.
@@ -561,14 +568,20 @@ adapter, or recovery command. There are no browser action controls.
   recoverability, or permission to deploy.
 - The deployed record requires matching completion evidence and a validated
   deployed snapshot. The install-seeded rollback baseline can appear separately
-  when deployment completion is unconfirmed. A retained last-known-good pair
-  identifies a recovery candidate. Its timestamp comes from the retained
-  installation record and does not attest current health or rollback readiness.
+  when deployment completion is unconfirmed. A newer unresolved attempt or
+  an incomplete audit record leaves deployment evidence unconfirmed. The
+  last-known-good view checks a retained policy pair and release. It labels
+  the candidate's identity and original installation time. Credential and
+  adapter availability, current health and rollback readiness require
+  independent verification.
 - An active operation or interrupted installer can leave evidence unknown.
   The publisher reports observed guards, drain and fixed transaction phases.
   An ended service, an exclusive-service stop journal or a rollback commit marker
   alone cannot establish finalization. Keep every guard for the existing
   [failure recovery](#failure-recovery) procedure.
+- The publisher observes the operation lock without taking it. Two agreeing
+  reads and stable protected-state metadata are required to publish a current
+  observation. A concurrent change or an unavailable lock leaves evidence unknown.
 - The view marks an export stale after two minutes and labels its details as
   historical. A missing or invalid export gives an unavailable view. Service
   state is a separate systemd observation. A manager outage makes it unknown

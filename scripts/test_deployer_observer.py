@@ -4,6 +4,7 @@ from contextlib import closing, contextmanager
 from datetime import datetime, timezone
 import fcntl
 from http.client import HTTPConnection
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -51,8 +52,19 @@ class DeployerObserverTests(unittest.TestCase):
         else:
             self.lock = self.directory("var/lock/ci-fleet-deployer")
         self.install = self.directory("opt/ci-fleet-deployer", 0o755)
-        scripts = self.directory(self.install / "releases" / RELEASE / "scripts", 0o755)
-        self.write(scripts / "deployer-runtime.sh", "exit 101\n", 0o755)
+        self.release = self.install / "releases" / RELEASE
+        self.directory(self.release, 0o755)
+        self.directory(self.release / "scripts", 0o755)
+        self.directory(self.release / "deploy", 0o755)
+        self.directory(self.release / "deploy/deployer", 0o755)
+        for name in snapshot.CORE_SCRIPTS:
+            self.write(self.release / name, "exit 101\n", 0o755)
+        for name in snapshot.CORE_UNITS:
+            self.write(self.release / "deploy/deployer" / name, "[Unit]\n", 0o644)
+        inputs = subprocess.check_output(
+            ["sha256sum", *snapshot.CORE_SCRIPTS, *sorted(f"deploy/deployer/{name}" for name in snapshot.CORE_UNITS)],
+            cwd=self.release)
+        self.write(self.release / ".ci-fleet-tree-sha256", hashlib.sha256(inputs).hexdigest() + "\n", 0o644)
         (self.install / "current").symlink_to("releases/" + RELEASE)
         self.journal = self.directory(self.install / ".installer-transactions")
         self.evidence = self.directory("etc/ci-fleet-deployer/evidence")
@@ -96,8 +108,11 @@ class DeployerObserverTests(unittest.TestCase):
             "APPROVAL_PROVIDER": "manual-exact-head",
             "APPROVAL_EVIDENCE_PATH": "/etc/ci-fleet-deployer/evidence/approval.conf",
             "CHECKPOINT_EVIDENCE_PATH": "/etc/ci-fleet-deployer/evidence/checkpoint.conf",
-            "CREDENTIAL_REF": "/path/to/private-credential",
+            "CREDENTIAL_REF": "/etc/ci-fleet-deployer/credentials/private-credential",
+            "CREDENTIAL_PROVIDER": "file", "CREDENTIAL_SCOPE": "staging",
+            "ADAPTER_PATH": "/etc/ci-fleet-deployer/adapters/private-adapter", "ADAPTER_SHA256": "a" * 64,
             "DOCKER_SOCKET": "/path/to/private-socket", "NETWORK_HOST": "private-backend.example.invalid",
+            "MIN_DISK_GIB": "1", "REQUIRE_COMPOSE": "1",
         }
 
     def approval_for(self, source):
@@ -155,6 +170,8 @@ class DeployerObserverTests(unittest.TestCase):
         self.assertEqual(value["runtime_revision"], RELEASE)
         self.assertEqual(value["deployed"], snapshot.evidence("recorded", initial["rollback_baseline"], NOW - 900))
         self.assertEqual(value["last_known_good"]["identity"]["source_commit"], RETAINED)
+        self.assertEqual(value["last_known_good"]["status"], "retained")
+        self.assertIn("rollback_readiness_unverified", value["blockers"])
 
         # Matching digest alone cannot bridge a different approved image reference.
         candidate = self.policy_for(DEPLOYED)
@@ -164,10 +181,24 @@ class DeployerObserverTests(unittest.TestCase):
 
     def test_later_uncertain_deployment_invalidates_old_completion(self):
         self.completed_deploy()
-        with (self.log / "audit.log").open("a") as audit:
-            audit.write(f"time={utc(NOW - 300)} environment=staging target=example-staging "
-                        "result=failed phase=post-adapter status=unknown\n")
-        self.assertEqual(self.publish()["deployed"], snapshot.evidence("unconfirmed"))
+        audit = self.log / "audit.log"
+        original = audit.read_text()
+        for suffix in ("result=failed phase=post-adapter status=unknown\n",
+                       "result=consumed phase=pre-adapter status=none\n", "result=succ"):
+            with self.subTest(suffix=suffix):
+                self.write(audit, original + f"time={utc(NOW - 300)} environment=staging target=example-staging " + suffix)
+                self.assertEqual(self.publish()["deployed"], snapshot.evidence("unconfirmed"))
+
+    def test_damaged_runtime_and_unsupported_retained_policy_are_unverified(self):
+        self.write(self.release / "scripts/deployer-runtime.sh", "exit 102\n", 0o755)
+        retained = self.policy_for(RETAINED)
+        retained["UNSUPPORTED_POLICY_KEY"] = "private-unrecognized-value"
+        self.pair(self.state / "last-known-good.json", self.state / "last-known-good-policy.conf", retained)
+        result = self.publish()
+        self.assertIsNone(result["runtime_revision"])
+        self.assertEqual(result["last_known_good"]["status"], "unconfirmed")
+        self.assertEqual(result["last_known_good"]["identity"]["source_commit"], RETAINED)
+        self.assertIn("last_known_good_unverified", result["blockers"])
 
     def test_terminated_service_and_commit_marker_do_not_retire_recovery(self):
         self.completed_deploy()
@@ -187,8 +218,13 @@ class DeployerObserverTests(unittest.TestCase):
         self.assertIn("transaction_adapter", value["blockers"])
         self.assertEqual(value["deployed"], snapshot.evidence("unconfirmed"))
         self.assertIsNone(value["runtime_revision"])
-        self.write(commit / "application-rollback-committed", "committed\n")
+        marker = commit / "application-rollback-committed"
+        self.write(marker, "wrong\n")
+        self.assertEqual(self.publish()["transaction_phase"], "unknown")
+        self.write(marker, "committed\n")
         self.assertEqual(self.publish()["transaction_phase"], "rollback_commit_recorded")
+        self.write(marker.with_suffix(".pending"), "pending\n")
+        self.assertEqual(self.publish()["transaction_phase"], "rollback_commit_pending")
         self.assertEqual(files, {path: path.read_bytes() for path in files})
 
     def test_busy_lock_reports_observed_guards_and_unknown_absence(self):
@@ -202,6 +238,26 @@ class DeployerObserverTests(unittest.TestCase):
         self.assertIn("operation_lock_busy", value["blockers"])
         self.assertEqual(value["transaction_phase"], "unknown")
         self.assertTrue(active.exists())
+
+    def test_collection_allows_exclusive_operation_and_rejects_changed_state(self):
+        original = snapshot.observations
+        ran = False
+
+        def sample(*args):
+            nonlocal ran
+            value = original(*args)
+            if not ran:
+                ran = True
+                with closing_fd(self.lock) as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    self.write(self.state / "drained", "")
+            return value
+
+        with patch.object(snapshot, "observations", side_effect=sample):
+            value = self.publish()
+        self.assertIn("operation_evidence_changed", value["blockers"])
+        self.assertEqual(value["drain"], "unknown")
+        self.assertEqual(self.publish()["drain"], "drained")
 
     def test_http_shows_ages_and_staleness_and_rejects_extra_fields(self):
         self.write_config(self.state / "request.conf", self.approval_for("f" * 40))
