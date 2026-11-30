@@ -164,8 +164,9 @@ def desired_policy(config, commit, pool, group_id):
 def load_policy(repository, commit, pool, group_id):
     if not matches(COMMIT, commit) or commit == "0" * 40:
         raise ObservationError("invalid_desired_policy")
-    git = ["git", "--no-replace-objects", "--no-lazy-fetch", "-C", str(repository)]
-    env = {"PATH": os.defpath, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull}
+    git = ["git", "--no-replace-objects", "-C", str(repository)]
+    env = {"PATH": os.defpath, "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+           "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": ""}
     try:
         def read_git(*args):
             return subprocess.check_output(git + list(args), env=env, stderr=subprocess.DEVNULL, timeout=5)

@@ -205,8 +205,16 @@ class AdmissionTests(unittest.TestCase):
             )
             commit = subprocess.check_output(["git", "-C", str(root), "rev-parse", "HEAD"], text=True).strip()
             config.write_text("{}")
-            self.assertEqual(observer.load_policy(root, commit, "example-pool", 17).repositories,
-                             self.policy.repositories)
+            git_read = subprocess.check_output
+
+            def read_compatible_git(command, **kwargs):
+                self.assertNotIn("--no-lazy-fetch", command)
+                self.assertEqual(kwargs["env"]["GIT_ALLOW_PROTOCOL"], "")
+                return git_read(command, **kwargs)
+
+            with patch.object(observer.subprocess, "check_output", side_effect=read_compatible_git):
+                self.assertEqual(observer.load_policy(root, commit, "example-pool", 17).repositories,
+                                 self.policy.repositories)
 
     def test_public_repository_and_missing_policy_fields(self):
         reply, link = self.api.replies[page(REPOS)]
