@@ -1,0 +1,13 @@
+[Unit]
+Description=Loopback listener for the ci-fleet deployer observer
+RequiresMountsFor=/opt/ci-fleet-deployer/observer
+
+[Socket]
+ExecStartPre=/usr/bin/python3 -EsB /opt/ci-fleet-deployer/observer/scripts/deployer_snapshot.py check-access /etc/ci-fleet-deployer/observer
+ListenStream=127.0.0.1:80
+Accept=no
+Backlog=32
+ReusePort=no
+
+[Install]
+WantedBy=sockets.target
