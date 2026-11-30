@@ -281,6 +281,10 @@ class AdmissionTests(unittest.TestCase):
                 self.assertNotIn("runner_id", report.get("job", {}))
 
     def test_rest_transport_uses_only_get_and_controls_failures(self):
+        def transfer(status, body, **headers):
+            metadata = json.dumps(headers, indent=2).encode()
+            return subprocess.CompletedProcess([], 0, stdout=body + b"\x1e%d\n" % status + metadata)
+
         with patch.object(observer.subprocess, "run") as run:
             with self.assertRaisesRegex(observer.ObservationError, "^invalid_credential$"):
                 observer.GitHubRead("fictional\r\nsecret")(ORG)
@@ -289,14 +293,19 @@ class AdmissionTests(unittest.TestCase):
             for status, reason in ((200, None), (401, "permission_denied"), (403, "permission_denied"),
                                    (429, "rate_limited"), (302, "api_failure"), (503, "api_failure")):
                 with self.subTest(status=status):
-                    output = b'{"login":"Example-Org"}\n%d\n\n\n\n' % status
-                    run.return_value = subprocess.CompletedProcess([], 0, stdout=output)
+                    run.return_value = transfer(status, b'{"login":"Example-Org"}')
                     if reason:
                         with self.assertRaisesRegex(observer.ObservationError, "^" + reason + "$"):
                             request(ORG)
                     else:
                         self.assertEqual(request(ORG)[0], {"login": "Example-Org"})
-            run.return_value = subprocess.CompletedProcess([], 0, stdout=b'{}\n403\n\n0\n\n')
+            links = [
+                f'<https://api.github.com{page(REPOS, 3)}>; rel="last"',
+                f'<https://api.github.com{page(REPOS, 2)}>; rel="next"',
+            ]
+            run.return_value = transfer(200, b'{"login":"Example-Org"}', link=links)
+            self.assertEqual(request(ORG)[1], ", ".join(links))
+            run.return_value = transfer(403, b"{}", **{"x-ratelimit-remaining": ["0"]})
             with self.assertRaisesRegex(observer.ObservationError, "^rate_limited$"):
                 request(ORG)
             run.side_effect = OSError("private error")

@@ -87,8 +87,7 @@ class GitHubRead:
             "--header", "X-GitHub-Api-Version: 2022-11-28",
             "--header", "Cache-Control: no-cache",
             "--user-agent", "ci-fleet-admission-observer",
-            "--config", "-", "--write-out",
-            "\\n%{http_code}\\n%header{link}\\n%header{x-ratelimit-remaining}\\n%header{retry-after}\\n",
+            "--config", "-", "--write-out", "\x1e%{http_code}\\n%{header_json}",
             f"https://{HOST}{path}",
         ]
         try:
@@ -107,16 +106,19 @@ class GitHubRead:
         if result.returncode != 0:
             raise ObservationError("api_failure")
         try:
-            body, status, link, remaining_limit, retry_after, trailer = result.stdout.rsplit(b"\n", 5)
-            if trailer:
-                raise ValueError
-            link = link.decode("ascii")
+            body, metadata = result.stdout.rsplit(b"\x1e", 1)
+            status, raw_headers = metadata.split(b"\n", 1)
         except ValueError:
             raise ObservationError("invalid_response") from None
+        headers = document(raw_headers, "invalid_response")
+        links, limits, retry = (headers.get(name, []) for name in ("link", "x-ratelimit-remaining", "retry-after"))
+        if any(not isinstance(values, list) or any(not isinstance(value, str) for value in values)
+               for values in (links, limits, retry)):
+            raise ObservationError("invalid_response")
         if status == b"200":
-            return document(body, "invalid_response"), link
+            return document(body, "invalid_response"), ", ".join(links)
         if status == b"429" or status == b"403" and (
-            remaining_limit == b"0" or retry_after or b"rate limit" in body[:4096].lower()
+            "0" in limits or any(retry) or b"rate limit" in body[:4096].lower()
         ):
             raise ObservationError("rate_limited")
         if status in {b"401", b"403"}:
