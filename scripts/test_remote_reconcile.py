@@ -340,6 +340,7 @@ class TestRemoteReconcile(unittest.TestCase):
             "status": "converged", "desired_commit": "0" * 40, "applied_commit": "0" * 40,
             "health": "healthy", "message": "ok", "checked_at": 777, "last_success_at": 777,
         }))
+        state_path.chmod(0o600)
         subprocess.run([str(RECONCILE_SCRIPT)], capture_output=True, text=True, env=self.env)
         self.assertEqual(json.loads(state_path.read_text())["last_success_at"], 777)
 
@@ -347,6 +348,7 @@ class TestRemoteReconcile(unittest.TestCase):
         state_path = Path(self.env["CI_FLEET_RECONCILE_STATE_DIR"]) / "state.json"
         state_path.parent.mkdir(parents=True)
         state_path.write_text("[]\n")
+        state_path.chmod(0o600)
         subprocess.run([str(RECONCILE_SCRIPT)], capture_output=True, text=True, env=self.env)
         state = json.loads(state_path.read_text())
         self.assertIsInstance(state, dict)

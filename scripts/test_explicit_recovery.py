@@ -233,7 +233,9 @@ raise SystemExit(report["exit_code"])
         self.env["EVALUATED_HEALTH_LOG"] = str(self.td / "evaluated-health.jsonl")
         directory = Path(self.env["CI_FLEET_RECONCILE_STATE_DIR"])
         directory.mkdir(mode=0o700, exist_ok=True)
-        (directory / "state.json").write_text(json.dumps({"last_success_at": 1}))
+        state = directory / "state.json"
+        state.write_text(json.dumps({"last_success_at": 1}))
+        state.chmod(0o600)
 
     def test_final_health_rollback_uses_production_reconciliation_evaluator(self):
         self.install_evaluated_health()
