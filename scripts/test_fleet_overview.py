@@ -173,32 +173,33 @@ class FleetOverviewTests(unittest.TestCase):
         self.assertEqual(results, [200])
 
     def test_receiver_read_deadline_returns_inventory(self):
-        release = Event()
-
         class PartialReceiver(BaseHTTPRequestHandler):
             def do_GET(self):
                 self.send_response(200)
                 self.send_header("Content-Type", "application/json")
-                self.send_header("Content-Length", "2")
+                if self.server.length is not None:
+                    self.send_header("Content-Length", self.server.length)
                 self.end_headers()
-                self.wfile.write(b"{")
-                if release.wait(3):
-                    self.wfile.write(b"}")
+                self.wfile.write(self.server.body)
+                self.server.release.wait(3)
 
             def log_message(self, *args):
                 pass
 
-        receiver_port = self.start(ThreadingHTTPServer(("127.0.0.1", 0), PartialReceiver))
-        port = self.start_overview(receiver_port)
-        try:
-            with patch.object(overview, "RECEIVER_READ_SECONDS", 0.1):
-                # The overview must respond before the backend's one-second inactivity timeout.
-                status, _, page = self.request(port, token=self.gateway_token, timeout=0.8)
-        finally:
-            release.set()
-        self.assertEqual(status, 503)
-        self.assertIn("The status receiver is unavailable", page)
-        self.assertEqual(page.count("Report status unknown"), len(self.inventory))
+        for length, body in (("2", b"{"), (None, b'{"schema_version":1,"controllers":[]}')):
+            with self.subTest(length=length):
+                receiver = ThreadingHTTPServer(("127.0.0.1", 0), PartialReceiver)
+                receiver.length, receiver.body, receiver.release = length, body, Event()
+                port = self.start_overview(self.start(receiver))
+                try:
+                    with patch.object(overview, "RECEIVER_READ_SECONDS", 0.1):
+                        # Respond before the backend's one-second inactivity timeout.
+                        status, _, page = self.request(port, token=self.gateway_token, timeout=0.8)
+                finally:
+                    receiver.release.set()
+                self.assertEqual(status, 503)
+                self.assertIn("The status receiver is unavailable", page)
+                self.assertEqual(page.count("Report status unknown"), len(self.inventory))
 
 
 if __name__ == "__main__":

@@ -66,9 +66,11 @@ def read_latest(port, token):
                 if response.status != 200 or response.getheader("Content-Type") != "application/json":
                     raise ValueError("invalid receiver response")
                 length = response.length
-                body = response.read(MAX_READ_BYTES + 1)
-            if len(body) > MAX_READ_BYTES or (length is not None and len(body) != length):
-                raise ValueError("invalid receiver response length")
+                if (len(response.headers.get_all("Content-Length", [])) != 1
+                        or response.getheader("Transfer-Encoding") is not None
+                        or length is None or not 0 < length <= MAX_READ_BYTES):
+                    raise ValueError("invalid receiver response length")
+                body = response.read()
         finally:
             deadline.cancel()
             deadline.join()
