@@ -1,0 +1,62 @@
+:root {
+  color-scheme: light;
+  font: 16px/1.5 system-ui, sans-serif;
+  background: #f1f4f7;
+  color: #17283a;
+}
+body {
+  margin: 0;
+}
+main {
+  max-width: 64rem;
+  margin: auto;
+  padding: 2rem clamp(1rem, 4vw, 3rem) 3rem;
+}
+header {
+  border-bottom: 2px solid #466580;
+  padding: 0 0 0.5rem;
+}
+h1 {
+  margin: 0;
+  font-size: 2rem;
+}
+h2 {
+  margin: 0 0 0.75rem;
+  font-size: 1.25rem;
+}
+h3 {
+  margin: 0 0 0.5rem;
+  font-size: 1rem;
+}
+section {
+  margin-top: 1.75rem;
+}
+article {
+  padding: 0.75rem 1rem;
+  border: 1px solid #c7d3df;
+  border-radius: 0.4rem;
+  background: #fff;
+  margin-bottom: 0.6rem;
+}
+dl {
+  display: grid;
+  grid-template-columns: minmax(10rem, 34%) minmax(0, 1fr);
+  gap: 0.35rem 1rem;
+  margin: 0.6rem 0;
+}
+dt {
+  font-weight: 600;
+}
+dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-line;
+}
+@media (max-width: 32rem) {
+  dl {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  dd + dt {
+    margin-top: 0.35rem;
+  }
+}

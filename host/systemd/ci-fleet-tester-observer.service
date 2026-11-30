@@ -1,0 +1,25 @@
+[Unit]
+Description=Read-only ci-fleet tester observer
+Requires=ci-fleet-tester-observer.socket
+PartOf=ci-fleet-tester-observer.socket
+RequiresMountsFor=/opt/ci-fleet-tester/observer /var/lib/ci-fleet-tester-observer/exports
+
+[Service]
+ExecStart=/usr/bin/python3 -EsB /opt/ci-fleet-tester/observer/scripts/tester_observer.py
+DynamicUser=yes
+User=ci-fleet-tester-web
+SupplementaryGroups=ci-fleet-tester-observer
+LoadCredential=backend-bearer:/etc/ci-fleet-tester/observer/backend-bearer
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+PrivateNetwork=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+InaccessiblePaths=/etc/ci-fleet-tester /var/lib/ci-fleet-tester -/opt/ci-fleet-tester/releases -/opt/ci-fleet-tester/tester-runtime -/run/lock/ci-fleet-tester -/run/docker.sock -/run/containerd -/run/systemd/private -/var/lib/docker -/etc/ci-fleet -/etc/ci-fleet-deployer -/etc/ci-fleet-status
+SystemCallFilter=~socket socketpair execveat @mount @privileged
+MemoryMax=128M
+TasksMax=24
+CPUQuota=25%
+Restart=on-failure
+TimeoutStopSec=5s
