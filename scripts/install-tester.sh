@@ -37,7 +37,7 @@ case $action in
   --reset) required_commands='bash basename dirname env flock mkdir readlink stat' ;;
   --rollback) required_commands='bash basename chmod dirname env flock install ln mkdir mv readlink rm sha256sum stat sync systemctl awk' ;;
   --uninstall) required_commands='bash chmod dirname docker env find flock grep install mkdir rm stat systemctl' ;;
-  --enable-observer) required_commands='awk bash chmod dirname find flock getent git grep install ln mkdir mv python3 readlink rm sha256sum stat systemctl systemd-sysusers tar' ;;
+  --enable-observer) required_commands='awk bash chmod cmp dirname find flock getent git grep install ln mkdir mv python3 readlink rm sha256sum stat systemctl systemd-sysusers tar' ;;
   --disable-observer) required_commands='bash chmod cmp dirname flock mkdir readlink rm stat systemctl' ;;
 esac
 for command in $required_commands; do command -v "$command" >/dev/null || die "required command is unavailable: $command"; done
@@ -71,6 +71,8 @@ observer=$opt_dir/observer
 observer_stage=$opt_dir/.observer-staging
 observer_store=$(root_path /var/lib/ci-fleet-tester-observer)
 observer_evidence=$state_root/observation
+observer_lock_conf=ci-fleet-tester-observer-lock.conf
+observer_lock_rule=$tmpfiles_dir/$observer_lock_conf
 observer_socket=ci-fleet-tester-observer.socket
 observer_timer=ci-fleet-tester-observer-publish.timer
 observer_units=("$observer_socket" "$observer_timer" ci-fleet-tester-observer.service ci-fleet-tester-observer-publish.service)
@@ -138,9 +140,9 @@ reject_unit_dropins() {
 }
 
 reject_tmpfiles_overrides() {
-  local directory
+  local directory name=${1:-$tmpfiles_conf}
   for directory in /etc/tmpfiles.d /run/tmpfiles.d /usr/local/lib/tmpfiles.d; do
-    [[ ! -e $(root_path "$directory")/$tmpfiles_conf && ! -L $(root_path "$directory")/$tmpfiles_conf ]] || die 'unmanaged tester tmpfiles overrides are forbidden'
+    [[ ! -e $(root_path "$directory")/$name && ! -L $(root_path "$directory")/$name ]] || die 'unmanaged tester tmpfiles overrides are forbidden'
   done
 }
 
@@ -510,13 +512,26 @@ observer_boot_link() {
   esac
 }
 
+check_observer_lock_rule() {
+  if [[ -e $tmpfiles_dir || -L $tmpfiles_dir ]]; then secure_dir "$tmpfiles_dir" 755; fi
+  if [[ -e $observer_lock_rule || -L $observer_lock_rule ]]; then
+    protected_file "$observer_lock_rule" 644 && cmp -s "$observer_lock_rule" "$observer/host/systemd/$observer_lock_conf" ||
+      die 'unmanaged tester observer tmpfiles rule'
+  fi
+  if [[ -e $observer_lock_rule.new || -L $observer_lock_rule.new ]]; then
+    protected_file "$observer_lock_rule.new" 644 || die 'unsafe staged tester observer tmpfiles rule'
+  fi
+}
+
 enable_observer() {
   local active stage=$observer_stage unit entry gid members properties
   local payload=(scripts/tester_observer.py scripts/tester_observer.css scripts/tester_snapshot.py
-    scripts/endpoint_snapshot_store.py scripts/observer_http.py)
+    scripts/endpoint_snapshot_store.py scripts/observer_http.py "host/systemd/$observer_lock_conf")
   for unit in "${observer_units[@]}"; do payload+=("host/systemd/$unit"); done
   reject_other_roles
   reject_unit_dropins "${observer_units[@]}"
+  reject_tmpfiles_overrides "$observer_lock_conf"
+  check_observer_lock_rule
   check_observer_units >/dev/null
   reject_git_replacements
   active=$(installed_revision) || die 'install a reviewed tester release before enabling observation'
@@ -526,6 +541,7 @@ enable_observer() {
   secure_dir "$opt_dir" 755
   secure_dir "$state_root" 700
   secure_dir "$systemd_dir" 755
+  secure_dir "$tmpfiles_dir" 755
   if ! git -C "$repo_root" diff --quiet || ! git -C "$repo_root" diff --cached --quiet; then die 'reviewed checkout has tracked changes'; fi
 
   if observer_present; then
@@ -563,6 +579,10 @@ enable_observer() {
   if [[ ! -e $observer_evidence && ! -L $observer_evidence ]]; then install -d -m 0700 "$observer_evidence"; fi
   secure_dir "$observer_evidence" 700
 
+  if [[ ! -f $observer_lock_rule ]]; then
+    install -m 0644 "$observer/host/systemd/$observer_lock_conf" "$observer_lock_rule.new"
+    mv -fT "$observer_lock_rule.new" "$observer_lock_rule"
+  fi
   for unit in "${observer_units[@]}"; do
     if [[ ! -L $systemd_dir/$unit ]]; then ln -s "$observer/host/systemd/$unit" "$systemd_dir/$unit"; fi
   done
@@ -582,6 +602,7 @@ enable_observer() {
 
 disable_observer() {
   local managed unit state boot
+  check_observer_lock_rule
   managed=$(check_observer_units)
   while IFS= read -r unit; do
     [[ -n $unit ]] || continue
@@ -595,6 +616,7 @@ disable_observer() {
     rm -f -- "$systemd_dir/$unit"
   done
   systemctl daemon-reload
+  rm -f -- "$observer_lock_rule" "$observer_lock_rule.new"
   remove_release_tree "$observer_stage"
   if observer_present; then secure_dir "$observer" 555; remove_release_tree "$observer"; fi
   if [[ -e $observer_store || -L $observer_store ]]; then secure_dir "$observer_store" 750; rm -rf -- "$observer_store"; fi
@@ -676,7 +698,7 @@ case $action in
     report "ROLLBACK_OK source_revision=$target"
     ;;
   --uninstall)
-    for directory in "$observer" "$observer_stage" "$observer_store" "$observer_evidence"; do
+    for directory in "$observer" "$observer_stage" "$observer_store" "$observer_evidence" "$observer_lock_rule" "$observer_lock_rule.new"; do
       [[ ! -e $directory && ! -L $directory ]] || die 'disable tester observation before uninstalling the tester service'
     done
     for directory in "$opt_dir" "$release_dir"; do

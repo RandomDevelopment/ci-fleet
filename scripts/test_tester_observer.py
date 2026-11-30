@@ -197,6 +197,20 @@ class TesterObserverTests(unittest.TestCase):
         self.assertEqual(value["tester_revision"], REVISION)
         self.assertEqual(self.request("/api/v1/tester")[0], 200)
 
+    def test_docker_restart_during_collection_invalidates_health(self):
+        properties = self.unit_properties
+        for after in ({"ActiveState": "active", "InvocationID": "34" * 16}, {}):
+            with self.subTest(after=after):
+                samples = iter((self.docker, after))
+
+                def during_restart(unit, *names):
+                    return next(samples) if unit == "docker.service" else properties(unit, *names)
+
+                with patch.object(self, "unit_properties", side_effect=during_restart):
+                    value = self.publish()
+                self.assertIsNone(value["environments"][0]["observation"])
+                self.assertEqual(value["docker"], after.get("ActiveState", "unknown"))
+
     def test_interrupted_activation_and_rollback_never_claim_current_revision(self):
         journal = self.state / "activation-pending"
         for flag, recovery in (("1", "activation_pending"), ("0", "rollback_pending")):

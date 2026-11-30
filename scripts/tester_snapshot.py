@@ -198,6 +198,13 @@ def unit_state(properties):
     return state if state in UNIT_STATES else "unknown"
 
 
+def docker_service():
+    properties = unit_properties("docker.service", "ActiveState", "InvocationID")
+    state = unit_state(properties)
+    invocation = properties.get("InvocationID")
+    return state, invocation if state == "active" and matches(INVOCATION, invocation) else None
+
+
 def maintenance(name, now):
     timer = unit_properties(f"ci-fleet-tester-{name}.timer", "ActiveState")
     service = unit_properties(f"ci-fleet-tester-{name}.service",
@@ -218,11 +225,7 @@ def collect(root, now):
     state = root / STATE.relative_to("/")
     evidence = state / "observation"
     environments = state / "environments"
-    docker = unit_properties("docker.service", "ActiveState", "InvocationID")
-    docker_state = unit_state(docker)
-    invocation = docker.get("InvocationID")
-    if docker_state != "active" or not matches(INVOCATION, invocation):
-        invocation = None
+    docker_state, invocation = docker_service()
     health_service, last_health_start = maintenance("health", now)
     try:
         boot = (root / "proc/sys/kernel/random/boot_id").read_text().strip()
@@ -271,6 +274,10 @@ def collect(root, now):
     except (OSError, ValueError):
         pending = recovery(state)
         snapshot["recovery"] = pending if pending.endswith("_pending") else "unknown"
+    snapshot["docker"], final_invocation = docker_service()
+    if final_invocation is None or final_invocation != invocation:
+        for row in snapshot["environments"]:
+            row["observation"] = None
     snapshot["environments"].sort(key=lambda row: row["environment"])
     # Keep a bounded projection even if the protected inventory has many image digests.
     while len(store.encode_json(snapshot)) > store.MAX_ENDPOINT_BYTES:

@@ -672,10 +672,6 @@ validation_case tester.lock-recreation
 # recreates the volatile lock directory, so maintenance units survive a reboot.
 [[ -f $release/host/systemd/ci-fleet-tester-lock.conf ]] || fail 'tmpfiles.d lock drop-in is missing from the release'
 grep -Eq '^d /run/lock/ci-fleet-tester 0755' "$release/host/systemd/ci-fleet-tester-lock.conf" || fail 'tmpfiles.d drop-in does not recreate the tester lock directory'
-for lock in lifecycle runtime; do
-  grep -Fxq "f /run/lock/ci-fleet-tester/$lock.lock 0600 root root -" "$release/host/systemd/ci-fleet-tester-lock.conf" ||
-    fail "tmpfiles.d drop-in does not recreate the $lock lock file"
-done
 rm -rf "$root/run/lock/ci-fleet-tester"
 if "$release/scripts/tester-runtime.sh" --health >/dev/null 2>&1; then :; fi
 [[ -d $root/run/lock/ci-fleet-tester && ! -L $root/run/lock/ci-fleet-tester && $(stat -c %a "$root/run/lock/ci-fleet-tester") == 755 ]] || fail 'stable launcher did not recreate the volatile lock directory'
@@ -1045,6 +1041,7 @@ validation_case tester.observer-packaging
 observer_unit=ci-fleet-tester-observer.socket
 observer_config=$root/etc/ci-fleet-tester/observer
 observer_package=$root/opt/ci-fleet-tester/observer
+observer_rule=$root/usr/lib/tmpfiles.d/ci-fleet-tester-observer-lock.conf
 install -d -m 0700 "$observer_config"
 printf '%s\n' '{"operator_access":"authenticated-authorized-https","upstream":"loopback-backend-bearer","client_authentication_headers":"stripped"}' >"$observer_config/gateway.json"
 printf '%043d' 0 >"$observer_config/backend-bearer"
@@ -1071,6 +1068,11 @@ grep -Fq 'check the existing listener' "$tmp/observer.out" || fail 'observer did
 if grep -Eq '^(stop|disable|restart|enable) ' "$tmp/systemctl.log"; then fail 'observer stopped a listener or enabled units after a port conflict'; fi
 "$installer" --enable-observer --ref "$ref" | grep -Fq OBSERVER_ENABLED || fail 'observer did not recover after the port was freed'
 grep -Fxq 'ListenStream=127.0.0.1:80' "$observer_package/host/systemd/$observer_unit" || fail 'observer did not bind the management endpoint'
+[[ -f $observer_rule && ! -L $observer_rule ]] || fail 'observer did not install an independent boot lock rule'
+for lock in lifecycle runtime; do
+  grep -Fxq "f /run/lock/ci-fleet-tester/$lock.lock 0600 root root -" "$observer_rule" ||
+    fail "observer boot rule does not recreate the $lock lock file"
+done
 CI_FLEET_ROOT_PREFIX='' python3 -EsB "$observer_package/scripts/tester_snapshot.py" check-access "$observer_config" || fail 'packaged observer access validation failed'
 if FAKE_TESTER_OBSERVER_STILL_RUNNING=$observer_unit "$installer" --disable-observer >"$tmp/observer.out" 2>&1; then fail 'observer disable ignored a running socket'; fi
 [[ -L $root/etc/systemd/system/$observer_unit ]] || fail 'disable removed socket metadata before verifying stop'
@@ -1081,6 +1083,7 @@ ln -s "$observer_package/host/systemd/$observer_unit" "$root/etc/systemd/system/
 FAKE_TESTER_CACHED_OBSERVER_UNIT=$observer_unit "$installer" --disable-observer | grep -Fq OBSERVER_DISABLED || fail 'observer disable failed'
 grep -Fxq "stop $observer_unit" "$tmp/systemctl.log" || fail 'disable skipped a loaded observer without a direct link'
 [[ ! -L $root/etc/systemd/system/sockets.target.wants/$observer_unit ]] || fail 'disable retained a stale enablement link'
+[[ ! -e $observer_rule && -f $root/usr/lib/tmpfiles.d/ci-fleet-tester-lock.conf ]] || fail 'disable did not preserve the core boot lock rule'
 [[ ! -e $observer_package && ! -e $root/var/lib/ci-fleet-tester-observer && -f $observer_config/gateway.json ]] || fail 'observer disable retained exports or removed access policy'
 [[ -L $root/opt/ci-fleet-tester/current && ! -s $tmp/docker.log ]] || fail 'observer packaging changed tester lifecycle'
 

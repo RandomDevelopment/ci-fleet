@@ -141,7 +141,7 @@ The snapshot includes environment and project IDs, reviewed image digests, the r
 
 The publisher reads the existing health and cleanup evidence without starting maintenance. Health and reachability carry the probe time. They become stale after 15 minutes and stay unknown when evidence is missing, mismatched, or from a previous Docker service run. A snapshot older than two minutes is stale. Invalid inventories are incomplete or unavailable. A pending activation or rollback journal leaves the active tester revision and current environment health unknown while preserving the tracked declarations. An expiry timestamp can pass while the environment still exists. The newest cleanup receipt reports success only after the existing scoped teardown verifies the resources are gone and removes the tracked state. A timer's result reports that maintenance run and cannot prove removal of a particular environment.
 
-Disable observation before removing the tester role or replacing the observer with a different reviewed source. Core tester upgrades and rollback can proceed with observation installed. The observer continues to show records it can verify, with missing evidence marked unknown if the active tester release predates those records.
+Disable observation before removing the tester role or replacing the observer with a different reviewed source. Core tester upgrades and rollback can proceed with observation installed. The observer keeps its boot-time lock rule through a core rollback. It continues to show records it can verify, with missing evidence marked unknown if the active tester release predates those records.
 
 ```bash
 sudo ./scripts/install-tester.sh --disable-observer
