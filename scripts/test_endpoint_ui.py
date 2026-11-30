@@ -2,9 +2,11 @@
 
 from contextlib import closing
 import grp
+from html import unescape
 from http.client import HTTPConnection
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import shutil
@@ -187,7 +189,7 @@ class WorkerObserverTests(unittest.TestCase):
 
     def test_authentication_precedes_access_and_routes_are_read_only(self):
         with patch.object(self.reader, "read", side_effect=AssertionError):
-            for path in ("/", "/api/v1/jobs", "/worker.css", "/worker.js", "/missing"):
+            for path in ("/", "/api/v1/jobs", "/api/v1/diagnostics", "/worker.css", "/worker.js", "/missing"):
                 status, headers, body = self.request(path, headers={"X-Forwarded-User": "operator"})
                 self.assertEqual((status, json.loads(body)), (401, {"error": "authentication_failed"}))
                 self.assertEqual(headers["Cache-Control"], "no-store")
@@ -198,13 +200,98 @@ class WorkerObserverTests(unittest.TestCase):
         self.assertIn("default-src 'none'", headers["Content-Security-Policy"])
         status, headers, body = self.request("/jobs", method="POST")
         self.assertEqual((status, headers["Allow"]), (405, "GET, HEAD"))
-        self.assertEqual(self.json("/api/v1/diagnostics"), (404, {"error": "not_found"}))
+        self.assertEqual(self.json("/api/v1/diagnostics"), (503, {"error": "observation_unavailable"}))
 
         for _ in range(http.MAX_HANDLERS):
             self.assertTrue(self.server.handlers.acquire(timeout=5))
             self.addCleanup(self.server.handlers.release)
         self.assertEqual(self.request(headers={})[0], 401)
         self.assertEqual(self.json("/api/v1/endpoint"), (503, {"error": "observer_busy"}))
+
+    def test_diagnostics_export_shares_only_the_preview_field_list(self):
+        docs = documents()
+        private = "fixture-secret-local.example"
+        docs["reconciliation"].update(controller=CONTROLLER, status="failed", desired_commit="4" * 40,
+                                      transaction_phase="pre_transaction", failure_reason="docker_disk_capacity",
+                                      message=f"raw {private}", command_line=f"curl https://{private}")
+        docs["reconcile_systemd"] = {"unit_result": "success", "timer_state": "active", "observed_at": NOW,
+                                    "log": f"private runner log {private}"}
+        docs["controller_diagnostics"] = {"version": 1, "controller": CONTROLLER,
+                                          "environment": {"TOKEN": private}, "source": private,
+                                          "failures": {"runner_exit": {"first_at": NOW - 1000, "last_at": NOW - 899}}}
+        docs["cleanup_diagnostics"] = {"version": 1, "controller": CONTROLLER, "failures": {
+            "cleanup_result_uncertain": {"first_at": NOW - 70, "last_at": NOW - 60},
+            "storage_cleanup_deferred": {"first_at": NOW - 50, "last_at": NOW - 40},
+        }}
+        docs["runtime_container"] = {"revision": "4" * 40, "state": "restarting", "observed_at": NOW,
+                                     "raw_inspect": f"private URL https://{private}"}
+        docs["rendered"]["HTTPS_PROXY"] = f"https://{private}"
+        history = self.history([dict(terminal(), display_name=private)])
+        self.endpoint(docs, jobs_summary=history)
+        status, _, payload = self.request("/api/v1/diagnostics")
+        self.assertEqual(status, 200)
+        self.assertLess(len(payload), 32 * 1024)
+        export = json.loads(payload)
+        self.assertEqual(set(export), {"schema_version", "published_at", "publisher_freshness", "clock_state",
+                                       "observations", "evidence"})
+        observations = {row["code"]: row for row in export["observations"]}
+        self.assertEqual(set(observations["runner_exit"]),
+                         {"code", "component", "summary", "runbook", "phase", "first_observed_at",
+                          "last_observed_at", "evidence_at", "freshness", "recovery"})
+        self.assertEqual(observations["runner_exit"]["freshness"], "current")
+        self.now += 2
+        aged = next(row for row in self.json("/api/v1/diagnostics")[1]["observations"] if row["code"] == "runner_exit")
+        self.assertEqual(aged["freshness"], "stale")
+        self.assertEqual(aged["evidence_at"], observations["runner_exit"]["evidence_at"])
+        self.now = NOW
+        self.assertEqual(observations["runner_exit"]["first_observed_at"], NOW - 1000)
+        self.assertEqual(observations["docker_disk_capacity"]["phase"], "pre_transaction")
+        self.assertEqual(observations["docker_disk_capacity"]["recovery"], "no_transaction")
+        self.assertEqual(observations["cleanup_result_uncertain"]["recovery"], "unknown")
+        self.assertEqual(observations["storage_cleanup_deferred"]["recovery"], "deferred")
+        self.assertEqual(export["evidence"]["systemd"]["unit_result"], "success")
+        self.assertEqual(export["evidence"]["reconciliation"]["state"], "failed")
+        self.assertEqual(export["evidence"]["applied"]["engine_revision"], "2" * 40)
+        self.assertEqual(export["evidence"]["controller_runtime"]["revision"], "4" * 40)
+        self.assertNotIn(private.encode(), payload)
+        self.assertNotIn(CONTROLLER.encode(), payload)
+        self.assertNotIn(b"run_id", payload)
+        _, _, page = self.request("/health")
+        preview = re.search(r'id="diagnostic-preview" tabindex="0">(.*?)</pre>', page.decode(), re.S)
+        self.assertEqual(json.loads(unescape(preview[1])), export)
+
+    def test_reconciliation_outcomes_remain_distinct_with_successful_systemd_result(self):
+        docs = documents()
+        docs["reconcile_systemd"] = {"unit_result": "success", "timer_state": "active", "observed_at": NOW}
+        for state, txn, code in (
+            ("rolled_back", None, "reconcile_rollback_verified"),
+            ("failed", "rollback_unverified", "reconcile_rollback_unverified"),
+            ("reconciling", None, "reconcile_outcome_unknown"),
+            ("failed", None, "reconcile_outcome_unknown"),
+        ):
+            with self.subTest(state=state, txn=txn):
+                docs["reconciliation"].update(controller=CONTROLLER, status=state, desired_commit="4" * 40,
+                                              transaction_outcome=txn, message="rollback complete")
+                self.endpoint(docs)
+                _, record = self.json("/api/v1/diagnostics")
+                self.assertEqual([row["code"] for row in record["observations"]], [code])
+                self.assertEqual(record["evidence"]["reconciliation"]["state"], state)
+                self.now = NOW + 1000
+                self.assertEqual(self.json("/api/v1/diagnostics")[1]["observations"][0]["freshness"], "stale")
+                self.now = NOW
+        docs["reconciliation"].update(status="failed", applied_commit="", transaction_outcome="rollback_unverified")
+        for errors in ({}, {"installation": "source_unavailable"}):
+            with self.subTest(errors=errors):
+                self.endpoint(docs, errors=errors)
+                _, export = self.json("/api/v1/diagnostics")
+                self.assertEqual([row["code"] for row in export["observations"]], ["reconcile_rollback_unverified"])
+                snapshot_sources = self.json("/api/v1/endpoint")[1]["sources"]
+                self.assertNotIn("applied_commit", snapshot_sources["reconciliation"]["data"])
+                self.assertEqual(export["evidence"]["applied"]["config_revision"], None if errors else "1" * 40)
+        self.endpoint()
+        record = self.json("/api/v1/diagnostics")[1]
+        self.assertEqual(record["observations"], [])
+        self.assertIsNone(record["evidence"]["transaction"]["outcome"])
 
     def test_request_and_response_bounds(self):
         with socket.create_connection(self.server.server_address, timeout=5) as connection:

@@ -3,6 +3,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -34,11 +35,13 @@ type Config struct {
 	DockerNetworkReserveSubnets int
 }
 
+var errGitHubKey = errors.New("GitHub App key unavailable")
+
 func configFromEnv() (Config, error) {
 	privateKeyPath := getenv("CI_FLEET_GITHUB_APP_PRIVATE_KEY_FILE", "/run/secrets/github_app_private_key")
 	privateKey, err := os.ReadFile(privateKeyPath)
 	if err != nil {
-		return Config{}, fmt.Errorf("read GitHub App private key file: %w", err)
+		return Config{}, fmt.Errorf("%w: %w", errGitHubKey, err)
 	}
 
 	installationID, err := envInt64("CI_FLEET_GITHUB_APP_INSTALLATION_ID", 0)

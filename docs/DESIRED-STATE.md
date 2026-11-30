@@ -374,6 +374,12 @@ Bounded retries up to three attempts handle transient fetch or API failures.
 
 ### Rejected upgrades and uncertain recovery
 
+On a worker with the optional observer, compare transaction evidence with
+the applied policy, actual container image, and systemd status in the
+[diagnostic view](WORKER-VIEWS.md#diagnose-a-worker-failure). A candidate
+can be applied while final health and reconciliation are still unverified.
+
+
 The installer reports an explicit rejection through its private transaction-result
 descriptor only when `die` stops it during initial read-only admission. Once the
 command, daemon and disk checks pass, the conservative guard starts before lock

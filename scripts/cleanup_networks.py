@@ -250,7 +250,7 @@ def protected_network(item: dict) -> bool:
     )
 
 
-def remove_networks(*, apply: bool, instance: str, pools: list[ipaddress.IPv4Network]) -> None:
+def remove_networks(*, apply: bool, instance: str, pools: list[ipaddress.IPv4Network], observe=None) -> None:
     now = int(time.time())
     for network_id in docker("network", "ls", "-q", "--no-trunc").splitlines():
         item = inspect_network(network_id)
@@ -285,14 +285,22 @@ def remove_networks(*, apply: bool, instance: str, pools: list[ipaddress.IPv4Net
                     remove_network(network_id)
                     print(f"REMOVE network {name} {reason}", flush=True)
                     break
+                except subprocess.TimeoutExpired:
+                    if observe is not None:
+                        observe("cleanup_result_uncertain")
+                    raise
                 except subprocess.CalledProcessError as error:
                     if pending_requests("removals"):
+                        if observe is not None:
+                            observe("cleanup_result_uncertain")
                         raise
                     current = inspect_network(network_id)
                     if current is None or protected_network(current) or has_containers(current, network_id):
                         break
                     if attempt == 1:
                         if "has active endpoints" in (error.stderr or ""):
+                            if observe is not None:
+                                observe("network_cleanup_deferred")
                             print(f"DEFER network {name} active-endpoint-race")
                             break
                         raise
@@ -300,7 +308,7 @@ def remove_networks(*, apply: bool, instance: str, pools: list[ipaddress.IPv4Net
             print(f"WOULD_REMOVE network {name} {reason}")
 
 
-def cleanup_networks(*, apply: bool, instance: str, maintenance=None, storage=None) -> None:
+def cleanup_networks(*, apply: bool, instance: str, maintenance=None, storage=None, observe=None) -> None:
     pools = configured_pools()
     if not apply:
         if maintenance is not None:
@@ -315,6 +323,8 @@ def cleanup_networks(*, apply: bool, instance: str, maintenance=None, storage=No
         try:
             fcntl.flock(installer_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
+            if observe is not None:
+                observe("network_cleanup_deferred")
             print("DEFER network cleanup installer-active")
             return
         maintenance_lock = open_lock(host_path("/run/lock/ci-fleet/docker-maintenance.lock"), stack)
@@ -328,9 +338,13 @@ def cleanup_networks(*, apply: bool, instance: str, maintenance=None, storage=No
             else:
                 try:
                     if docker("info", "--format", "{{.Swarm.LocalNodeState}}").strip() != "inactive":
+                        if observe is not None:
+                            observe("network_cleanup_deferred")
                         print("DEFER network cleanup unsupported-or-unknown-swarm-state")
                         return
                     if pending_requests("inflight") or pending_requests("removals"):
+                        if observe is not None:
+                            observe("cleanup_result_uncertain")
                         print("DEFER network cleanup unresolved-Docker-request")
                         return
                     if active_work():
@@ -340,13 +354,15 @@ def cleanup_networks(*, apply: bool, instance: str, maintenance=None, storage=No
                         if idle_checks == 2:
                             if maintenance is not None:
                                 maintenance(True)
-                            remove_networks(apply=True, instance=instance, pools=pools)
+                            remove_networks(apply=True, instance=instance, pools=pools, observe=observe)
                             if storage is not None:
                                 storage(apply=True)
                             return
                 finally:
                     fcntl.flock(maintenance_lock, fcntl.LOCK_UN)
             if time.monotonic() >= deadline:
+                if observe is not None:
+                    observe("network_cleanup_deferred")
                 print("DEFER network cleanup active-work-or-maintenance-timeout")
                 return
             time.sleep(min(IDLE_POLL_SECONDS, max(0, deadline - time.monotonic())))

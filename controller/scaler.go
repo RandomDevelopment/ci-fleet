@@ -5,6 +5,7 @@ package main
 import (
 	"context"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -25,6 +26,7 @@ const labelPrefix = "io.randomdevelopment.ci-fleet."
 
 type Scaler struct {
 	disk           *diskAdmission
+	diagnostics    *diagnostics
 	enrollment     *controllerEnrollment
 	listenerPollAt atomic.Int64
 	jobs           *jobObserver
@@ -47,18 +49,24 @@ func (s *Scaler) HandleDesiredRunnerCount(ctx context.Context, count int) (int, 
 	defer s.writeStatus()
 	current := s.runners.count()
 	target := min(s.config.MaxRunners, s.config.MinRunners+count)
-	if target > current && s.disk != nil && !s.disk.check() {
+	if target > current && !s.checkDisk() {
 		return current, nil
 	}
 	if target > current && s.config.DockerNetworksPerRunner > 0 {
 		available, err := s.availableNetworkRunnerSlots(ctx)
 		if err != nil {
+			if ctx.Err() == nil {
+				s.diagnostics.record(networkUnknown)
+			}
 			s.logger.Error("runner creation blocked by Docker network headroom inspection", "error", err)
 			return current, nil
 		}
 		// ponytail: double-count current job networks until ownership labels make attribution safe.
 		target = min(target, available)
 		if target <= current {
+			if available > 0 {
+				s.diagnostics.record(subnetReserve)
+			}
 			s.logger.Warn("runner creation blocked by Docker network low water")
 		}
 	}
@@ -68,13 +76,14 @@ func (s *Scaler) HandleDesiredRunnerCount(ctx context.Context, count int) (int, 
 			return current, err
 		}
 		if lock == nil {
+			s.diagnostics.record(creationDeferred)
 			s.logger.Info("runner creation deferred during Docker maintenance")
 			return current, nil
 		}
 		defer lock.Close()
 	}
 	for i := current; i < target; i++ {
-		if s.disk != nil && !s.disk.check() {
+		if !s.checkDisk() {
 			break
 		}
 		if _, err := s.startRunner(ctx); err != nil {
@@ -82,6 +91,10 @@ func (s *Scaler) HandleDesiredRunnerCount(ctx context.Context, count int) (int, 
 		}
 	}
 	return s.runners.count(), nil
+}
+
+func (s *Scaler) checkDisk() bool {
+	return s.disk == nil || s.diagnostics.admitDisk(s.disk)
 }
 
 func (s *Scaler) HandleJobStarted(ctx context.Context, job *scaleset.JobStarted) error {
@@ -157,6 +170,9 @@ func (s *Scaler) startRunner(ctx context.Context) (string, error) {
 	name := fmt.Sprintf("ci-fleet-%s-%s", s.config.FleetInstance, uuid.NewString()[:8])
 	jit, err := s.scalesetClient.GenerateJitRunnerConfig(ctx, &scaleset.RunnerScaleSetJitRunnerSetting{Name: name}, s.scaleSetID)
 	if err != nil {
+		if errors.Is(err, scaleset.UnauthorizedError) {
+			s.diagnostics.record(authRejected)
+		}
 		return "", fmt.Errorf("generate JIT config: %w", err)
 	}
 	now := time.Now().UTC()
@@ -188,11 +204,15 @@ func (s *Scaler) startRunner(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("create runner container: %w", err)
 	}
 	if err := s.configureRunnerAPT(ctx, created.ID); err != nil {
-		_ = s.dockerClient.ContainerRemove(context.WithoutCancel(ctx), created.ID, container.RemoveOptions{Force: true})
+		if err := s.dockerClient.ContainerRemove(context.WithoutCancel(ctx), created.ID, container.RemoveOptions{Force: true}); err != nil && !errdefs.IsNotFound(err) {
+			s.diagnostics.record(runnerCleanupFailed)
+		}
 		return "", err
 	}
 	if err := s.dockerClient.ContainerStart(ctx, created.ID, container.StartOptions{}); err != nil {
-		_ = s.dockerClient.ContainerRemove(context.WithoutCancel(ctx), created.ID, container.RemoveOptions{Force: true})
+		if err := s.dockerClient.ContainerRemove(context.WithoutCancel(ctx), created.ID, container.RemoveOptions{Force: true}); err != nil && !errdefs.IsNotFound(err) {
+			s.diagnostics.record(runnerCleanupFailed)
+		}
 		return "", fmt.Errorf("start runner container: %w", err)
 	}
 	s.runners.addIdle(name, created.ID)
@@ -202,6 +222,7 @@ func (s *Scaler) startRunner(ctx context.Context) (string, error) {
 }
 
 func (s *Scaler) watchRunner(ctx context.Context, name, id string) {
+	exitObserved := false
 	for {
 		stopped, errors := s.dockerClient.ContainerWait(ctx, id, container.WaitConditionNotRunning)
 		select {
@@ -242,7 +263,15 @@ func (s *Scaler) watchRunner(ctx context.Context, name, id string) {
 				continue
 			}
 		}
-		s.jobs.runner(name, "exit")
+		if !exitObserved && s.runners.canObserveExit(name, id) {
+			exitObserved = true
+			if gone {
+				s.jobs.runner(name, "gone")
+			} else {
+				s.diagnostics.record(runnerExited)
+				s.jobs.runner(name, "exit")
+			}
+		}
 		if !gone {
 			if err := s.logAndRemove(ctx, name, id, false); err != nil {
 				s.logger.Warn("retry exited runner cleanup", "runner", name, "error", err)
@@ -254,7 +283,9 @@ func (s *Scaler) watchRunner(ctx context.Context, name, id string) {
 			return
 		}
 		s.writeStatus()
-		s.logger.Warn("runner container exited before job completion", "runner", name)
+		if exitObserved {
+			s.logger.Warn("runner container no longer active before job completion", "runner", name)
+		}
 		time.AfterFunc(10*time.Minute, func() { s.runners.forgetExited(name, id) })
 		return
 	}
@@ -300,6 +331,9 @@ func (s *Scaler) recoverRunners(ctx context.Context) error {
 			continue
 		}
 		s.logger.Warn("removing stale runner from prior controller lifetime", "runner", name)
+		if current.State.Status == "exited" || current.State.Status == "dead" {
+			s.diagnostics.record(runnerExited)
+		}
 		if err := s.logAndRemove(ctx, name, c.ID, false); err != nil {
 			return err
 		}
@@ -311,7 +345,12 @@ func (s *Scaler) recoverRunners(ctx context.Context) error {
 	return nil
 }
 
-func (s *Scaler) logAndRemove(ctx context.Context, name, id string, force bool) error {
+func (s *Scaler) logAndRemove(ctx context.Context, name, id string, force bool) (removeErr error) {
+	defer func() {
+		if removeErr != nil {
+			s.diagnostics.record(runnerCleanupFailed)
+		}
+	}()
 	logs, err := s.dockerClient.ContainerLogs(ctx, id, container.LogsOptions{ShowStdout: true, ShowStderr: true, Timestamps: true, Tail: "2000"})
 	if err == nil {
 		_, _ = fmt.Fprintf(os.Stdout, "--- runner log: %s ---\n", name)

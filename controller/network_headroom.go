@@ -117,10 +117,18 @@ func (s *Scaler) availableNetworkRunnerSlots(ctx context.Context) (int, error) {
 		}
 	}
 	reserve := uint64(s.config.DockerNetworkReserveSubnets)
-	if used >= configured || configured-used <= reserve {
+	if used >= configured {
+		s.diagnostics.record(subnetExhausted)
+		return 0, nil
+	}
+	if configured-used <= reserve {
+		s.diagnostics.record(subnetReserve)
 		return 0, nil
 	}
 	available := (configured - used - reserve) / uint64(s.config.DockerNetworksPerRunner)
+	if available == 0 {
+		s.diagnostics.record(subnetReserve)
+	}
 	return min(int(available), s.config.MaxRunners), nil
 }
 

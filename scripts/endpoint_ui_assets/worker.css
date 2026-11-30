@@ -105,3 +105,11 @@ th { font-weight: 650; }
   .job-table td::before { content: attr(data-label) " "; color: var(--muted); font-weight: 650; }
   .job-table td small { margin-left: .15rem; }
 }
+
+.diagnostic-preview {
+  max-height: 24rem;
+  overflow: auto;
+}
+
+.panel details { margin-block: 0.75rem; }
+.panel summary { cursor: pointer; }

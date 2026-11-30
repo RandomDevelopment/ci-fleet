@@ -436,28 +436,38 @@ func (h *jobHistory) place(record jobRecord) {
 
 func (h *jobHistory) apply(event jobEvent) bool {
 	r := event.record
-	if event.kind == "recover" || event.kind == "exit" {
-		matched := false
-		for slot, old := range h.records {
-			if old.RunnerName != r.RunnerName {
-				continue
-			}
-			matched = true
-			if event.kind == "exit" && old.Gap == "recovered_association_unknown" {
-				old.Gap = "runner_exit_without_job"
-				h.set(slot, old)
-			}
-			if event.kind == "exit" && old.State == "running" {
-				old.State, old.Gap, old.Epoch = "unknown", "runner_exited", ""
-				old.SeenAt = max(old.SeenAt, r.SeenAt)
-				h.set(slot, old)
+	if event.kind == "recover" || event.kind == "exit" || event.kind == "gone" {
+		var candidates []int
+		if event.kind != "recover" {
+			for slot, old := range h.records {
+				if old.RunnerName == r.RunnerName && old.State == "running" &&
+					old.Epoch == h.state.Epoch && r.SeenAt >= old.StartedAt {
+					candidates = append(candidates, slot)
+				}
 			}
 		}
-		if !matched {
-			r.State, r.Gap = "unknown", "recovered_association_unknown"
-			if event.kind == "exit" {
-				r.Gap = "runner_exit_without_job"
+		for _, slot := range candidates {
+			old := h.records[slot]
+			old.State, old.Gap, old.Epoch = "unknown", "runner_activity_unverified", ""
+			linked := event.kind == "exit" && len(candidates) == 1 && old.JobID != "" && old.RunnerID > 0
+			if linked {
+				old.Gap = "runner_exited"
 			}
+			old.SeenAt = max(old.SeenAt, r.SeenAt)
+			h.set(slot, old)
+			if linked {
+				return true
+			}
+		}
+		r.State, r.Gap = "unknown", "recovered_association_unknown"
+		if event.kind == "exit" {
+			r.Gap = "runner_exit_without_job"
+		}
+		if slot, ok := h.index[jobKey(r)]; ok {
+			if h.records[slot].Gap != "runner_exit_without_job" || event.kind == "exit" {
+				h.set(slot, r)
+			}
+		} else {
 			h.place(r)
 		}
 		return true
@@ -475,10 +485,9 @@ func (h *jobHistory) apply(event jobEvent) bool {
 		}
 	}
 	if association, ok := h.index["runner:"+r.RunnerName]; ok {
-		if h.records[association].Gap == "runner_exit_without_job" && r.State == "running" {
-			r.State, r.Gap = "unknown", "runner_exited"
+		if h.records[association].Gap != "runner_exit_without_job" {
+			h.set(association, jobRecord{})
 		}
-		h.set(association, jobRecord{})
 	}
 	if !exists {
 		if r.State == "running" {

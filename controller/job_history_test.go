@@ -38,7 +38,7 @@ func fixtureHistory(t *testing.T, path string) *jobHistory {
 }
 
 func testJob(id, name string, now int64, completed bool) jobEvent {
-	row := jobRecord{JobID: id, RunnerName: name, SeenAt: now, StartedAt: now, State: "running"}
+	row := jobRecord{JobID: id, RunnerName: name, RunnerID: 7, SeenAt: now, StartedAt: now, State: "running"}
 	if completed {
 		row.StartedAt = 0
 		row.CompletedAt, row.State, row.Result = now, "completed", "success"
@@ -85,14 +85,28 @@ func TestJobHistoryRecoversTerminalAndUnknownAssociation(t *testing.T) {
 	conflictingCompletion := complete
 	conflictingCompletion.record.Result = "failure"
 	exit := jobEvent{kind: "exit", record: jobRecord{RunnerName: "runner-lost", SeenAt: now + 2}}
-	persistJobs(t, history, now+2, lateStart, conflictingCompletion, exit)
+	current := testJob("verified", "runner-current", now+2, false)
+	currentExit := jobEvent{kind: "exit", record: jobRecord{RunnerName: "runner-current", SeenAt: now + 3}}
+	persistJobs(t, history, now+3, lateStart, conflictingCompletion, exit, current, currentExit)
+	ambiguousFirst := testJob("ambiguous-a", "runner-ambiguous", now+2, false)
+	ambiguousSecond := testJob("ambiguous-b", "runner-ambiguous", now+2, false)
+	ambiguousExit := jobEvent{kind: "exit", record: jobRecord{RunnerName: "runner-ambiguous", SeenAt: now + 3}}
+	persistJobs(t, history, now+3, ambiguousFirst, ambiguousSecond, ambiguousExit)
+	for _, id := range []string{"job:ambiguous-a", "job:ambiguous-b"} {
+		if row := history.records[history.index[id]]; row.State != "unknown" || row.Gap != "runner_activity_unverified" {
+			t.Fatalf("ambiguous ownership produced a job failure or current activity: %+v", row)
+		}
+	}
 	done := history.records[history.index["job:opaque:176"]]
 	missing := history.records[history.index["job:unfinished"]]
 	unknown := history.records[history.index["runner:runner-recovered"]]
 	if done.Result != "success" || done.State != "completed" || done.StartedAt != now+2 || done.CompletedAt != now {
 		t.Fatalf("late and conflicting evidence changed terminal result: %+v", done)
 	}
-	if missing.State != "unknown" || missing.Result != "" || missing.Gap != "runner_exited" ||
+	linked := history.records[history.index["job:verified"]]
+	unlinked := history.records[history.index["runner:runner-lost"]]
+	if linked.Gap != "runner_exited" || linked.Result != "" || unlinked.Gap != "runner_exit_without_job" ||
+		missing.Result != "" || missing.Gap == "runner_exited" ||
 		unknown.JobID != "" || unknown.Gap != "recovered_association_unknown" {
 		t.Fatalf("missing completion or runner association was invented: %+v %+v", missing, unknown)
 	}
