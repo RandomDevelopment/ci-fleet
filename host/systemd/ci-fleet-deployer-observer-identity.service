@@ -1,0 +1,17 @@
+[Unit]
+Description=Check the reserved ci-fleet deployer observer identity
+RequiresMountsFor=/opt/ci-fleet-deployer/observer
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/python3 -EsB /opt/ci-fleet-deployer/observer/scripts/deployer_snapshot.py check-web-identity
+User=root
+Group=root
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+InaccessiblePaths=-/run/nscd -/var/run/nscd /etc/ci-fleet-deployer /var/lib/ci-fleet-deployer
+TimeoutStartSec=10s

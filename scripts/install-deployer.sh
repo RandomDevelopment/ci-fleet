@@ -278,7 +278,8 @@ observer_store=$(root_path /var/lib/ci-fleet-deployer-observer)
 observer_stage=$install_root/.observer-staging
 observer_socket=ci-fleet-deployer-observer.socket
 observer_timer=ci-fleet-deployer-observer-publish.timer
-observer_units=("$observer_socket" "$observer_timer" ci-fleet-deployer-observer.service ci-fleet-deployer-observer-publish.service)
+observer_units=("$observer_socket" "$observer_timer" ci-fleet-deployer-observer.service
+  ci-fleet-deployer-observer-identity.service ci-fleet-deployer-observer-publish.service)
 unit_source=$repo_root/deploy/deployer
 unit_names=(
   ci-fleet-deployer.service
@@ -2155,7 +2156,7 @@ verify_observer_identity() {
   local database status
   for database in passwd group; do
     status=0
-    SYSTEMD_NSS_DYNAMIC_BYPASS=1 getent "$database" ci-fleet-deployer-web >/dev/null || status=$?
+    getent -s files "$database" ci-fleet-deployer-web >/dev/null || status=$?
     [[ $status == 2 ]] || block 'deployer observer web identity collides or cannot be verified'
   done
 }

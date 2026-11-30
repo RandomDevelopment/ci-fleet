@@ -547,8 +547,12 @@ unit links in place. If socket startup succeeded before another step failed,
 the observer may also be listening. The installer reports `changed=yes` and
 `next=retry-or-disable-observer` when the attempt changes managed state. Retry
 with the same reviewed checkout or run `--disable-observer` before uninstalling.
-The web account and group name must be available for systemd's dynamic identity.
-The service rechecks this before systemd delivers its read bearer on each start.
+Reserve the `ci-fleet-deployer-web` user and group name for this observer. The
+socket checks for collisions at startup. A separate prerequisite checks the
+name again before each web activation, bypasses the local `nscd` cache, and
+rejects an existing dynamic lease. Systemd allocates the observer identity and
+supplies the bearer only after the prerequisite succeeds. After a web process
+failure, the socket can activate a fresh service on a new connection.
 
 Through the gateway, use `/` for the view and `/api/v1/deployer` for its read
 response. A separate publisher samples protected evidence every 30 seconds

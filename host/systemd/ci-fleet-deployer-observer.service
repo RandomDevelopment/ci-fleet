@@ -1,12 +1,11 @@
 [Unit]
 Description=Read-only ci-fleet deployer observer
-Requires=ci-fleet-deployer-observer.socket
+Requires=ci-fleet-deployer-observer.socket ci-fleet-deployer-observer-identity.service
+After=ci-fleet-deployer-observer-identity.service
 PartOf=ci-fleet-deployer-observer.socket
 RequiresMountsFor=/opt/ci-fleet-deployer/observer /var/lib/ci-fleet-deployer-observer/exports
 
 [Service]
-# ExecCondition runs before systemd creates the service credential directory.
-ExecCondition=+/usr/bin/python3 -EsB /opt/ci-fleet-deployer/observer/scripts/deployer_snapshot.py check-web-identity
 ExecStart=/usr/bin/python3 -EsB /opt/ci-fleet-deployer/observer/scripts/deployer_observer.py
 DynamicUser=yes
 User=ci-fleet-deployer-web
@@ -26,5 +25,3 @@ SystemCallFilter=~socket socketpair execveat @mount @privileged
 MemoryMax=128M
 TasksMax=24
 CPUQuota=25%
-Restart=on-failure
-RestartSec=3s

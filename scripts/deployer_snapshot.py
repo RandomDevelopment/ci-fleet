@@ -301,12 +301,9 @@ def deployment_receipt(log, state, policy, selected_at, now):
                     require(key not in fields)
                     fields[key] = value
             found_environment, found_target = fields.get("environment"), fields.get("target")
-            valid_environment = matches(ENVIRONMENT, found_environment)
-            valid_target = matches(TARGET, found_target)
-            if ((valid_environment and found_environment != environment) or
-                    (valid_target and found_target != target)):
+            require(matches(ENVIRONMENT, found_environment) and matches(TARGET, found_target))
+            if (found_environment, found_target) != (environment, target):
                 continue
-            require(valid_environment and valid_target)
             action = fields.get("action")
             if action not in {None, "rollback"} or fields.get("result") not in {"success", "unhealthy"}:
                 return "unconfirmed", None
@@ -576,9 +573,14 @@ def collect(root, now):
         return observations(root, lock, "unavailable", now)
 
 
-def check_web_identity():
-    # Ignore systemd's own dynamic UID while still checking static NSS sources.
-    os.environ["SYSTEMD_NSS_DYNAMIC_BYPASS"] = "1"
+def check_web_identity(runtime=Path("/run/systemd/dynamic-uid")):
+    # Read the lease independently of NSS, including when nss-systemd is disabled.
+    try:
+        (runtime / "direct:ci-fleet-deployer-web").lstat()
+    except FileNotFoundError:
+        pass
+    else:
+        raise ValueError("observer_web_identity_in_use")
     for lookup in (pwd.getpwnam, grp.getgrnam):
         try:
             lookup("ci-fleet-deployer-web")

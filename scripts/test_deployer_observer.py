@@ -192,6 +192,8 @@ class DeployerObserverTests(unittest.TestCase):
                 self.assertEqual(self.publish()["deployed"], snapshot.evidence("unconfirmed"))
         self.write(audit, original + f"time={utc(NOW - 300)} environment=staging target=separate-target result=consumed\n")
         self.assertEqual(self.publish()["deployed"]["status"], "recorded")
+        self.write(audit, original + f"time={utc(NOW - 300)} environment=other target=??? result=consumed\n")
+        self.assertEqual(self.publish()["deployed"], snapshot.evidence("unconfirmed"))
 
     def test_damaged_runtime_and_unsupported_retained_policy_are_unverified(self):
         self.write(self.release / "scripts/deployer-runtime.sh", "exit 102\n", 0o755)
@@ -311,19 +313,23 @@ class DeployerObserverTests(unittest.TestCase):
         self.assertEqual(self.request("/api/v1/deployer")[0], 503)
         self.assertTrue(record.exists())
 
-    def test_web_identity_check_refuses_a_static_user_or_group(self):
+    def test_web_identity_check_refuses_static_names_and_an_existing_dynamic_lease(self):
         def unassigned(name):
             self.assertEqual(name, "ci-fleet-deployer-web")
-            self.assertEqual(os.environ["SYSTEMD_NSS_DYNAMIC_BYPASS"], "1")
             raise KeyError(name)
 
-        with patch.dict(os.environ), patch.object(snapshot.pwd, "getpwnam", unassigned), \
+        runtime = self.directory("run/systemd/dynamic-uid")
+        with patch.object(snapshot.pwd, "getpwnam", unassigned), \
                 patch.object(snapshot.grp, "getgrnam", unassigned):
-            snapshot.check_web_identity()
+            snapshot.check_web_identity(runtime)
             for module, lookup in ((snapshot.pwd, "getpwnam"), (snapshot.grp, "getgrnam")):
                 with self.subTest(lookup=lookup), patch.object(module, lookup, return_value=object()), \
                         self.assertRaisesRegex(ValueError, "observer_web_identity_in_use"):
-                    snapshot.check_web_identity()
+                    snapshot.check_web_identity(runtime)
+            # A stale or negatively cached NSS lookup cannot hide an existing lease.
+            (runtime / "direct:ci-fleet-deployer-web").symlink_to("61190")
+            with self.assertRaisesRegex(ValueError, "observer_web_identity_in_use"):
+                snapshot.check_web_identity(runtime)
 
 
 @contextmanager
