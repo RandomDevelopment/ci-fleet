@@ -56,6 +56,10 @@ validation_command python-compile python3 -m py_compile \
   scripts/test_endpoint_snapshot_sources.py \
   scripts/test_endpoint_snapshot_store.py \
   scripts/endpoint_ui.py \
+  scripts/observer_http.py \
+  scripts/tester_snapshot.py \
+  scripts/tester_observer.py \
+  scripts/test_tester_observer.py \
   scripts/run_worker_observer.py \
   scripts/install_worker_observer.py \
   scripts/endpoint_views.py \

@@ -4,12 +4,12 @@ umask 077
 
 die() { printf 'ERROR: %s\n' "$*" >&2; exit 1; }
 report() { printf '%s\n' "$*"; }
-usage() { printf 'Usage: install-tester.sh {--check|--install|--upgrade|--rollback|--uninstall|--reset} [--ref COMMIT] [--config /etc/ci-fleet-tester/tester.env] [--environment ID]\n'; }
+usage() { printf 'Usage: install-tester.sh {--check|--install|--upgrade|--rollback|--uninstall|--reset|--enable-observer|--disable-observer} [--ref COMMIT] [--config /etc/ci-fleet-tester/tester.env] [--environment ID]\n'; }
 
 action=; ref=; config=/etc/ci-fleet-tester/tester.env; environment=
 while (($#)); do
   case $1 in
-    --check|--install|--upgrade|--rollback|--uninstall|--reset) [[ -z $action ]] || die 'choose one action'; action=$1; shift ;;
+    --check|--install|--upgrade|--rollback|--uninstall|--reset|--enable-observer|--disable-observer) [[ -z $action ]] || die 'choose one action'; action=$1; shift ;;
     --ref) (($# >= 2)) || die '--ref requires a value'; ref=$2; shift 2 ;;
     --config) (($# >= 2)) || die '--config requires a value'; config=$2; shift 2 ;;
     --environment) (($# >= 2)) || die '--environment requires a value'; environment=$2; shift 2 ;;
@@ -20,7 +20,7 @@ done
 [[ -n $action ]] || { usage; exit 2; }
 [[ $config == /etc/ci-fleet-tester/tester.env ]] || die 'only the fixed tester configuration path is supported'
 case $action in
-  --install|--upgrade) [[ $ref =~ ^[0-9a-f]{40}$ ]] || die '--ref must be an immutable 40-character commit'; [[ -z $environment ]] || die '--environment is not valid for this action' ;;
+  --install|--upgrade|--enable-observer) [[ $ref =~ ^[0-9a-f]{40}$ ]] || die '--ref must be an immutable 40-character commit'; [[ -z $environment ]] || die '--environment is not valid for this action' ;;
   --reset) [[ $environment =~ ^[a-z0-9][a-z0-9-]{0,62}$ ]] || die '--reset requires --environment'; [[ -z $ref ]] || die '--ref is not valid for reset' ;;
   *) [[ -z $ref && -z $environment ]] || die '--ref/--environment is not valid for this action' ;;
 esac
@@ -37,10 +37,12 @@ case $action in
   --reset) required_commands='bash basename dirname env flock mkdir readlink stat' ;;
   --rollback) required_commands='bash basename chmod dirname env flock install ln mkdir mv readlink rm sha256sum stat sync systemctl awk' ;;
   --uninstall) required_commands='bash chmod dirname docker env find flock grep install mkdir rm stat systemctl' ;;
+  --enable-observer) required_commands='awk bash chmod dirname find flock getent git grep install ln mkdir mv python3 readlink rm sha256sum stat systemctl systemd-sysusers tar' ;;
+  --disable-observer) required_commands='bash chmod cmp dirname flock mkdir readlink rm stat systemctl' ;;
 esac
 for command in $required_commands; do command -v "$command" >/dev/null || die "required command is unavailable: $command"; done
 
-if [[ $action == --install || $action == --upgrade ]]; then
+if [[ $action == --install || $action == --upgrade || $action == --enable-observer ]]; then
   repo_root=$(git -C "$(dirname "${BASH_SOURCE[0]}")/.." rev-parse --show-toplevel 2>/dev/null) || die 'installer must run from a Git checkout'
 fi
 opt_dir=$(root_path /opt/ci-fleet-tester)
@@ -65,6 +67,12 @@ timers=(ci-fleet-tester-health.timer ci-fleet-tester-cleanup.timer)
 units=("${services[@]}" "${timers[@]}")
 tmpfiles_conf=ci-fleet-tester-lock.conf
 tmpfiles_dir=$(root_path /usr/lib/tmpfiles.d)
+observer=$opt_dir/observer
+observer_store=$(root_path /var/lib/ci-fleet-tester-observer)
+observer_evidence=$state_root/observation
+observer_socket=ci-fleet-tester-observer.socket
+observer_timer=ci-fleet-tester-observer-publish.timer
+observer_units=("$observer_socket" "$observer_timer" ci-fleet-tester-observer.service ci-fleet-tester-observer-publish.service)
 
 protected_file() { [[ -f $1 && ! -L $1 && $(stat -c %u "$1") == "$expected_uid" && $(stat -c %a "$1") == "$2" ]]; }
 protected_dir() { [[ -d $1 && ! -L $1 && $(stat -c %u "$1") == "$expected_uid" && $(stat -c %a "$1") == "$2" ]]; }
@@ -97,7 +105,7 @@ reject_other_roles() {
     "$(root_path /etc/ci-fleet-status)" "$(root_path /var/lib/ci-fleet-status)" \
     "$(root_path /opt/ci-fleet-status)" "$(root_path /var/lib/ci-fleet-status-installer)" \
     "$systemd_dir"/ci-fleet-deployer* "$systemd_dir"/ci-fleet-health* "$systemd_dir"/ci-fleet-cleanup* \
-    "$systemd_dir"/ci-fleet-reconcile* "$systemd_dir"/ci-fleet-drift* "$systemd_dir"/ci-fleet-capacity* "$systemd_dir"/ci-fleet-status-receiver* "$systemd_dir"/actions.runner*; do
+    "$systemd_dir"/ci-fleet-reconcile* "$systemd_dir"/ci-fleet-drift* "$systemd_dir"/ci-fleet-capacity* "$systemd_dir"/ci-fleet-status-receiver* "$systemd_dir"/ci-fleet-observer* "$systemd_dir"/actions.runner*; do
     [[ ! -e $path && ! -L $path ]] || die 'another ci-fleet host role is present'
   done
   for inventory_kind in list-unit-files list-units; do
@@ -109,7 +117,7 @@ reject_other_roles() {
     fi
     while read -r unit _; do
       case $unit in
-        ci-fleet-deployer*|ci-fleet-health*|ci-fleet-cleanup*|ci-fleet-reconcile*|ci-fleet-drift*|ci-fleet-capacity*|ci-fleet-status-receiver*|actions.runner*) die 'another ci-fleet host role is present' ;;
+        ci-fleet-deployer*|ci-fleet-health*|ci-fleet-cleanup*|ci-fleet-reconcile*|ci-fleet-drift*|ci-fleet-capacity*|ci-fleet-status-receiver*|ci-fleet-observer*|actions.runner*) die 'another ci-fleet host role is present' ;;
       esac
     done <<<"$inventory"
   done
@@ -117,10 +125,11 @@ reject_other_roles() {
 
 reject_unit_dropins() {
   local unit directory dropin kind
-  for unit in "${units[@]}"; do
+  if (($# == 0)); then set -- "${units[@]}"; fi
+  for unit; do
     kind=${unit##*.}
     for directory in /etc/systemd/system /run/systemd/system /usr/lib/systemd/system /lib/systemd/system; do
-      for dropin in "$unit.d" "$kind.d" "ci-.$kind.d" "ci-fleet-.$kind.d" "ci-fleet-tester-.$kind.d"; do
+      for dropin in "$unit.d" "$kind.d" "ci-.$kind.d" "ci-fleet-.$kind.d" "ci-fleet-tester-.$kind.d" "ci-fleet-tester-observer-.$kind.d"; do
         [[ ! -e $(root_path "$directory")/$dropin && ! -L $(root_path "$directory")/$dropin ]] || die 'unmanaged tester systemd drop-ins are forbidden'
       done
     done
@@ -464,17 +473,133 @@ installation_matches() {
   done
 }
 
-case $action in --install|--upgrade|--check|--reset|--rollback|--uninstall) acquire_lifecycle_lock ;; esac
+observer_present() {
+  [[ -e $observer || -L $observer ]]
+}
+
+check_observer_units() {
+  local unit expected fragment boot
+  for unit in "${observer_units[@]}"; do
+    expected=$observer/host/systemd/$unit
+    if [[ -e $systemd_dir/$unit || -L $systemd_dir/$unit ]]; then
+      [[ -L $systemd_dir/$unit && $(readlink "$systemd_dir/$unit") == "$expected" ]] ||
+        die "unmanaged tester observer unit: $unit"
+    fi
+    fragment=$(systemctl show --property=FragmentPath --value "$unit") || die "cannot inspect observer unit: $unit"
+    [[ -z $fragment || $fragment == "$expected" || $fragment == "$systemd_dir/$unit" && -L $fragment ]] ||
+      die "unmanaged tester observer fragment: $unit"
+    case $unit in
+      *.socket) boot=$systemd_dir/sockets.target.wants/$unit ;;
+      *.timer) boot=$systemd_dir/timers.target.wants/$unit ;;
+      *) continue ;;
+    esac
+    if [[ -e $boot || -L $boot ]]; then
+      [[ -L $boot && ( $(readlink "$boot") == "$expected" || $(readlink "$boot") == "$systemd_dir/$unit" ) ]] ||
+        die "unmanaged tester observer enablement: $unit"
+    fi
+  done
+}
+
+enable_observer() {
+  local active stage=$opt_dir/.observer-staging unit entry gid members properties
+  local payload=(scripts/tester_observer.py scripts/tester_observer.css scripts/tester_snapshot.py
+    scripts/endpoint_snapshot_store.py scripts/observer_http.py)
+  for unit in "${observer_units[@]}"; do payload+=("host/systemd/$unit"); done
+  reject_other_roles
+  reject_unit_dropins "${observer_units[@]}"
+  check_observer_units
+  reject_git_replacements
+  active=$(installed_revision) || die 'install a reviewed tester release before enabling observation'
+  [[ $active == "$ref" && $(GIT_NO_REPLACE_OBJECTS=1 git -C "$repo_root" rev-parse 'HEAD^{commit}') == "$ref" ]] ||
+    die 'observer source must match the reviewed active tester revision'
+  release_complete "$release_dir/$active" "$active" || die 'active tester release is incomplete'
+  secure_dir "$opt_dir" 755
+  secure_dir "$state_root" 700
+  secure_dir "$systemd_dir" 755
+  if ! git -C "$repo_root" diff --quiet || ! git -C "$repo_root" diff --cached --quiet; then die 'reviewed checkout has tracked changes'; fi
+
+  if observer_present; then
+    secure_dir "$observer" 555
+    secure_file "$observer/.revision" 444
+    secure_file "$observer/.sha256" 444
+    [[ $(<"$observer/.revision") == "$ref" ]] || die 'disable the previous observer before installing another revision'
+    (cd "$observer" && sha256sum --status -c .sha256) || die 'installed observer files differ from the reviewed package'
+  else
+    remove_release_tree "$stage"
+    install -d -m 0700 "$stage"
+    GIT_NO_REPLACE_OBJECTS=1 git -C "$repo_root" archive "$ref" "${payload[@]}" | tar -x -C "$stage"
+    while IFS= read -r -d '' entry; do
+      [[ ! -L $entry && -f $entry ]] || die 'observer archive contains a non-regular entry'
+    done < <(find "$stage" ! -type d -print0)
+    printf '%s\n' "$ref" >"$stage/.revision"
+    (cd "$stage" && sha256sum .revision "${payload[@]}" >.sha256)
+    chmod 0444 "$stage"/.revision "$stage"/.sha256 "$stage"/scripts/* "$stage"/host/systemd/*
+    chmod 0555 "$stage" "$stage"/scripts "$stage"/host "$stage"/host/systemd
+    mv -T "$stage" "$observer"
+  fi
+  python3 -EsB "$observer/scripts/tester_snapshot.py" check-access "$config_root/observer" ||
+    die 'tester observer access policy, gateway evidence, or credential is missing or unsafe'
+  printf 'g ci-fleet-tester-observer -\n' | systemd-sysusers - >/dev/null
+  IFS=: read -r _ _ gid members < <(getent group ci-fleet-tester-observer)
+  [[ $gid =~ ^[1-9][0-9]*$ && -z $members ]] || die 'tester observer requires a dedicated group without members'
+  if getent passwd | awk -F: -v gid="$gid" '$4 == gid {found=1} END {exit !found}'; then
+    die 'a local account uses the tester observer group'
+  fi
+  for entry in "$observer_store" "$observer_store/exports"; do
+    if [[ ! -e $entry && ! -L $entry ]]; then install -d -m 0750 -g "$gid" "$entry"; fi
+    secure_dir "$entry" 750
+    [[ $(stat -c %g "$entry") == "$gid" ]] || die 'observer export group differs from the dedicated group'
+  done
+  if [[ ! -e $observer_evidence && ! -L $observer_evidence ]]; then install -d -m 0700 "$observer_evidence"; fi
+  secure_dir "$observer_evidence" 700
+
+  for unit in "${observer_units[@]}"; do
+    if [[ ! -L $systemd_dir/$unit ]]; then ln -s "$observer/host/systemd/$unit" "$systemd_dir/$unit"; fi
+  done
+  systemctl daemon-reload
+  for unit in "${observer_units[@]}"; do
+    properties=$(systemctl show --property=FragmentPath --property=DropInPaths --property=NeedDaemonReload "$unit")
+    if ! grep -Fxq 'DropInPaths=' <<<"$properties" || ! grep -Fxq 'NeedDaemonReload=no' <<<"$properties" ||
+      ! grep -Fxq -e "FragmentPath=$observer/host/systemd/$unit" -e "FragmentPath=$systemd_dir/$unit" <<<"$properties"; then
+      die "effective tester observer policy differs: $unit"
+    fi
+  done
+  systemctl start "$observer_socket" || die 'could not start tester observer on loopback port 80; check the existing listener'
+  systemctl enable "$observer_socket" "$observer_timer"
+  systemctl start "$observer_timer"
+  report "OBSERVER_ENABLED source_revision=$ref"
+}
+
+disable_observer() {
+  local unit
+  check_observer_units
+  if [[ -L $systemd_dir/$observer_socket ]]; then systemctl disable --now "$observer_socket"; fi
+  if [[ -L $systemd_dir/$observer_timer ]]; then systemctl disable --now "$observer_timer"; fi
+  for unit in "${observer_units[@]:2}"; do
+    if [[ -L $systemd_dir/$unit ]]; then systemctl stop "$unit"; fi
+  done
+  for unit in "${observer_units[@]}"; do rm -f -- "$systemd_dir/$unit"; done
+  systemctl daemon-reload
+  if observer_present; then secure_dir "$observer" 555; remove_release_tree "$observer"; fi
+  if [[ -e $observer_store || -L $observer_store ]]; then secure_dir "$observer_store" 750; rm -rf -- "$observer_store"; fi
+  if [[ -e $observer_evidence || -L $observer_evidence ]]; then secure_dir "$observer_evidence" 700; rm -rf -- "$observer_evidence"; fi
+  report 'OBSERVER_DISABLED'
+}
+
+acquire_lifecycle_lock
 
 if [[ -e $activation_pending || -L $activation_pending ]]; then
   case $action in
     --install|--upgrade|--rollback|--uninstall) recover_activation ;;
+    --disable-observer) ;;
     *) die 'interrupted tester activation requires installer retry or rollback' ;;
   esac
   if [[ $action == --rollback && $recovered_rollback == 0 ]]; then report "ROLLBACK_OK source_revision=$(installed_revision || printf none) recovered_pending=true"; exit 0; fi
 fi
 
 case $action in
+  --enable-observer) enable_observer ;;
+  --disable-observer) disable_observer ;;
   --install|--upgrade)
     host_preflight
     secure_dir "$config_root" 700
@@ -535,6 +660,7 @@ case $action in
     report "ROLLBACK_OK source_revision=$target"
     ;;
   --uninstall)
+    if observer_present; then die 'disable tester observation before uninstalling the tester service'; fi
     for directory in "$opt_dir" "$release_dir"; do
       [[ ! -e $directory && ! -L $directory ]] || secure_dir "$directory" 755
     done

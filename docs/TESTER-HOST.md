@@ -109,6 +109,46 @@ sudo ./scripts/install-tester.sh --rollback --config /etc/ci-fleet-tester/tester
 
 Upgrade validates the candidate before activation and restores the complete previous release if post-switch checks fail. A successful switch records only the previous complete source revision as last known good. Rollback changes the tester service release; it does not rewrite an application's immutable image digest or reset environment data.
 
+## Optional tester observation
+
+The [endpoint observation design](ENDPOINT-UI-DESIGN.md#access-on-port-80) applies to the tester management view. The tester still uses its reviewed, protected host-local policy. Observation is disabled until an operator enables it on a dedicated tester host. Repository tests cover the view. Prepared-host acceptance remains a separate step in [#124](https://github.com/RandomDevelopment/ci-fleet/issues/124).
+
+Before enablement, provision the approved HTTPS gateway and a separate backend read bearer. Authorize only operators permitted to read every test environment on this host. The gateway strips client authentication and identity headers and injects its own backend bearer. Keep the gateway's browser session on HTTPS. Under the root-owned mode-`0700` directory `/etc/ci-fleet-tester/observer`, provision these root-owned mode-`0600` files:
+
+- `backend-bearer` holds the 43 ASCII characters of a base64url-encoded 32-byte random value, with padding omitted and no trailing newline. Keep the gateway's copy in its own credential store.
+- `gateway.json` records the operator-approved gateway configuration. Its exact values are shown below.
+
+```json
+{
+  "operator_access": "authenticated-authorized-https",
+  "upstream": "loopback-backend-bearer",
+  "client_authentication_headers": "stripped"
+}
+```
+
+From the checkout matching the reviewed active tester revision, enable observation:
+
+```bash
+ref=$(git rev-parse 'HEAD^{commit}')
+sudo ./scripts/install-tester.sh --enable-observer --ref "$ref"
+```
+
+The installer uses the tester lifecycle, runtime and role-admission locks. The socket binds only to `127.0.0.1:80`. A conflicting listener causes enablement to fail. Keep the existing listener and retry after the port becomes available. This command does not start the tester health or cleanup services. Approved application loopback routes and their ingress stay in the existing tester policy. The installer creates neither an HTTPS gateway nor a public listener.
+
+Use the HTTPS gateway to read the management view at `/` and its versioned read response at `/api/v1/tester`. Every request requires the backend bearer. The unprivileged web service receives an inherited management socket and reads an allowlisted snapshot from `/var/lib/ci-fleet-tester-observer/exports/endpoint.json`. It cannot access Docker, test-environment secret files, protected tester journals, or tester runtime commands. Interactive application access and all lifecycle commands stay with their existing operators.
+
+The snapshot includes environment and project IDs, reviewed image digests, the recorded tester revision and time, expiry, and the approved loopback route class. The tester's active service revision is a separate field. The accepted environment state supplies no application source commit, so that field stays unknown. TCP reachability is the result of the tester's existing loopback probe. It cannot attest the external gateway or a domain. Compose contents, owner names, port numbers, route addresses, domains, and raw errors stay private.
+
+The publisher reads the existing health and cleanup evidence without starting maintenance. Health and reachability carry the probe time. They become stale after 15 minutes and stay unknown when evidence is missing, mismatched, or from a previous Docker service run. A snapshot older than two minutes is stale. Invalid inventories are incomplete or unavailable. A pending activation or rollback journal leaves the active tester revision and current environment health unknown while preserving the tracked declarations. An expiry timestamp can pass while the environment still exists. The newest cleanup receipt reports success only after the existing scoped teardown verifies the resources are gone and removes the tracked state. A timer's result reports that maintenance run and cannot prove removal of a particular environment.
+
+Disable observation before removing the tester role or replacing the observer with a different reviewed source. Core tester upgrades and rollback can proceed with observation installed. The observer continues to show records it can verify, with missing evidence marked unknown if the active tester release predates those records.
+
+```bash
+sudo ./scripts/install-tester.sh --disable-observer
+```
+
+Disabling removes the observer units, export, and observation receipts. The operator-owned gateway policy and backend bearer remain for explicit disposition. For backend bearer rotation, stop the observer socket and web service, replace the protected bearer, restart the socket and update the gateway's copy. A temporary observation outage is acceptable. Use the existing lifecycle command for any separately authorized environment changes.
+
 ## Removal
 
 Remove every environment explicitly, verify no state remains, then uninstall:
