@@ -52,8 +52,9 @@ workstation to place the same controller key at these host-local paths:
 - receiver: `/etc/ci-fleet-status/controller-keys/<controller-id>.key`;
 - controller: `/etc/ci-fleet/secrets/status-reporting.key`.
 
-The read token exists only at `/etc/ci-fleet-status/read-api.token`. On the
-receiver, every key, token, and `auth.json` is owned by `ci-fleet-status` with
+Provision the receiver's read token at `/etc/ci-fleet-status/read-api.token`.
+Any separately approved [fleet overview](FLEET-OVERVIEW.md) uses a protected
+server-side copy. On the receiver, every key, token, and `auth.json` is owned by `ci-fleet-status` with
 mode `0600`; both containing directories are mode `0700`. On the controller, the
 signing key is root-owned mode `0600`. Verify ownership, type, and mode without
 printing content. Stop and remove only the newly provisioned files if any check

@@ -114,7 +114,7 @@ class StatusReceiver:
             report = json.loads(body)
         except (UnicodeDecodeError, json.JSONDecodeError) as error:
             raise StatusError(400, "invalid_json") from error
-        self._validate_minimum(report, controller)
+        self.validate_report(report, controller)
         generated_at = report["generated_at"]
         if abs(now - generated_at) > self.max_clock_skew_seconds:
             raise StatusError(409, "report_time_stale")
@@ -164,7 +164,7 @@ class StatusReceiver:
             self._expire(connection, int(self._clock()))
 
     @staticmethod
-    def _validate_minimum(report: Any, controller: str) -> None:
+    def validate_report(report: Any, controller: str) -> None:
         def exact(value: Any, keys: set[str]) -> bool:
             return isinstance(value, dict) and set(value) == keys
 
@@ -323,7 +323,7 @@ class StatusReceiver:
                 raise sqlite3.DatabaseError("database health check failed")
 
 
-class _BoundedHTTPServer(http.server.ThreadingHTTPServer):
+class BoundedHTTPServer(http.server.ThreadingHTTPServer):
     daemon_threads = True
 
     def __init__(self, *args: Any, max_requests: int = 32, request_timeout: int = 15, **kwargs: Any) -> None:
@@ -368,7 +368,7 @@ class _BoundedHTTPServer(http.server.ThreadingHTTPServer):
             self._slots.release()
 
 
-def create_server(bind: str, port: int, receiver: StatusReceiver) -> _BoundedHTTPServer:
+def create_server(bind: str, port: int, receiver: StatusReceiver) -> BoundedHTTPServer:
     class Handler(http.server.BaseHTTPRequestHandler):
         def send_json(self, status: int, value: Any) -> None:
             body = json.dumps(value, separators=(",", ":"), sort_keys=True).encode()
@@ -432,16 +432,16 @@ def create_server(bind: str, port: int, receiver: StatusReceiver) -> _BoundedHTT
             pass
 
     if ipaddress.ip_address(bind).version == 6:
-        class IPv6Server(_BoundedHTTPServer):
+        class IPv6Server(BoundedHTTPServer):
             address_family = socket.AF_INET6
         return IPv6Server((bind, port), Handler)
-    return _BoundedHTTPServer((bind, port), Handler)
+    return BoundedHTTPServer((bind, port), Handler)
 
 
-def _read_secret(path: Path, *, textual: bool = False) -> bytes:
+def read_secret(path: Path, *, textual: bool = False) -> bytes:
     info = path.stat()
     if info.st_uid != os.getuid() or info.st_mode & 0o077:
-        raise ValueError(f"secret must be owned by the receiver user with mode 0600: {path}")
+        raise ValueError(f"secret must be owned by the service user with mode 0600: {path}")
     value = path.read_bytes()
     if textual:
         value = value.strip()
@@ -464,10 +464,10 @@ def load_auth_config(path: Path) -> tuple[dict[str, bytes], str]:
     for controller, key_file in value["controllers"].items():
         if not isinstance(controller, str) or not CONTROLLER_ID.fullmatch(controller) or not isinstance(key_file, str):
             raise ValueError("invalid controller auth mapping")
-        keys[controller] = _read_secret(resolve(key_file))
+        keys[controller] = read_secret(resolve(key_file))
     if not keys or not isinstance(value["read_token_file"], str):
         raise ValueError("auth config requires at least one controller and a read token")
-    return keys, _read_secret(resolve(value["read_token_file"]), textual=True).decode()
+    return keys, read_secret(resolve(value["read_token_file"]), textual=True).decode()
 
 
 def _expiration_loop(receiver: StatusReceiver, stop: threading.Event, interval: float = 60) -> None:
