@@ -28,21 +28,16 @@ Do not authorize:
 
 Use separate runner groups and hosts for privileged or differently trusted workloads.
 
-## 2. Choose the runner-group repository policy
+## 2. Verify selected repository access
 
-GitHub runner groups can authorize selected repositories or all organization repositories. Keep GitHub's public-repository access override disabled.
+Managed schema-v3 pools require selected repository access. Keep GitHub's
+public-repository access override disabled. Add each project once to the
+reviewed runner-group allowlist through a separately authorized GitHub policy
+change. Hosts and containers do not take part in this change.
 
-### Selected repositories
-
-Use this when private repositories have different maintainers or trust levels. Add each project once to the runner-group allowlist. This is a GitHub policy change, not a host or container change.
-
-The private fleet configuration should remain the reviewable source of intended access. Until policy synchronization is automated, compare it with GitHub during onboarding and periodic audits.
-
-### All private repositories
-
-Use this only when every present and future private repository in the organization is trusted to execute host-privileged Docker workloads. It minimizes onboarding steps but expands the effect of a compromised or accidentally unsafe repository.
-
-Changing between these policies never requires rebuilding fleet hosts.
+Use the reviewed private fleet configuration as the source of intended access.
+Require a fresh [read-only runner-group comparison](RUNNER-GROUP-ADMISSION.md)
+for the selected pool before reporting consumer readiness.
 
 ## 3. Add private fleet policy
 
@@ -103,7 +98,7 @@ Adding more hosts during this process requires no project workflow change becaus
 
 ## 7. Remove a project
 
-1. Remove the repository from the GitHub runner-group allowlist, or move it outside the scope of an all-private policy.
+1. Remove the repository from the GitHub runner-group allowlist through a separately authorized policy change.
 2. Remove or disable its fleet workflow.
 3. Remove its entry from private fleet configuration.
 4. Revoke project test secrets that are no longer needed.
@@ -115,7 +110,7 @@ Do not edit or rebuild fleet hosts. Other projects and locations continue operat
 
 - [ ] Repository is private and trusted for the shared Docker-host boundary.
 - [ ] Private configuration declares it and validates.
-- [ ] GitHub runner-group policy authorizes it.
+- [ ] The fresh admission observation matches the reviewed GitHub runner-group policy.
 - [ ] Public repository access remains disabled.
 - [ ] Project Docker contract passes locally.
 - [ ] Ordinary workflow is read-only and uses the shared label.
