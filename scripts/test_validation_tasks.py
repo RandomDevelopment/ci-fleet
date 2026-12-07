@@ -19,6 +19,7 @@ class RegistryWiringTests(unittest.TestCase):
     REQUIRED = [
         ('network-policy', ['python3', 'scripts/test_apply_docker_network_policy.py'], False),
         ('numeric-regressions', ['scripts/test-numeric-regressions.sh'], False),
+        ('bootstrap-syntax', ['scripts/test-bootstrap-syntax.sh'], False),
         ('deployer-units', ['scripts/test-deployer-units.sh'], True),
     ]
 
@@ -29,23 +30,32 @@ class RegistryWiringTests(unittest.TestCase):
 
     def test_every_script_test_is_reachable_from_the_registry(self):
         root = Path(__file__).resolve().parents[1]
-        self.assertEqual(tasks.unreachable_test_scripts(root), [])
+        tasks.unreachable_test_scripts(root)
 
     def test_orphan_test_script_names_the_registry(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             scripts = root / 'scripts'
             scripts.mkdir()
-            (scripts / 'validation_tasks.py').write_text(
-                "TASKS = [('kept', ['scripts/test-kept.sh'], False)]\n")
-            (scripts / 'validate.sh').write_text('python3 scripts/test_from_validate.py\n')
-            (scripts / 'test-kept.sh').write_text('#!/bin/bash\npython3 scripts/test_child.py\n')
-            (scripts / 'test_child.py').write_text('raise SystemExit(0)\n')
+            registry = [('kept', ['scripts/test-kept.sh'], False)]
+            (scripts / 'validate.sh').write_text(
+                'validation_command fixture python3 scripts/test_from_validate.py\n'
+                'validation_command compile python3 -m py_compile \\\n'
+                '  scripts/test_compile_only.py\n'
+                '# bash scripts/test-comment-only.sh\n')
+            (scripts / 'test-kept.sh').write_text(
+                '#!/bin/bash\nbash "$repo_root/scripts/test-child.sh"\n'
+                'echo "scripts/test-comment-only.sh"\n')
+            (scripts / 'test-child.sh').write_text('exit 0\n')
             (scripts / 'test_from_validate.py').write_text('raise SystemExit(0)\n')
             (scripts / 'test-orphan.sh').write_text('#!/bin/bash\necho orphan\n')
+            (scripts / 'test-comment-only.sh').write_text('exit 0\n')
+            (scripts / 'test_compile_only.py').write_text('raise SystemExit(0)\n')
             (scripts / 'helper.py').write_text('VALUE = 1\n')
-            with self.assertRaisesRegex(ValueError, r'validation never runs scripts/test-orphan\.sh: add each script to validation_tasks\.TASKS'):
-                tasks.unreachable_test_scripts(root)
+            with self.assertRaisesRegex(
+                    ValueError, r'validation never runs scripts/test-comment-only\.sh, '
+                    r'scripts/test-orphan\.sh, scripts/test_compile_only\.py: add each script to validation_tasks\.TASKS'):
+                tasks.unreachable_test_scripts(root, registry)
 
     def test_missing_or_wrong_task_command_is_rejected(self):
         for expected in self.REQUIRED:

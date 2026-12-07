@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -89,34 +90,41 @@ def require_registered_task(expected):
         raise ValueError('validate.sh does not dispatch the validation registry')
 
 
-def _mentions_script(blob, name):
-    return re.search(r'(?<![A-Za-z0-9_])' + re.escape(name) + r'(?![A-Za-z0-9_.-])', blob) is not None
+# Match the direct command forms used by the registry and shell test callers.
+TEST_COMMAND = re.compile(
+    r'^[ \t]*(?:validation_command [\w-]+[ \t]+)?'
+    r'(?:unshare --mount --propagation private[ \t]+)?'
+    r'(?:(?:bash|python3(?:[ \t]+-[IB])*)[ \t]+)?'
+    r'''(?P<quote>["']?)(?:(?:\$repo_root|\$\{repo_root\})/|\./)?'''
+    r'(?P<path>scripts/test[-_][\w.-]*\.(?:py|sh))(?P=quote)(?=[ \t;]|$)',
+    re.MULTILINE,
+)
 
 
-def unreachable_test_scripts(root):
-    scripts = Path(root) / 'scripts'
-    candidates = sorted(path for path in scripts.iterdir()
-                        if path.is_file() and re.fullmatch(r'test[-_].*\.(py|sh)', path.name))
-    pending = [scripts / 'validation_tasks.py', scripts / 'validate.sh']
-    seen = set()
+def unreachable_test_scripts(root, registry=TASKS):
+    root = Path(root)
+    scripts = root / 'scripts'
+    candidates = {f'scripts/{path.name}' for path in scripts.iterdir()
+                  if path.is_file() and re.fullmatch(r'test[-_].*\.(py|sh)', path.name)}
+    pending = ['scripts/validate.sh']
+    for _, command, _ in registry:
+        match = TEST_COMMAND.match(shlex.join(command))
+        if match:
+            pending.append(match['path'])
     reached = set()
     while pending:
         path = pending.pop()
-        if path in seen or not path.is_file():
+        if path in reached:
             continue
-        seen.add(path)
-        blob = path.read_text(errors='replace')
-        for candidate in candidates:
-            if candidate.name in reached or not _mentions_script(blob, candidate.name):
-                continue
-            reached.add(candidate.name)
-            pending.append(candidate)
-    missing = [f'scripts/{path.name}' for path in candidates if path.name not in reached]
+        reached.add(path)
+        if path.endswith('.sh') and (root / path).is_file():
+            source = (root / path).read_text().replace('\\\n', '')
+            pending.extend(match['path'] for match in TEST_COMMAND.finditer(source))
+    missing = sorted(candidates - reached)
     if missing:
         raise ValueError(
             'validation never runs ' + ', '.join(missing)
             + ': add each script to validation_tasks.TASKS or invoke it from a registered test or from scripts/validate.sh')
-    return []
 
 
 def record(event, **fields):
