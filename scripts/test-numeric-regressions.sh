@@ -29,14 +29,14 @@ check_site() {
   if grep -Eq -- '-private-repository' "$file"; then
     fail "$label: corrupted '-private-repository' token still present in $file"
   fi
-  if ! grep -Eq "$pattern" "$file"; then
+  if ! grep -Eq "(^|[[:space:]])$pattern([[:space:]]|$)" "$file"; then
     fail "$label: expected numeric '-lt' comparison not found in $file"
   fi
 }
 
-check_site "$installer" 'install-tester.sh disk gate' 'used -lt 80'
-check_site "$runtime" 'tester-runtime.sh environment count' 'count -lt \$max_environments'
-check_site "$runtime" 'tester-runtime.sh disk warn' 'used -lt \$disk_warn'
+check_site "$installer" 'install-tester.sh disk gate' '\$used -lt 80'
+check_site "$runtime" 'tester-runtime.sh environment count' '\$count -lt \$max_environments'
+check_site "$runtime" 'tester-runtime.sh disk warn' '\$used -lt \$disk_warn'
 check_site "$test_install" 'test-install-tester.sh timer order' '\$disable_line -lt \$check_line && \$check_line -lt \$enable_line'
 
 bash -c 'used=20; disk_warn=80; [[ $used =~ ^[0-9]+$ && $used -lt $disk_warn ]]' || fail 'low disk usage should pass the warn gate'
