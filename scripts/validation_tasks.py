@@ -100,9 +100,11 @@ TEST_COMMAND = re.compile(
     re.MULTILINE,
 )
 SHELL_HEREDOC = re.compile(
-    r'''(?P<header>^[ \t]*[^# \t\n][^\n]*?(?<!<)<<-?[ \t]*'''
+    # An opener must be outside quotes and before any inline comment.
+    r"""(?P<header>^(?:[^#<'"\\\n]|\\[^\n]|'[^'\n]*'|"(?:[^"\\\n]|\\[^\n])*")*"""
+    r'<<(?P<strip_tabs>-)?[ \t]*'
     r'''(?P<quote>["']?)(?P<end>\w+)(?P=quote)(?=[ \t;&|<>]|$)[^\n]*\n)'''
-    r'(?s:.*?)^\t*(?P=end)$',
+    r'(?s:.*?)^(?(strip_tabs)\t*)(?P=end)$',
     re.MULTILINE,
 )
 
@@ -124,8 +126,8 @@ def unreachable_test_scripts(root, registry=TASKS):
             continue
         reached.add(path)
         if path.endswith('.sh') and (root / path).is_file():
-            source = (root / path).read_text().replace('\\\n', '')
-            source = SHELL_HEREDOC.sub(r'\g<header>', source)
+            source = SHELL_HEREDOC.sub(r'\g<header>', (root / path).read_text())
+            source = source.replace('\\\n', '')
             pending.extend(match['path'] for match in TEST_COMMAND.finditer(source))
     missing = sorted(candidates - reached)
     if missing:
