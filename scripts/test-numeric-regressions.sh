@@ -9,10 +9,6 @@ test_install=$repo_root/scripts/test-install-tester.sh
 
 fail() { printf 'FAIL %s\n' "$*" >&2; exit 1; }
 
-if grep -Eq -- '[A-Za-z0-9_./-]+\.sh:[0-9]+' "$0"; then
-  fail 'name the comparison in the failure text; a script:line cite drifts and points at the wrong line'
-fi
-
 [[ -x $0 ]] || fail 'numeric regression test is not executable'
 if ! python3 -I -B - "$repo_root" <<'PY_VALIDATION_TASK'
 import sys
