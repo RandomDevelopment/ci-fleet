@@ -48,6 +48,8 @@ class RegistryWiringTests(unittest.TestCase):
                 'bash "$repo_root/scripts/test-child.sh"\n'
                 "cat <<'SH'\n\tSH\nbash scripts/test-heredoc-only.sh\nSH\n"
                 "cat <<'LITERAL'\nbash scripts/test-backslash-only.sh\nbackslash \\\nLITERAL\n"
+                'cat <<UNQUOTED\nbackslash \\\nUNQUOTED\n'
+                'bash scripts/test-unquoted-only.sh\nUNQUOTED\n'
                 'bash "$repo_root/scripts/test-child-after-heredoc.sh"\n'
                 'echo "scripts/test-comment-only.sh"\n')
             (scripts / 'test-child.sh').write_text('exit 0\n')
@@ -57,11 +59,12 @@ class RegistryWiringTests(unittest.TestCase):
             (scripts / 'test-backslash-only.sh').write_text('exit 63\n')
             (scripts / 'test-comment-only.sh').write_text('exit 0\n')
             (scripts / 'test-heredoc-only.sh').write_text('exit 63\n')
+            (scripts / 'test-unquoted-only.sh').write_text('exit 63\n')
             (scripts / 'test_compile_only.py').write_text('raise SystemExit(0)\n')
             (scripts / 'helper.py').write_text('VALUE = 1\n')
             with self.assertRaisesRegex(
                     ValueError, r'validation never runs scripts/test-backslash-only\.sh, scripts/test-comment-only\.sh, '
-                    r'scripts/test-heredoc-only\.sh, scripts/test-orphan\.sh, '
+                    r'scripts/test-heredoc-only\.sh, scripts/test-orphan\.sh, scripts/test-unquoted-only\.sh, '
                     r'scripts/test_compile_only\.py: add each script to validation_tasks\.TASKS'):
                 tasks.unreachable_test_scripts(root, registry)
 

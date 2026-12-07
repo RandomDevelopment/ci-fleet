@@ -101,12 +101,32 @@ TEST_COMMAND = re.compile(
 )
 SHELL_HEREDOC = re.compile(
     # An opener must be outside quotes and before any inline comment.
-    r"""(?P<header>^(?:[^#<'"\\\n]|\\[^\n]|'[^'\n]*'|"(?:[^"\\\n]|\\[^\n])*")*"""
+    r"""^(?:[^#<'"\\\n]|\\[^\n]|'[^'\n]*'|"(?:[^"\\\n]|\\[^\n])*")*"""
     r'<<(?P<strip_tabs>-)?[ \t]*'
-    r'''(?P<quote>["']?)(?P<end>\w+)(?P=quote)(?=[ \t;&|<>]|$)[^\n]*\n)'''
-    r'(?s:.*?)^(?(strip_tabs)\t*)(?P=end)$',
-    re.MULTILINE,
+    r'''(?P<quote>["']?)(?P<end>\w+)(?P=quote)(?=[ \t;&|<>\n]|$)''',
 )
+
+
+def shell_code_lines(source):
+    lines = iter(source.splitlines(keepends=True))
+    for line in lines:
+        yield line
+        heredoc = SHELL_HEREDOC.match(line)
+        if not heredoc:
+            continue
+        continued = ''
+        for line in lines:
+            body = line.removesuffix('\n')
+            trailing_backslashes = len(body) - len(body.rstrip('\\'))
+            if not heredoc['quote'] and trailing_backslashes % 2:
+                continued += body[:-1]
+                continue
+            body = continued + body
+            if heredoc['strip_tabs']:
+                body = body.lstrip('\t')
+            if body == heredoc['end']:
+                break
+            continued = ''
 
 
 def unreachable_test_scripts(root, registry=TASKS):
@@ -126,7 +146,7 @@ def unreachable_test_scripts(root, registry=TASKS):
             continue
         reached.add(path)
         if path.endswith('.sh') and (root / path).is_file():
-            source = SHELL_HEREDOC.sub(r'\g<header>', (root / path).read_text())
+            source = ''.join(shell_code_lines((root / path).read_text()))
             source = source.replace('\\\n', '')
             pending.extend(match['path'] for match in TEST_COMMAND.finditer(source))
     missing = sorted(candidates - reached)
