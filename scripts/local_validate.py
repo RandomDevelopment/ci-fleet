@@ -83,7 +83,7 @@ def image_comparison_required(repo: Path, base: str, source: str) -> bool:
 def regression_context(report: dict) -> str:
     context = {key: report[key] for key in (
         "suite", "profile", "source", "reviewed_head", "tree", "base", "policy", "main",
-        "executor_revision", "pr_title", "tag", "tag_created", "tools", "release_tags")}
+        "executor_revision", "pr_title", "pr_number", "tag", "tag_created", "tools", "release_tags")}
     context["machine"] = Path("/etc/machine-id").read_text().strip()
     context["boot"] = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
     context["kernel"] = list(os.uname())
@@ -252,7 +252,8 @@ def validate(args: argparse.Namespace) -> int:
     report = {"schema_version": 1, "suite": SUITE if args.kind == "engine" else "ci-fleet-config-local-v1", "profile": args.profile,
               "source": args.source, "reviewed_head": reviewed_head, "tree": git(repo, "rev-parse", args.source + "^{tree}"),
               "base": args.base, "prior_integrated_state": not no_prior, "policy": args.policy, "main": args.main,
-              "executor_revision": executor_revision, "pr_title": args.pr_title, "tag": args.tag, "tag_created": args.tag_created,
+              "executor_revision": executor_revision, "pr_title": args.pr_title,
+              "pr_number": getattr(args, "pr_number", None), "tag": args.tag, "tag_created": args.tag_created,
               "started_at": int(time.time()), "expected_skips": [], "tools": {}, "results": [], "status": "incomplete"}
     if args.profile == "quick" and args.kind == "engine":
         report["expected_skips"] = ["container-build-and-cleanup"]
@@ -315,7 +316,10 @@ def validate(args: argparse.Namespace) -> int:
             fetch_tags(source, selected_tags)
             checks = []
             if args.pr_title is not None:
-                checks.append(("pr-title", ["python3", validator, "--pr-title", args.pr_title]))
+                command = ["python3", validator, "--pr-title", args.pr_title]
+                if getattr(args, "pr_number", None) is not None:
+                    command.extend(["--pr-number", str(args.pr_number)])
+                checks.append(("pr-title", command))
             history_base = "" if no_prior else args.base
             if args.tag:
                 if not args.tag_created:
@@ -431,6 +435,7 @@ def main() -> int:
     parser.add_argument("--executor-revision", help="reviewed installed executor commit; defaults to --policy")
     parser.add_argument("--reviewed-head", help="original reviewed head when validating an integrated merge or squash commit")
     parser.add_argument("--pr-title")
+    parser.add_argument("--pr-number", type=int)
     parser.add_argument("--tag")
     parser.add_argument("--tag-created", action="store_true")
     parser.add_argument("--profile", choices=("quick", "full"), default="full")

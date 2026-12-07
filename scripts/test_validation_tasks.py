@@ -179,7 +179,7 @@ Path(own + '.done').touch()
     def test_source_policy_tools_and_boot_changes_invalidate_reuse(self):
         from local_validate import regression_context
         report = dict.fromkeys(('suite', 'profile', 'source', 'reviewed_head', 'tree', 'base', 'policy', 'main',
-                                'executor_revision', 'pr_title', 'tag', 'tag_created', 'tools', 'release_tags'), 'fixture')
+                                'executor_revision', 'pr_title', 'pr_number', 'tag', 'tag_created', 'tools', 'release_tags'), 'fixture')
         original = regression_context(report)
         for field in report:
             changed = copy.deepcopy(report); changed[field] = 'changed'

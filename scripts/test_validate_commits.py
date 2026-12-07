@@ -205,6 +205,25 @@ class PullRequestTitleTests(unittest.TestCase):
     def test_empty_pr_title_fails(self) -> None:
         self.assertTrue(vc.validate_title(""))
 
+    def test_squash_suffix_must_leave_the_subject_within_100_characters(self) -> None:
+        # #208's title was a valid 98-character subject. Squash merge stored it
+        # as 105 characters, which is the published commit the history scan sees.
+        published = (
+            "chore(deps): bump debian from 13.7-slim to 13.8-slim in /runner "
+            "in the routine-runner-images group (#208)"
+        )
+        title = published.removesuffix(" (#208)")
+        self.assertEqual(len(title), 98)
+        self.assertEqual(len(published), 105)
+        self.assertEqual(vc.validate_title(title), [])
+        errors = vc.validate_title(title, pr_number=208)
+        self.assertEqual(
+            errors,
+            ["PR title becomes 105 characters after GitHub squash appends ' (#208)'; "
+             "shorten it to at most 93 characters so the squash subject stays within 100"],
+        )
+        self.assertEqual(vc.validate_title("fix: short", pr_number=208), [])
+
 
 class SemVerValidationTests(unittest.TestCase):
     def test_valid_plain_version(self) -> None:
@@ -319,6 +338,15 @@ class CliTests(unittest.TestCase):
     def test_pr_title_flag_invalid(self) -> None:
         result = self._run("--pr-title", "Random PR title")
         self.assertNotEqual(result.returncode, 0)
+
+    def test_pr_number_flag_rejects_the_published_208_title(self) -> None:
+        title = (
+            "chore(deps): bump debian from 13.7-slim to 13.8-slim in /runner "
+            "in the routine-runner-images group"
+        )
+        result = self._run("--pr-title", title, "--pr-number", "208")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("shorten it to at most 93 characters", result.stderr)
 
     def test_explicitly_empty_flags_fail_closed(self) -> None:
         # An explicitly empty value must be validated (and fail), not fall
@@ -845,6 +873,11 @@ class ExistingHistoryComplianceTests(unittest.TestCase):
         "Add fleet-wide host health monitoring (#42)",
         "feat: Docker daemon network policy apply engine stage (#83)",
     }
+    # Published on main as ef8c7c19. GitHub appended " (#208)" to a 98-character
+    # title. The commit cannot be rewritten; validate_title rejects the next one.
+    PUBLISHED_OVERLONG_SQUASH_SUBJECTS = {
+        "chore(deps): bump debian from 13.7-slim to 13.8-slim in /runner in the routine-runner-images group (#208)",
+    }
 
     def test_head_commits_on_branch_conform(self) -> None:
         result = subprocess.run(
@@ -865,7 +898,7 @@ class ExistingHistoryComplianceTests(unittest.TestCase):
             # bytecode drift") landed after the cutoff via squash merges and
             # are grandfathered here.
             header = message.splitlines()[0]
-            if vc.MERGE_RE.match(header) or header in self.GRANDFATHERED_SUBJECTS:
+            if vc.MERGE_RE.match(header) or header in self.GRANDFATHERED_SUBJECTS or header in self.PUBLISHED_OVERLONG_SQUASH_SUBJECTS:
                 continue
             errors = vc.validate_message(message)
             if errors:
