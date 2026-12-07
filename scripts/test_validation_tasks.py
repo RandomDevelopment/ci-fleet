@@ -44,17 +44,20 @@ class RegistryWiringTests(unittest.TestCase):
                 '  scripts/test_compile_only.py\n'
                 '# bash scripts/test-comment-only.sh\n')
             (scripts / 'test-kept.sh').write_text(
-                '#!/bin/bash\nbash "$repo_root/scripts/test-child.sh"\n'
+                "#!/bin/bash\ncat <<'SH'\nbash scripts/test-heredoc-only.sh\nSH\n"
+                'bash "$repo_root/scripts/test-child.sh"\n'
                 'echo "scripts/test-comment-only.sh"\n')
             (scripts / 'test-child.sh').write_text('exit 0\n')
             (scripts / 'test_from_validate.py').write_text('raise SystemExit(0)\n')
             (scripts / 'test-orphan.sh').write_text('#!/bin/bash\necho orphan\n')
             (scripts / 'test-comment-only.sh').write_text('exit 0\n')
+            (scripts / 'test-heredoc-only.sh').write_text('exit 63\n')
             (scripts / 'test_compile_only.py').write_text('raise SystemExit(0)\n')
             (scripts / 'helper.py').write_text('VALUE = 1\n')
             with self.assertRaisesRegex(
                     ValueError, r'validation never runs scripts/test-comment-only\.sh, '
-                    r'scripts/test-orphan\.sh, scripts/test_compile_only\.py: add each script to validation_tasks\.TASKS'):
+                    r'scripts/test-heredoc-only\.sh, scripts/test-orphan\.sh, '
+                    r'scripts/test_compile_only\.py: add each script to validation_tasks\.TASKS'):
                 tasks.unreachable_test_scripts(root, registry)
 
     def test_missing_or_wrong_task_command_is_rejected(self):

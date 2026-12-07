@@ -99,6 +99,12 @@ TEST_COMMAND = re.compile(
     r'(?P<path>scripts/test[-_][\w.-]*\.(?:py|sh))(?P=quote)(?=[ \t;]|$)',
     re.MULTILINE,
 )
+SHELL_HEREDOC = re.compile(
+    r'''(?P<header>^[ \t]*[^# \t\n][^\n]*?(?<!<)<<-?[ \t]*'''
+    r'''(?P<quote>["']?)(?P<end>\w+)(?P=quote)(?=[ \t;&|<>]|$)[^\n]*\n)'''
+    r'(?s:.*?)^\t*(?P=end)$',
+    re.MULTILINE,
+)
 
 
 def unreachable_test_scripts(root, registry=TASKS):
@@ -119,6 +125,7 @@ def unreachable_test_scripts(root, registry=TASKS):
         reached.add(path)
         if path.endswith('.sh') and (root / path).is_file():
             source = (root / path).read_text().replace('\\\n', '')
+            source = SHELL_HEREDOC.sub(r'\g<header>', source)
             pending.extend(match['path'] for match in TEST_COMMAND.finditer(source))
     missing = sorted(candidates - reached)
     if missing:

@@ -236,7 +236,7 @@ numeric comparisons, bootstrap syntax and deployer units before slower fixtures
 run. Register each shell or Python test in `scripts/` as a task, or call it
 with a direct command from `scripts/validate.sh` or a shell test the suite
 already runs. The wiring check counts direct invocations of literal script
-paths. Comments and Python compilation entries do not count.
+paths. It skips comments, heredoc contents and Python compilation entries.
 
 Installer, executor and GitHub bootstrap groups run alone. Their own assertions,
 rollback paths, transaction ordering and systemd ownership stay intact. The
