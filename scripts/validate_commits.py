@@ -241,14 +241,29 @@ def validate_message(message: str, *, skip_merge: bool = True, sha: str | None =
     return errors
 
 
-def validate_title(title: str) -> list[str]:
-    """Validate a PR title (treated as a single conventional subject)."""
+def validate_title(title: str, pr_number: int | None = None) -> list[str]:
+    """Validate a PR title (treated as a single conventional subject).
+
+    GitHub's squash merge appends `` (#{pr_number})``. The stored subject must
+    still fit in 100 characters.
+    """
     if not title:
         return ["PR title is empty"]
     if MERGE_RE.match(title):
         return ["PR title must be a conventional commit subject, not a merge/plumbing title"]
     if not is_conventional_header(title):
         return [f"PR title is not conventional: '{title}'"]
+    if pr_number is not None:
+        if pr_number < 1:
+            return ["PR number must be a positive integer"]
+        suffix = f" (#{pr_number})"
+        subject = title + suffix
+        if not is_conventional_header(subject):
+            limit = 100 - len(suffix)
+            return [
+                f"PR title becomes {len(subject)} characters after GitHub squash appends '{suffix}'; "
+                f"shorten it to at most {limit} characters so the squash subject stays within 100"
+            ]
     return []
 
 
@@ -443,6 +458,10 @@ def main() -> int:
         help="validate a PR title as a single conventional commit subject",
     )
     parser.add_argument(
+        "--pr-number", type=int, default=None,
+        help="pull request number GitHub appends as ' (#N)' when squash-merging",
+    )
+    parser.add_argument(
         "--message", default=None,
         help="validate a single explicit commit message (read from file when '-' is given)",
     )
@@ -532,7 +551,7 @@ def main() -> int:
         return 0
 
     if args.pr_title is not None:
-        failures.extend(validate_title(args.pr_title))
+        failures.extend(validate_title(args.pr_title, args.pr_number))
         if failures:
             for failure in failures:
                 print(f"pr title: {failure}", file=sys.stderr)
