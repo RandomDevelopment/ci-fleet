@@ -27,6 +27,26 @@ class RegistryWiringTests(unittest.TestCase):
             with self.subTest(task=expected[0]):
                 tasks.require_registered_task(expected)
 
+    def test_every_script_test_is_reachable_from_the_registry(self):
+        root = Path(__file__).resolve().parents[1]
+        self.assertEqual(tasks.unreachable_test_scripts(root), [])
+
+    def test_orphan_test_script_names_the_registry(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            scripts = root / 'scripts'
+            scripts.mkdir()
+            (scripts / 'validation_tasks.py').write_text(
+                "TASKS = [('kept', ['scripts/test-kept.sh'], False)]\n")
+            (scripts / 'validate.sh').write_text('python3 scripts/test_from_validate.py\n')
+            (scripts / 'test-kept.sh').write_text('#!/bin/bash\npython3 scripts/test_child.py\n')
+            (scripts / 'test_child.py').write_text('raise SystemExit(0)\n')
+            (scripts / 'test_from_validate.py').write_text('raise SystemExit(0)\n')
+            (scripts / 'test-orphan.sh').write_text('#!/bin/bash\necho orphan\n')
+            (scripts / 'helper.py').write_text('VALUE = 1\n')
+            with self.assertRaisesRegex(ValueError, r'validation never runs scripts/test-orphan\.sh: add each script to validation_tasks\.TASKS'):
+                tasks.unreachable_test_scripts(root)
+
     def test_missing_or_wrong_task_command_is_rejected(self):
         for expected in self.REQUIRED:
             missing = [task for task in tasks.TASKS if task[0] != expected[0]]

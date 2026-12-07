@@ -56,6 +56,7 @@ TASKS = [
     ('fleet-overview', ['python3', 'scripts/test_fleet_overview.py'], False),
     ('quickstart', ['python3', 'scripts/test_quickstart.py'], False),
     ('github-bootstrap', ['scripts/test-bootstrap-github.sh'], True),
+    ('bootstrap-syntax', ['scripts/test-bootstrap-syntax.sh'], False),
     ('commit-policy', ['python3', 'scripts/test_validate_commits.py'], False),
     ('workflow-policy', ['python3', 'scripts/test_workflow_tag_validation.py'], False),
     ('status-schema', ['python3', '-m', 'json.tool', 'schemas/status-report-v1.json'], False),
@@ -86,6 +87,36 @@ def require_registered_task(expected):
     lines = Path(__file__).with_name('validate.sh').read_text().splitlines()
     if dispatch not in (line.strip() for line in lines):
         raise ValueError('validate.sh does not dispatch the validation registry')
+
+
+def _mentions_script(blob, name):
+    return re.search(r'(?<![A-Za-z0-9_])' + re.escape(name) + r'(?![A-Za-z0-9_.-])', blob) is not None
+
+
+def unreachable_test_scripts(root):
+    scripts = Path(root) / 'scripts'
+    candidates = sorted(path for path in scripts.iterdir()
+                        if path.is_file() and re.fullmatch(r'test[-_].*\.(py|sh)', path.name))
+    pending = [scripts / 'validation_tasks.py', scripts / 'validate.sh']
+    seen = set()
+    reached = set()
+    while pending:
+        path = pending.pop()
+        if path in seen or not path.is_file():
+            continue
+        seen.add(path)
+        blob = path.read_text(errors='replace')
+        for candidate in candidates:
+            if candidate.name in reached or not _mentions_script(blob, candidate.name):
+                continue
+            reached.add(candidate.name)
+            pending.append(candidate)
+    missing = [f'scripts/{path.name}' for path in candidates if path.name not in reached]
+    if missing:
+        raise ValueError(
+            'validation never runs ' + ', '.join(missing)
+            + ': add each script to validation_tasks.TASKS or invoke it from a registered test or from scripts/validate.sh')
+    return []
 
 
 def record(event, **fields):
