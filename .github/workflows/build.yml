@@ -188,6 +188,7 @@ jobs:
           SOURCE: ${{ github.event.pull_request.head.sha || github.sha }}
           BASE: ${{ github.event.pull_request.base.sha || github.event.before }}
           PR_TITLE: ${{ github.event.pull_request.title }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
           EVENT_NAME: ${{ github.event_name }}
           REF_TYPE: ${{ github.ref_type }}
           TAG_NAME: ${{ github.ref_name }}
@@ -195,7 +196,7 @@ jobs:
           main=$(git rev-parse origin/main)
           if [[ -z "$BASE" || "$BASE" =~ ^0+$ ]]; then BASE=$(git merge-base "$SOURCE" "$main"); fi
           args=()
-          if [[ "$EVENT_NAME" == pull_request ]]; then args+=(--pr-title "$PR_TITLE"); fi
+          if [[ "$EVENT_NAME" == pull_request ]]; then args+=(--pr-title "$PR_TITLE" --pr-number "$PR_NUMBER"); fi
           if [[ "$REF_TYPE" == tag ]]; then args+=(--tag "$TAG_NAME" --tag-created); fi
           # The convention job independently rejects moved tags. The trusted
           # main scanner above remains a separate guard during migration.

@@ -36,6 +36,8 @@ and agents editing this repository.
   marker, separator, and description) is limited to <=100 characters and the
   description begins with a lowercase letter (lowercase ASCII type + scope is
   the convention; the subject itself may contain capitals for identifiers).
+  A pull request title must still fit after GitHub appends ` (#<number>)`
+  on squash merge. `validate_title` rejects a title that would not.
 - Separate the subject from the body with exactly one blank line.
 - Footers use `Token: value` form. A breaking change MAY also be declared with
   a `BREAKING CHANGE:` footer (uppercase, per spec).

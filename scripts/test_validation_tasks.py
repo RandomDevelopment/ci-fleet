@@ -19,6 +19,7 @@ class RegistryWiringTests(unittest.TestCase):
     REQUIRED = [
         ('network-policy', ['python3', 'scripts/test_apply_docker_network_policy.py'], False),
         ('numeric-regressions', ['scripts/test-numeric-regressions.sh'], False),
+        ('bootstrap-syntax', ['scripts/test-bootstrap-syntax.sh'], False),
         ('deployer-units', ['scripts/test-deployer-units.sh'], True),
     ]
 
@@ -26,6 +27,46 @@ class RegistryWiringTests(unittest.TestCase):
         for expected in self.REQUIRED:
             with self.subTest(task=expected[0]):
                 tasks.require_registered_task(expected)
+
+    def test_every_script_test_is_reachable_from_the_registry(self):
+        root = Path(__file__).resolve().parents[1]
+        tasks.unreachable_test_scripts(root)
+
+    def test_orphan_test_script_names_the_registry(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            scripts = root / 'scripts'
+            scripts.mkdir()
+            registry = [('kept', ['scripts/test-kept.sh'], False)]
+            (scripts / 'validate.sh').write_text(
+                'validation_command fixture python3 scripts/test_from_validate.py\n'
+                'validation_command compile python3 -m py_compile \\\n'
+                '  scripts/test_compile_only.py\n'
+                '# bash scripts/test-comment-only.sh\n')
+            (scripts / 'test-kept.sh').write_text(
+                "#!/bin/bash\ntrue # <<'SH'\n"
+                'bash "$repo_root/scripts/test-child.sh"\n'
+                "cat <<'SH'\n\tSH\nbash scripts/test-heredoc-only.sh\nSH\n"
+                "cat <<'LITERAL'\nbash scripts/test-backslash-only.sh\nbackslash \\\nLITERAL\n"
+                'cat <<UNQUOTED\nbackslash \\\nUNQUOTED\n'
+                'bash scripts/test-unquoted-only.sh\nUNQUOTED\n'
+                'bash "$repo_root/scripts/test-child-after-heredoc.sh"\n'
+                'echo "scripts/test-comment-only.sh"\n')
+            (scripts / 'test-child.sh').write_text('exit 0\n')
+            (scripts / 'test-child-after-heredoc.sh').write_text('exit 0\n')
+            (scripts / 'test_from_validate.py').write_text('raise SystemExit(0)\n')
+            (scripts / 'test-orphan.sh').write_text('#!/bin/bash\necho orphan\n')
+            (scripts / 'test-backslash-only.sh').write_text('exit 63\n')
+            (scripts / 'test-comment-only.sh').write_text('exit 0\n')
+            (scripts / 'test-heredoc-only.sh').write_text('exit 63\n')
+            (scripts / 'test-unquoted-only.sh').write_text('exit 63\n')
+            (scripts / 'test_compile_only.py').write_text('raise SystemExit(0)\n')
+            (scripts / 'helper.py').write_text('VALUE = 1\n')
+            with self.assertRaisesRegex(
+                    ValueError, r'validation never runs scripts/test-backslash-only\.sh, scripts/test-comment-only\.sh, '
+                    r'scripts/test-heredoc-only\.sh, scripts/test-orphan\.sh, scripts/test-unquoted-only\.sh, '
+                    r'scripts/test_compile_only\.py: add each script to validation_tasks\.TASKS'):
+                tasks.unreachable_test_scripts(root, registry)
 
     def test_missing_or_wrong_task_command_is_rejected(self):
         for expected in self.REQUIRED:
@@ -179,7 +220,7 @@ Path(own + '.done').touch()
     def test_source_policy_tools_and_boot_changes_invalidate_reuse(self):
         from local_validate import regression_context
         report = dict.fromkeys(('suite', 'profile', 'source', 'reviewed_head', 'tree', 'base', 'policy', 'main',
-                                'executor_revision', 'pr_title', 'tag', 'tag_created', 'tools', 'release_tags'), 'fixture')
+                                'executor_revision', 'pr_title', 'pr_number', 'tag', 'tag_created', 'tools', 'release_tags'), 'fixture')
         original = regression_context(report)
         for field in report:
             changed = copy.deepcopy(report); changed[field] = 'changed'

@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import re
+import shlex
 import signal
 import subprocess
 import sys
@@ -56,6 +57,7 @@ TASKS = [
     ('fleet-overview', ['python3', 'scripts/test_fleet_overview.py'], False),
     ('quickstart', ['python3', 'scripts/test_quickstart.py'], False),
     ('github-bootstrap', ['scripts/test-bootstrap-github.sh'], True),
+    ('bootstrap-syntax', ['scripts/test-bootstrap-syntax.sh'], False),
     ('commit-policy', ['python3', 'scripts/test_validate_commits.py'], False),
     ('workflow-policy', ['python3', 'scripts/test_workflow_tag_validation.py'], False),
     ('status-schema', ['python3', '-m', 'json.tool', 'schemas/status-report-v1.json'], False),
@@ -86,6 +88,72 @@ def require_registered_task(expected):
     lines = Path(__file__).with_name('validate.sh').read_text().splitlines()
     if dispatch not in (line.strip() for line in lines):
         raise ValueError('validate.sh does not dispatch the validation registry')
+
+
+# Match the direct command forms used by the registry and shell test callers.
+TEST_COMMAND = re.compile(
+    r'^[ \t]*(?:validation_command [\w-]+[ \t]+)?'
+    r'(?:unshare --mount --propagation private[ \t]+)?'
+    r'(?:(?:bash|python3(?:[ \t]+-[IB])*)[ \t]+)?'
+    r'''(?P<quote>["']?)(?:(?:\$repo_root|\$\{repo_root\})/|\./)?'''
+    r'(?P<path>scripts/test[-_][\w.-]*\.(?:py|sh))(?P=quote)(?=[ \t;]|$)',
+    re.MULTILINE,
+)
+SHELL_HEREDOC = re.compile(
+    # An opener must be outside quotes and before any inline comment.
+    r"""^(?:[^#<'"\\\n]|\\[^\n]|'[^'\n]*'|"(?:[^"\\\n]|\\[^\n])*")*"""
+    r'<<(?P<strip_tabs>-)?[ \t]*'
+    r'''(?P<quote>["']?)(?P<end>\w+)(?P=quote)(?=[ \t;&|<>\n]|$)''',
+)
+
+
+def shell_code_lines(source):
+    lines = iter(source.splitlines(keepends=True))
+    for line in lines:
+        yield line
+        heredoc = SHELL_HEREDOC.match(line)
+        if not heredoc:
+            continue
+        continued = ''
+        for line in lines:
+            body = line.removesuffix('\n')
+            trailing_backslashes = len(body) - len(body.rstrip('\\'))
+            if not heredoc['quote'] and trailing_backslashes % 2:
+                continued += body[:-1]
+                continue
+            body = continued + body
+            if heredoc['strip_tabs']:
+                body = body.lstrip('\t')
+            if body == heredoc['end']:
+                break
+            continued = ''
+
+
+def unreachable_test_scripts(root, registry=TASKS):
+    root = Path(root)
+    scripts = root / 'scripts'
+    candidates = {f'scripts/{path.name}' for path in scripts.iterdir()
+                  if path.is_file() and re.fullmatch(r'test[-_].*\.(py|sh)', path.name)}
+    pending = ['scripts/validate.sh']
+    for _, command, _ in registry:
+        match = TEST_COMMAND.match(shlex.join(command))
+        if match:
+            pending.append(match['path'])
+    reached = set()
+    while pending:
+        path = pending.pop()
+        if path in reached:
+            continue
+        reached.add(path)
+        if path.endswith('.sh') and (root / path).is_file():
+            source = ''.join(shell_code_lines((root / path).read_text()))
+            source = source.replace('\\\n', '')
+            pending.extend(match['path'] for match in TEST_COMMAND.finditer(source))
+    missing = sorted(candidates - reached)
+    if missing:
+        raise ValueError(
+            'validation never runs ' + ', '.join(missing)
+            + ': add each script to validation_tasks.TASKS or invoke it from a registered test or from scripts/validate.sh')
 
 
 def record(event, **fields):
