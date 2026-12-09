@@ -8,6 +8,7 @@ copy, so a branch-local commit cannot weaken its own tag policy.
 
 from __future__ import annotations
 
+from itertools import takewhile
 import os
 import re
 import shlex
@@ -106,6 +107,7 @@ class WorkflowEventTests(unittest.TestCase):
 
     def test_runner_override_routes_both_required_jobs_with_bounded_budgets(self) -> None:
         import yaml
+        from check_doc_links import prose_lines
         from verify_dependabot_patch import BUILD_CHECK
 
         workflow = yaml.safe_load(self.text)
@@ -136,7 +138,9 @@ class WorkflowEventTests(unittest.TestCase):
         invocation = re.search(r"^[ \t]*(?:sudo[ \t]+)?python3[ \t]+scripts/local_validate\.py[ \t]+(.*)",
                                step["run"].replace("\\\n", ""), re.MULTILINE)
         self.assertIsNotNone(invocation, "The complete local suite must invoke scripts/local_validate.py")
-        args = shlex.split(invocation.group(1), comments=True)
+        shell = shlex.shlex(invocation.group(1), posix=True, punctuation_chars=";&|")
+        shell.whitespace_split = True
+        args = list(takewhile(lambda token: not token.startswith((";", "&", "|")), shell))
         self.assertEqual(args.count("--timeout"), 1, "Set one --timeout for scripts/local_validate.py")
         seconds = args[args.index("--timeout") + 1]
         self.assertRegex(seconds, r"\A[1-9][0-9]*\Z")
@@ -151,7 +155,8 @@ class WorkflowEventTests(unittest.TestCase):
         ):
             with self.subTest(doc=filename):
                 doc = (ROOT / "docs" / filename).read_text()
-                normalized = re.sub(r"(?<=\d),(?=\d)", "", doc)
+                prose = "\n".join(line for _, line in prose_lines(doc))
+                normalized = re.sub(r"(?<=\d),(?=\d)", "", prose)
                 self.assertEqual(re.findall(pattern.replace(" ", r"\s+"), normalized, re.MULTILINE), expected,
                                  f"{filename} budget must match the validate job")
 
