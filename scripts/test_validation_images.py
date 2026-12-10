@@ -4,6 +4,7 @@ import io
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import tempfile
 import tarfile
@@ -15,6 +16,44 @@ from test_apt_cache_e2e import release_archive
 
 ROOT = Path(__file__).resolve().parents[1]
 BUILDX_VERSION = parse_pins((ROOT / DOCKERFILE).read_text()).client_version
+
+
+class ManagedImageDocumentationTests(unittest.TestCase):
+    def test_managed_image_pins_are_documented(self):
+        doc = (ROOT / 'docs/MANAGED-IMAGES.md').read_text()
+        dockerfiles = {}
+        for path in ('runner/Dockerfile', 'controller/Dockerfile'):
+            source = (ROOT / path).read_text()
+            source = re.sub(r'^[ \t]*#[^\n]*\n', '', source, flags=re.MULTILINE)
+            dockerfiles[path] = re.sub(r'\\[ \t]*\n', '', source)
+
+        for path, dockerfile in dockerfiles.items():
+            for digest in re.findall(r'^[ \t]*FROM[ \t]+[^\n]*@(sha256:[0-9a-f]{64})(?=\s|$)',
+                                     dockerfile, re.MULTILINE | re.IGNORECASE):
+                with self.subTest(path=path, digest=digest):
+                    self.assertTrue(digest in doc, f'{path} FROM pin {digest} is missing from MANAGED-IMAGES.md')
+
+        runner = dockerfiles['runner/Dockerfile']
+        runner_version = re.search(r'^[ \t]*(?i:ARG)[ \t]+RUNNER_VERSION=(\S+)', runner, re.MULTILINE)
+        self.assertIsNotNone(runner_version, 'runner/Dockerfile is missing ARG RUNNER_VERSION')
+        version = runner_version.group(1)
+        with self.subTest(arg='RUNNER_VERSION'):
+            self.assertIsNotNone(re.search(rf'\b{re.escape(version)}\b(?!\.\d)', doc),
+                                 f'RUNNER_VERSION {version} is missing from MANAGED-IMAGES.md')
+
+        for arg, digest in re.findall(r'^[ \t]*(?i:ARG)[ \t]+((?:DOCKER_CLI|COMPOSE|BUILDX)_SHA256_\w+)=(\S+)',
+                                      runner, re.MULTILINE):
+            with self.subTest(arg=arg):
+                self.assertTrue(digest in doc, f'{arg} {digest} is missing from MANAGED-IMAGES.md')
+
+        builder = re.search(r'^[ \t]*FROM[ \t]+golang:(\d+\.\d+\.\d+)', dockerfiles['controller/Dockerfile'],
+                            re.MULTILINE | re.IGNORECASE)
+        self.assertIsNotNone(builder, 'controller/Dockerfile is missing a versioned golang builder')
+        version = builder.group(1)
+        paragraph = next((p for p in doc.split('\n\n') if 'matching the pinned builder' in p), '')
+        with self.subTest(image='golang'):
+            self.assertIsNotNone(re.search(rf'\b{re.escape(version)}\b(?!\.\d)', paragraph),
+                                 f'Go {version} is missing from the paragraph containing "matching the pinned builder"')
 
 
 class ImageSelectionTests(unittest.TestCase):

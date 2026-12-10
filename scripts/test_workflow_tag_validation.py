@@ -8,8 +8,10 @@ copy, so a branch-local commit cannot weaken its own tag policy.
 
 from __future__ import annotations
 
+from itertools import takewhile
 import os
 import re
+import shlex
 import subprocess
 import tempfile
 import textwrap
@@ -105,6 +107,7 @@ class WorkflowEventTests(unittest.TestCase):
 
     def test_runner_override_routes_both_required_jobs_with_bounded_budgets(self) -> None:
         import yaml
+        from check_doc_links import prose_lines
         from verify_dependabot_patch import BUILD_CHECK
 
         workflow = yaml.safe_load(self.text)
@@ -113,7 +116,7 @@ class WorkflowEventTests(unittest.TestCase):
         self.assertEqual(workflow["name"], "ci-fleet tests, image builds and cleanup")
         self.assertEqual(triggers["workflow_run"]["workflows"], [workflow["name"]])
         self.assertEqual(BUILD_CHECK, "Run the full ci-fleet validation suite")
-        for name, budget in (("commit-convention", 5), ("validate", 240)):
+        for name in ("commit-convention", "validate"):
             job = workflow["jobs"][name]
             selector = job["runs-on"]
             self.assertTrue(selector.startswith("${{ ") and selector.endswith(" }}"))
@@ -122,12 +125,40 @@ class WorkflowEventTests(unittest.TestCase):
                 expression = expression.replace("||", "or")
                 with self.subTest(job=name, label=label):
                     self.assertEqual(eval(expression, {"__builtins__": {}}, {}), label or "ubuntu-latest")
-            self.assertEqual(job["timeout-minutes"], budget)
+        self.assertEqual(workflow["jobs"]["commit-convention"]["timeout-minutes"], 5)
         self.assertEqual(workflow["permissions"], {"contents": "read"})
         self.assertEqual(workflow["jobs"]["validate"]["name"], BUILD_CHECK)
-        step = next(step for step in workflow["jobs"]["validate"]["steps"]
+
+        validate = workflow["jobs"]["validate"]
+        minutes = validate["timeout-minutes"]
+        self.assertIs(type(minutes), int)
+        self.assertGreater(minutes, 0)
+        step = next(step for step in validate["steps"]
                     if step["name"] == "Run the complete local suite")
-        self.assertIn("--timeout 10800", step["run"])
+        invocation = re.search(r"^[ \t]*(?:sudo[ \t]+)?python3[ \t]+scripts/local_validate\.py[ \t]+(.*)",
+                               step["run"].replace("\\\n", ""), re.MULTILINE)
+        self.assertIsNotNone(invocation, "The complete local suite must invoke scripts/local_validate.py")
+        shell = shlex.shlex(invocation.group(1), posix=True, punctuation_chars=";&|")
+        shell.whitespace_split = True
+        args = list(takewhile(lambda token: not token.startswith((";", "&", "|")), shell))
+        self.assertEqual(args.count("--timeout"), 1, "Set one --timeout for scripts/local_validate.py")
+        seconds = args[args.index("--timeout") + 1]
+        self.assertRegex(seconds, r"\A[1-9][0-9]*\Z")
+        for filename, pattern, expected in (
+            ("CONTRIBUTING.md", r"^The engine integration job has a (\d+)-minute ceiling", [str(minutes)]),
+            ("LOCAL-VALIDATION.md",
+             r"^The complete infrastructure job has a (\d+)-minute ceiling and (\d+)-second stage",
+             [(str(minutes), seconds)]),
+            ("DESIGN-DECISIONS.md",
+             r"^(?:PR #\d+ )?extends the complete infrastructure job to (\d+) minutes with (\d+)-second",
+             [(str(minutes), seconds)]),
+        ):
+            with self.subTest(doc=filename):
+                doc = (ROOT / "docs" / filename).read_text()
+                prose = "\n".join(line for _, line in prose_lines(doc))
+                normalized = re.sub(r"(?<=\d),(?=\d)", "", prose)
+                self.assertEqual(re.findall(pattern.replace(" ", r"\s+"), normalized, re.MULTILINE), expected,
+                                 f"{filename} budget must match the validate job")
 
     def assert_jobs_enabled(self, expected: bool, *, event: str = "pull_request",
                             state: str = "open", deleted: bool = False,
