@@ -43,7 +43,13 @@ On restart, it recovers only managed runners carrying the same fleet-instance an
 
 The listener ignores late authenticated events for this instance's generated runner names only after Docker confirms their containers are gone; unrelated names and inspection errors still fail.
 
-The pinned SDK also documents canceled scale-set assignments that never reach a runner. The controller ignores such a completion only when `result` is exactly `canceled`, `runnerName` is empty, `runnerId` is zero, `runnerAssignTime` is unset, the job ID is nonempty, and the runner request ID is positive. This conservative exception does not complete or remove any managed runner. Scaling continues to use the scale-set statistics. A blank runner name alone does not prove assignment cancellation.
+A job can be canceled before a runner acquires it. The controller ignores the
+completion only if `result` is exactly `canceled`, `runnerName` is empty,
+`runnerId` is zero, `runnerAssignTime` is unset and the job ID is nonempty.
+The runner request ID must be positive, or zero with a positive workflow run ID.
+The controller leaves managed runners unchanged for that event and processes
+the remaining messages in the batch. The listener acknowledges the batch only
+after processing and cleanup succeed. Scaling still uses the scale-set statistics.
 
 Before handling a completion, the controller logs its result, runner name and ID, runner assignment time, job ID, runner request ID, and workflow run ID. Unknown or contradictory events and Docker inspection or cleanup errors still fail.
 

@@ -22,6 +22,13 @@ func unassignedCancellation() scaleset.JobCompleted {
 	return scaleset.JobCompleted{Result: "canceled", JobMessageBase: scaleset.JobMessageBase{JobID: "unassigned-job", RunnerRequestID: 7}}
 }
 
+func zeroRequestCancellation() scaleset.JobCompleted {
+	job := unassignedCancellation()
+	job.RunnerRequestID = 0
+	job.WorkflowRunID = 42
+	return job
+}
+
 func TestUnassignedCancellationRequiresUnambiguousIdentity(t *testing.T) {
 	for _, test := range []struct {
 		name string
@@ -38,6 +45,11 @@ func TestUnassignedCancellationRequiresUnambiguousIdentity(t *testing.T) {
 		{name: "runner assignment", edit: func(j *scaleset.JobCompleted) { j.RunnerAssignTime = time.Unix(1, 0) }},
 		{name: "missing job ID", edit: func(j *scaleset.JobCompleted) { j.JobID = "" }},
 		{name: "missing request ID", edit: func(j *scaleset.JobCompleted) { j.RunnerRequestID = 0 }},
+		{name: "negative request with run", edit: func(j *scaleset.JobCompleted) { j.RunnerRequestID = -1; j.WorkflowRunID = 42 }},
+		{name: "negative run without request", edit: func(j *scaleset.JobCompleted) { j.RunnerRequestID = 0; j.WorkflowRunID = -1 }},
+		{name: "zero request missing job", edit: func(j *scaleset.JobCompleted) { j.RunnerRequestID = 0; j.WorkflowRunID = 42; j.JobID = "" }},
+		{name: "zero request assigned", edit: func(j *scaleset.JobCompleted) { j.RunnerRequestID = 0; j.WorkflowRunID = 42; j.RunnerID = 1 }},
+		{name: "zero request success", edit: func(j *scaleset.JobCompleted) { j.RunnerRequestID = 0; j.WorkflowRunID = 42; j.Result = "success" }},
 		{name: "negative request ID", edit: func(j *scaleset.JobCompleted) { j.RunnerRequestID = -1 }},
 		{name: "unrelated name", edit: func(j *scaleset.JobCompleted) { j.RunnerName = "other-runner" }},
 	} {
@@ -84,20 +96,23 @@ func TestUnknownBlankCompletionRetainsDiagnosticFields(t *testing.T) {
 }
 
 func TestUnassignedCompletionPreservesTheRestOfTheSDKBatch(t *testing.T) {
-	for _, invalid := range []bool{false, true} {
-		name := "documented cancellation"
-		if invalid {
-			name = "contradictory cancellation"
-		}
-		t.Run(name, func(t *testing.T) {
-			job := unassignedCancellation()
-			if invalid {
-				job.RunnerID = 1
-			}
-			const live = "ci-fleet-example-0123abcd"
+	const live = "ci-fleet-example-0123abcd"
+	contradictory := unassignedCancellation()
+	contradictory.RunnerID = 1
+	for _, test := range []struct {
+		name      string
+		job       scaleset.JobCompleted
+		trailing  string
+		wantError string
+	}{
+		{"documented cancellation", unassignedCancellation(), live, ""},
+		{"contradictory cancellation", contradictory, live, `unknown runner ""`},
+		{"unknown trailing runner", zeroRequestCancellation(), "other-runner", `unknown runner "other-runner"`},
+	} {
+		t.Run(test.name, func(t *testing.T) {
 			client := &lifecycleBatchClient{message: &scaleset.RunnerScaleSetMessage{
 				MessageID: 8, Statistics: &scaleset.RunnerScaleSetStatistic{},
-				JobCompletedMessages: []*scaleset.JobCompleted{&job, {RunnerName: live, Result: "canceled"}},
+				JobCompletedMessages: []*scaleset.JobCompleted{&test.job, {RunnerName: test.trailing, Result: "canceled"}},
 			}}
 			var removals atomic.Int32
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -129,11 +144,12 @@ func TestUnassignedCompletionPreservesTheRestOfTheSDKBatch(t *testing.T) {
 				t.Fatal(err)
 			}
 			err = l.Run(context.Background(), scaler)
+			invalid := test.wantError != ""
 			if client.acknowledged.Load() == invalid {
 				t.Fatal("SDK acknowledgment did not match batch success")
 			}
 			if invalid {
-				if err == nil || !strings.Contains(err.Error(), "unknown runner") || client.polls != 1 || removals.Load() != 0 || scaler.runners.count() != 1 {
+				if err == nil || !strings.Contains(err.Error(), test.wantError) || client.polls != 1 || removals.Load() != 0 || scaler.runners.count() != 1 {
 					t.Fatalf("invalid completion was not rejected: err=%v polls=%d removals=%d", err, client.polls, removals.Load())
 				}
 			} else if !errors.Is(err, context.Canceled) || client.polls != 2 || removals.Load() != 1 || scaler.runners.count() != 0 {
