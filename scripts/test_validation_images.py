@@ -27,6 +27,14 @@ class ManagedImageDocumentationTests(unittest.TestCase):
             source = re.sub(r'^[ \t]*#[^\n]*\n', '', source, flags=re.MULTILINE)
             dockerfiles[path] = re.sub(r'\\[ \t]*\n', '', source)
 
+        stages = re.compile(r'^[ \t]*(?i:FROM)[ \t]+(\S+)', re.MULTILINE)
+        runner_base = stages.findall(dockerfiles['runner/Dockerfile'])[-1]
+        controller_base = stages.findall(dockerfiles['controller/Dockerfile'])[-1]
+        self.assertTrue(
+            runner_base == controller_base and re.fullmatch(r'debian:[^@]+@sha256:[0-9a-f]{64}', runner_base),
+            f'Expected the same Debian runtime tag and digest for runner {runner_base} and controller {controller_base}',
+        )
+
         for path, dockerfile in dockerfiles.items():
             for digest in re.findall(r'^[ \t]*FROM[ \t]+[^\n]*@(sha256:[0-9a-f]{64})(?=\s|$)',
                                      dockerfile, re.MULTILINE | re.IGNORECASE):

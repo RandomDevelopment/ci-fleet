@@ -266,7 +266,7 @@ PY
   else
     return 1
   fi
-  [[ ${CI_FLEET_GITHUB_APP_ID:-} =~ ^([0-9]+|(Iv1\.)?[A-Za-z0-9]+)$ && ${CI_FLEET_GITHUB_APP_CLIENT_ID:-} =~ ^(Iv1\.)?[A-Za-z0-9]+$ && ${CI_FLEET_GITHUB_APP_SLUG:-} =~ ^[a-z0-9-]+$ ]] || die 'existing bootstrap state is invalid'
+  [[ ${CI_FLEET_GITHUB_APP_ID:-} =~ ^([0-9]+|(Iv1\.)?[A-Za-z0-9]+)$ && ${CI_FLEET_GITHUB_APP_CLIENT_ID:-} =~ ^[A-Za-z0-9._-]+$ && ${CI_FLEET_GITHUB_APP_SLUG:-} =~ ^[a-z0-9-]+$ ]] || die 'existing bootstrap state is invalid'
   [[ -z $requested_app_name || $requested_app_name == "$CI_FLEET_GITHUB_APP_SLUG" ]] || die 'requested App name differs from persisted identity'
   [[ ${CI_FLEET_GITHUB_APP_PRIVATE_KEY_FILE:-/etc/ci-fleet/secrets/github-app.pem} == /etc/ci-fleet/secrets/github-app.pem ]] || die 'existing bootstrap PEM path is unsupported'
   [[ -f $pem && ! -L $pem && $(stat -c %a "$pem") == 600 && $(stat -c %u "$pem") == "$expected_uid" ]] || die 'existing bootstrap PEM is invalid'
@@ -281,7 +281,7 @@ from pathlib import Path
 source, pem, state = map(Path, sys.argv[1:4]); organization, instance, app_name = sys.argv[4:]
 value=json.loads(source.read_text())
 if not isinstance(value.get('pem'),str) or 'PRIVATE KEY' not in value['pem']: raise SystemExit(1)
-if not isinstance(value.get('id'),int) or not re.fullmatch(r'(Iv1\.)?[A-Za-z0-9]+',str(value.get('client_id',''))): raise SystemExit(1)
+if not isinstance(value.get('id'),int) or not re.fullmatch(r'^[A-Za-z0-9._-]+$',str(value.get('client_id',''))): raise SystemExit(1)
 slug=str(value.get('slug',''))
 if slug != app_name or not re.fullmatch(r'[a-z0-9-]+',slug): raise SystemExit(1)
 pem.write_text(value['pem']); os.chmod(pem,0o600)

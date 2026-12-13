@@ -22,6 +22,26 @@ ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github" / "workflows" / "build.yml"
 
 
+class WorkflowActionTests(unittest.TestCase):
+    def test_one_sha_per_action_across_tracked_workflows(self) -> None:
+        import yaml
+
+        paths = subprocess.check_output(
+            ["git", "ls-files", "-z", "--", ":(glob)**/.github/workflows/*.yml"], cwd=ROOT, text=True
+        )
+        pins: dict[str, set[str]] = {}
+        for path in paths.rstrip("\0").split("\0"):
+            workflow = yaml.safe_load((ROOT / path).read_text(encoding="utf-8"))
+            for job in workflow["jobs"].values():
+                for step in job.get("steps", []):
+                    pin = re.fullmatch(r"actions/([\w.-]+)@([0-9a-fA-F]{40})", step.get("uses", ""))
+                    if pin:
+                        name, sha = pin.groups()
+                        pins.setdefault(name, set()).add(sha)
+        for name, shas in pins.items():
+            self.assertEqual(len(shas), 1, f"actions/{name} has conflicting pins: {sorted(shas)}")
+
+
 class TrustedTagValidatorTests(unittest.TestCase):
     def setUp(self) -> None:
         self.text = WORKFLOW.read_text(encoding="utf-8")

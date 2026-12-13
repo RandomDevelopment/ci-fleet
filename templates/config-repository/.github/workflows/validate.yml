@@ -21,7 +21,7 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Check out repository
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           persist-credentials: false
           fetch-depth: 0
@@ -34,7 +34,7 @@ jobs:
         run: '[[ "$VALIDATOR" =~ ^[0-9a-f]{40}$ && "$EXECUTOR" =~ ^[0-9a-f]{40}$ ]]'
 
       - name: Check out trusted engine
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: RandomDevelopment/ci-fleet
           ref: ${{ vars.CI_FLEET_VALIDATOR_REVISION }}
@@ -43,7 +43,7 @@ jobs:
           fetch-depth: 0
 
       - name: Check out trusted executor
-        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: RandomDevelopment/ci-fleet
           ref: ${{ vars.CI_FLEET_EXECUTOR_REVISION || vars.CI_FLEET_VALIDATOR_REVISION }}
