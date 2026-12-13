@@ -12,6 +12,8 @@ Operators can start with the task below. Agents use the [task-routing checklist]
 | Prepare my first staging deploy | [First staging deployment quickstart](STAGING-QUICKSTART.md) for separately authorized staging |
 | Upgrade an existing fleet | [Template upgrade guide by installed baseline](https://github.com/RandomDevelopment/ci-fleet-config-template/blob/main/docs/UPDATING.md#start-from-your-baseline) and [controller upgrade and rollback](DESIRED-STATE.md#check-upgrade-roll-back-and-remove) |
 | Choose a host role and complete or safely stop an operator workflow | [Operator workflows](OPERATOR-WORKFLOWS.md) |
+| Look up fleet terms and role definitions | [Glossary](GLOSSARY.md) |
+| Diagnose a pilot, controller, maintenance, or host failure | [Troubleshooting](TROUBLESHOOTING.md) |
 | Understand the whole system | [Architecture](ARCHITECTURE.md) |
 | Understand how ephemeral runners are created | [Runner controller design](CONTROLLER-DESIGN.md) |
 | Decide whether it fits my infrastructure | [Architecture](ARCHITECTURE.md) and the root [README](../README.md) |
@@ -38,19 +40,11 @@ The public configuration template has its own [first-install README](https://git
 
 ## Concepts
 
-| Term | Meaning |
-| --- | --- |
-| Fleet host | A generic Linux machine, VM, or VPS running Docker and a controller. It contains no project runtime. |
-| Controller | Host-side service that watches GitHub demand and creates or removes ephemeral runners. |
-| Ephemeral runner | A disposable GitHub Actions runner container that accepts one job and is destroyed. |
-| Project test container | The project-owned Docker image containing its Node, PHP, Python, database, or other test environment. |
-| Runner group | GitHub organization policy that controls which repositories may use a runner pool. |
-| Scale set | One controller's uniquely named runner capacity advertised to GitHub. |
-| Shared routing label | The stable `runs-on` capability used by compatible projects, regardless of which physical host accepts the job. |
-| Test shard | One bounded slice of a larger test suite, designed to run independently and usually finish within five minutes. |
-| Private delivery configuration | Repository allowlists, logical controllers, capacity budgets, environment policy, and required secret names kept in a private but secret-free repository. |
-| Desired state | A reviewed schema-v3 declaration of runner pools and logical controllers stored in a private, secret-free Git repository. |
-| Deployer host | A dedicated non-runner Linux host that applies exact-head approved immutable artifacts through application-owned deployment logic. |
+See the [glossary](GLOSSARY.md) for definitions of fleet roles, policy terms, and links to each owning document.
+
+## Troubleshooting
+
+See the [troubleshooting index](TROUBLESHOOTING.md) for failures already documented across the pilot, queuing, disk and network maintenance, reconciliation, observer, deployer, and tester runbooks. Each entry notes where the check or fix runs, whether it changes state, and the owning section.
 
 ## Design and boundaries
 

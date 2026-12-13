@@ -376,7 +376,7 @@ sudo ./scripts/install-deployer.sh \
   --install --config /etc/ci-fleet-deployer/deployer.conf
 ```
 
-Read-only validation:
+Installer `--check` requires authorization to start a transient health service. On success it leaves the application and active configuration intact. If interrupted, it can leave a protected adapter guard. [Failure recovery](#failure-recovery)
 
 ```bash
 sudo ./scripts/install-deployer.sh \
@@ -428,7 +428,7 @@ sudo ./scripts/install-deployer.sh \
   --rollback --force-stop-timeout --config /etc/ci-fleet-deployer/deployer.conf
 ```
 
-The report's next action is `restore-host-policy-evidence-then-check`. Restore the prior reviewed `deployer.conf`, exact-head approval evidence, and checkpoint evidence through the same protected operator process that created them; do not copy secrets through the shell. Then verify read-only:
+The report's next action is `restore-host-policy-evidence-then-check`. Restore the prior reviewed `deployer.conf`, exact-head approval evidence, and checkpoint evidence through the protected operator process that created them. Keep secret values out of the shell. Then run the authorized check, which starts a transient health service. If interrupted, follow the [adapter guard recovery guidance](#failure-recovery).
 
 ```bash
 sudo ./scripts/install-deployer.sh \
@@ -452,7 +452,7 @@ sudo systemctl start ci-fleet-deployer.service
 sudo systemctl status --no-pager ci-fleet-deployer.service
 ```
 
-The runtime and read-only checks serialize on the same flock. Deploy writes a mode-`0600` active-operation marker and removes it on completion. The protected adapter guard is retired only after successful durable core/application publication. A failed contained deployment retains the guard for operator reconciliation. While the adapter runs, `systemd-inhibit` blocks shutdown and sleep; the deploy service has an explicit 45-minute start/stop bound. Upgrade, rollback, drain, and uninstall refuse while that marker belongs to a live or bounded recent process. A root-owned stale marker older than the fixed one-hour recovery bound is removed only by a serialized mutating installer run. Unsafe or malformed stale state fails closed.
+Runtime operations and installer `--check` use the same flock. Deploy writes a mode-`0600` active-operation marker and removes it on completion. The protected adapter guard is retired only after successful durable core/application publication. A failed contained deployment retains the guard for operator reconciliation. While the adapter runs, `systemd-inhibit` blocks shutdown and sleep; the deploy service has an explicit 45-minute start/stop bound. Upgrade, rollback, drain, and uninstall refuse while that marker belongs to a live or bounded recent process. A root-owned stale marker older than the fixed one-hour recovery bound is removed only by a serialized mutating installer run. Unsafe or malformed stale state fails closed.
 
 Health runs every five minutes and cleanup daily. Their root services keep managed state and logs read-only except the protected adapter recovery store. They use protected temporary policy copies. Cleanup refuses while drained and is delegated to the application adapter because only application-owned code knows its exact resources. Core itself issues no Docker delete or prune command.
 
