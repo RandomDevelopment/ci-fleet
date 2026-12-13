@@ -409,6 +409,13 @@ class AdmissionTests(unittest.TestCase):
             sample["jobs"].append({**assigned, "observed_at": sample["observed_at"]})
         self.assertIn("queue_stalled", self.monitor(samples)["alerts"])
 
+        first = samples[0]
+        for lag in (1, 50):
+            with self.subTest(assignment_lag=lag):
+                assigned_at = first["observed_at"] + lag
+                with patch.dict(first, observed_at=assigned_at), patch.dict(first["jobs"][1], observed_at=assigned_at):
+                    self.assertNotIn("queue_stalled", self.monitor(samples)["alerts"])
+
     def test_idle_and_reserved_capacity(self):
         sample = self.sample(NOW)
         sample["jobs"] = []

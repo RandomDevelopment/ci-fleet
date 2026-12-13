@@ -146,7 +146,7 @@ def queue(policy, label, sample, now, known_assignments):
             or not isinstance(sample.get("jobs"), list) or not isinstance(sample.get("admission"), dict)
             or not fresh(sample["admission"].get("observed_at"), at, admission.MAX_AGE - 1)
             or admission.replay_policy(policy, sample["admission"], now)["status"] != "match"):
-        return None, False
+        return None, 0
     seen, waiting, assigned = {}, {}, set()
     for report in sample["jobs"]:
         job = report.get("job", {})
@@ -160,21 +160,21 @@ def queue(policy, label, sample, now, known_assignments):
                 or report.get("expected_label") != label
                 or job.get("only_expected_label") is not True or job.get("has_expected_label") is not True
                 or not snapshot.commit(job.get("head_sha")) or key in seen and report != seen[key]):
-            return None, False
+            return None, 0
         seen[key] = report
         if job.get("status") not in admission.JOB_STATES:
-            return None, False
+            return None, 0
         if job.get("assignment") == "expected_group" and positive(job.get("runner_id")):
             assigned.add(key)
             continue
         if job.get("assignment") != "unassigned" or "runner_id" in job or job["status"] == "in_progress":
-            return None, False
+            return None, 0
         if job.get("status") == "queued":
             created = job.get("created_at")
             if not positive(created) or created > observed:
-                return None, False
+                return None, 0
             waiting[(*key, job["head_sha"], created)] = observed
-    progress = bool(assigned - known_assignments)
+    progress = max((seen[key]["observed_at"] for key in assigned - known_assignments), default=0)
     known_assignments.update(assigned)
     return waiting, progress
 
@@ -208,6 +208,7 @@ def evaluate(policy, controller, label, samples, now):
     since, previous, workers = {}, 0, []
     capacity_times = {}
     known_assignments = set()
+    last_assignment = 0
     for index, sample in enumerate(samples):
         at = sample["observed_at"]
         if not positive(at) or not previous < at <= now:
@@ -226,6 +227,7 @@ def evaluate(policy, controller, label, samples, now):
         alerts = []
         slots = worker_checks(worker, label, check_at, alerts)
         waiting, progress = queue(policy, label, sample, check_at, known_assignments)
+        last_assignment = max(last_assignment, progress)
         if at - previous > GAP or progress:
             since = {}
         previous = at
@@ -238,7 +240,7 @@ def evaluate(policy, controller, label, samples, now):
             end = min(times.values())
             ongoing = {}
             for key, observed in waiting.items():
-                start = max(stamp, observed)
+                start = max(stamp, observed, last_assignment)
                 if key in since and 0 < observed - since[key][1] <= GAP:
                     start = since[key][0]
                 ongoing[key] = (start, observed)
