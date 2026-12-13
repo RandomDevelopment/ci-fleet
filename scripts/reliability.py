@@ -206,6 +206,7 @@ def evaluate(policy, controller, label, samples, now):
             or not isinstance(samples, list) or not samples):
         raise ValueError
     since, previous, workers = {}, 0, []
+    capacity_times = {}
     known_assignments = set()
     for index, sample in enumerate(samples):
         at = sample["observed_at"]
@@ -225,22 +226,28 @@ def evaluate(policy, controller, label, samples, now):
         alerts = []
         slots = worker_checks(worker, label, check_at, alerts)
         waiting, progress = queue(policy, label, sample, check_at, known_assignments)
-        prior_stamp = workers[-2].get("observed_at", 0) if len(workers) > 1 else 0
-        if at - previous > GAP or not 0 < worker.get("observed_at", 0) - prior_stamp <= GAP:
+        if at - previous > GAP or progress:
             since = {}
         previous = at
         if slots and waiting:
+            # A new collection can carry an older controller status or disk measurement.
+            times = {key: worker[key] for key in ("observed_at", "controller_at", "poll_at", "disk_at")}
+            if any(not 0 <= value - capacity_times.get(key, value) <= GAP for key, value in times.items()):
+                since = {}
+            capacity_times = times
+            end = min(times.values())
             ongoing = {}
             for key, observed in waiting.items():
                 start = max(stamp, observed)
-                if not progress and key in since and 0 < observed - since[key][1] <= GAP:
+                if key in since and 0 < observed - since[key][1] <= GAP:
                     start = since[key][0]
                 ongoing[key] = (start, observed)
             since = ongoing
-            if any(min(stamp, last) - start >= WINDOW for start, last in since.values()):
+            if any(min(end, last) - start >= WINDOW for start, last in since.values()):
                 alerts.append("queue_stalled")
         else:
             since = {}
+            capacity_times = {}
     increase = restart_increase(workers, now)
     if increase is not None and increase >= 3:
         alerts.append("restart_storm")

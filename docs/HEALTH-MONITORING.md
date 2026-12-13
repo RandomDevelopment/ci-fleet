@@ -213,9 +213,11 @@ Missing data never confirms recovery.
   on that route. Reports deduplicate repository, run, attempt and job ID.
   A changed source commit or creation time restarts the window. An assignment
   interrupts the window once per distinct job. Other queued jobs retain
-  their ages. Worker,
-  poll, status and job evidence must be at most two minutes old. Disk admission
-  must be ready within 75 seconds. Gaps over two minutes, stale or incomplete
+  their ages. Worker, poll, status and job evidence must be at most two
+  minutes old. Disk admission
+  must be ready within 75 seconds. The oldest current job, poll, controller
+  or disk observation bounds the end of the window. Collecting a saved
+  measurement again cannot advance its time. Gaps over two minutes, stale or incomplete
   reads and unknown routing break continuity. Zero runners at idle is normal.
 
 After separate approval, have the external monitor deduplicate by private

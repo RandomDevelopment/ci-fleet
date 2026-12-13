@@ -387,6 +387,11 @@ class AdmissionTests(unittest.TestCase):
             with self.subTest(key=key):
                 with patch.dict(last["worker"], {key: value}):
                     self.assertIsNone(self.monitor(samples)["slots"])
+        for index, lag in ((-1, 60), (4, 70)):
+            with self.subTest(index=index):
+                at = samples[index]["observed_at"] - lag
+                with patch.dict(samples[index]["worker"], controller_at=at, poll_at=at, disk_at=at):
+                    self.assertNotIn("queue_stalled", self.monitor(samples)["alerts"])
         for sample in samples:
             sample["jobs"][0]["observed_at"] -= 60
         self.assertNotIn("queue_stalled", self.monitor(samples)["alerts"])
