@@ -5,12 +5,15 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from desired_state import (
     DesiredStateError,
+    SAFE_IDENTIFIER,
     build_rendered_env,
     load_engine_capabilities,
     load_and_validate_config,
@@ -18,6 +21,7 @@ from desired_state import (
     validate_docker_network_policy,
     validate_host_values,
 )
+from endpoint_snapshot_sources import _enrollment_identity
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -460,6 +464,22 @@ class DesiredStateTests(unittest.TestCase):
             )
             with self.assertRaisesRegex(DesiredStateError, "duplicate variable"):
                 parse_env(path, allow_unknown=False)
+
+    def test_github_app_client_id_patterns(self) -> None:
+        for client_id in ("Iv1.EXAMPLE", "Iv23.EXAMPLE"):
+            with self.subTest(client_id=client_id), patch("endpoint_snapshot_sources.store.check_file"):
+                self.assertIsNotNone(SAFE_IDENTIFIER.fullmatch(client_id))
+                values = host_values()
+                values["CI_FLEET_GITHUB_APP_CLIENT_ID"] = client_id
+                self.assertEqual(_enrollment_identity(ROOT, values)["state"], "present")
+
+        bootstrap = (ROOT / "scripts/bootstrap-github.sh").read_text(encoding="utf-8")
+        for language, pattern in (
+            ("bash", r"CI_FLEET_GITHUB_APP_CLIENT_ID:-\} =~ (\S+)"),
+            ("python", r"re\.fullmatch\(r'([^']+)',str\(value\.get\('client_id'"),
+        ):
+            with self.subTest(bootstrap=language):
+                self.assertEqual(re.findall(pattern, bootstrap), [SAFE_IDENTIFIER.pattern])
 
     def test_host_values_require_absolute_key_path(self) -> None:
         values = copy.deepcopy(host_values())
