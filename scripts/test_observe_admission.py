@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 import observe_admission as observer
 import endpoint_snapshot
+import reliability
 from test_endpoint_snapshot import CONTROLLER, NOW, documents
 
 
@@ -25,7 +26,7 @@ POLICY = {
     "schema_version": 3,
     "organization": {"slug": "example-org"},
     "runner_pools": {"example-pool": {
-        "runner_group": "example-group", "public_repositories": False,
+        "runner_group": "example-group", "public_repositories": False, "routing_labels": ["docker-ci"],
         "allowed_repositories": ["example-org/example-app", "example-org/example-tools"],
     }},
 }
@@ -275,6 +276,143 @@ class AdmissionTests(unittest.TestCase):
         self.assertNotEqual(canary["repository"], probe["repository"])
         self.api.replies[page(REPOS)] = membership
         self.assertEqual(self.observe()["status"], "match")
+
+    def test_worker_projection_limits_private_data_and_retains_failure_evidence(self):
+        docs = documents()
+        docs["installation"].update(pool="example-pool", docker_network_policy_configured=True,
+                                    docker_networks_per_runner=2)
+        docs["health"]["checks"].append({"id": "docker_network_headroom", "status": "ok",
+                                        "free": 10, "reserve": 2})
+        docs["controller"].update(software_version="2" * 40, disk_admission={"state": "ready", "observed_at": NOW - 20},
+                                  enrollment={"scale_set_name": "example-ci-01-scale-set", "routing_labels": ["docker-ci"],
+                                              "config_commit": COMMIT, "matched_at": NOW - 90,
+                                              "session_opened_at": NOW - 85, "polled_at": NOW - 15})
+        runtime = {"id": "b" * 64, "restarts": 9, "state": "running"}
+        cleanup = {"controller": CONTROLLER, "version": 1,
+                   "failures": {"storage_cleanup_deferred": {"first_at": NOW - 90, "last_at": NOW - 30}}}
+        with patch.object(reliability.time, "time", return_value=NOW), \
+                patch.object(reliability.sources, "_protected_document", side_effect=lambda root, name: docs[name]), \
+                patch.object(reliability.sources, "_inspect_controller", return_value=runtime), \
+                patch.object(reliability.sources, "_docker_status", return_value=docs["controller"]), \
+                patch.object(reliability.sources, "_diagnostic_file", return_value=cleanup), \
+                patch.object(reliability.sources, "_boot", return_value={"boot_at": NOW - 200}), \
+                patch.object(reliability.sources, "_command_output", return_value=b"listener: private error\n" * 3):
+            sample = self.sample(NOW)
+            sample["worker"] = reliability.worker_sample(CONTROLLER)
+            self.assertNotIn("private", json.dumps(sample))
+            report = self.monitor([sample])
+            self.assertEqual(report["slots"], 2)
+            self.assertEqual(set(report["alerts"]), {"listener_failures", "storage_cleanup_deferred"})
+            capacity = next(row for row in docs["health"]["checks"] if row["id"] == "capacity")
+            capacity["effective"]["max"] = {"private": "untrusted"}
+            with self.assertRaises(ValueError):
+                reliability.worker_sample(CONTROLLER)
+            capacity["effective"]["max"] = 4
+            runtime["state"] = "restarting"
+            sample["worker"] = reliability.worker_sample(CONTROLLER)
+            report = self.monitor([sample])
+            self.assertIsNone(report["slots"])
+            self.assertIn("listener_failures", report["alerts"])
+
+    def sample(self, at):
+        policy = observer.observe_policy(self.policy, self.api.get, clock=lambda: at)
+        target = observer.observe_job(self.api.get, "example-org/example-app", 31, 2, 41, 17,
+                                      "docker-ci", clock=lambda: at)
+        return {"observed_at": at, "coverage": "complete", "routing_verified": True, "admission": policy,
+                "jobs": [target], "pending_without_jobs": 2,
+                "worker": {"observed_at": at, "controller": CONTROLLER, "commit": COMMIT,
+                           "pool": "example-pool", "state": "active", "labels": ["docker-ci"],
+                           "health_at": at, "poll_at": at, "controller_at": at, "disk_at": at,
+                           "configured": 4, "effective": 4, "current": 1, "busy": 1,
+                           "ready": True, "network": {"free": 6, "reserve": 2, "per_runner": 2},
+                           "generation": "a" * 64, "restarts": 20, "listener_failures": 0,
+                           "cleanup": {}}}
+
+    def monitor(self, samples):
+        return reliability.evaluate(self.policy, CONTROLLER, "docker-ci", samples, NOW)
+
+    def test_sustained_same_eligible_job_and_rolling_worker_failures(self):
+        samples = [self.sample(at) for at in range(NOW - 600, NOW + 1, 120)]
+        self.assertEqual(self.monitor(samples[1:])["alerts"], [])
+        last = samples[-1]
+        last["jobs"] *= 2
+        last["worker"].update(restarts=23, listener_failures=3, cleanup={"network_cleanup_deferred": NOW})
+        report = self.monitor(samples)
+        self.assertEqual(report["queued"], 1)
+        self.assertEqual(report["pending_without_jobs"], 2)
+        self.assertEqual(report["slots"], 1)
+        self.assertEqual(set(report["alerts"]), {"restart_storm", "listener_failures",
+                                                "network_cleanup_deferred", "queue_stalled"})
+        self.assertNotIn("example-app", json.dumps(report))
+        self.assertNotIn(CONTROLLER, json.dumps(report))
+
+    def test_rolling_counters_reset_and_stale_cleanup_expires(self):
+        samples = [self.sample(at) for at in (NOW - 601, NOW - 300, NOW)]
+        for sample, count in zip(samples, (0, 21, 23)):
+            sample["worker"].update(restarts=count, listener_failures=2, cleanup={"storage_cleanup_deferred": NOW - 601})
+        report = self.monitor(samples)
+        self.assertEqual(report["restart_increase"], 2)
+        self.assertEqual(report["alerts"], [])
+        between = self.sample(NOW - 120)
+        between["worker"] = None
+        samples[1]["worker"]["restarts"] = 20
+        self.assertIn("restart_storm", self.monitor([samples[1], between, samples[-1]])["alerts"])
+        for change in ({"generation": "b" * 64}, {"restarts": 1}, {"observed_at": NOW - 300}):
+            with self.subTest(change=change), patch.dict(samples[-1]["worker"], change):
+                self.assertIsNone(self.monitor(samples)["restart_increase"])
+
+    def test_breaks_in_queue_evidence_restart_the_window(self):
+        for key, changes in (
+            ("worker", {"ready": False}), ("worker", {"current": 2}),
+            ("worker", {"observed_at": NOW - 900}), ("worker", {"pool": "other"}),
+            ("job", {"assignment": "expected_group"}), ("job", {"status": "pending"}),
+            ("job", {"created_at": None}), ("job", {"only_expected_label": False}),
+            ("report", {"job_id": 42}), ("report", {"repository": "example-org/other"}),
+            ("report", {"observed_at": NOW + 1}), ("admission", {"observed_at": NOW - 900}),
+            ("sample", {"routing_verified": False}), ("worker", {"network": {}}),
+            ("sample", {"coverage": "filtered"}), ("sample", {"jobs": []}),
+        ):
+            with self.subTest(changes=changes):
+                samples = [self.sample(at) for at in range(NOW - 600, NOW + 1, 120)]
+                middle = samples[2]
+                report = middle["jobs"][0]
+                {"report": report, "job": report["job"], "worker": middle["worker"],
+                 "admission": middle["admission"], "sample": middle}[key].update(changes)
+                self.assertEqual(self.monitor(samples)["alerts"], [])
+
+    def test_queue_window_needs_overlapping_capacity_and_no_progress(self):
+        samples = [self.sample(at) for at in range(NOW - 600, NOW + 1, 60)]
+        last = samples[-1]
+        for key, value in (("disk_at", NOW - 76), ("labels", ["other"])):
+            with self.subTest(key=key):
+                with patch.dict(last["worker"], {key: value}):
+                    self.assertIsNone(self.monitor(samples)["slots"])
+        for sample in samples:
+            sample["jobs"][0]["observed_at"] -= 60
+        self.assertNotIn("queue_stalled", self.monitor(samples)["alerts"])
+        for sample in samples:
+            sample["jobs"][0]["observed_at"] += 60
+        assigned = deepcopy(last["jobs"][0])
+        assigned["job_id"] = 42
+        assigned["job"].update(assignment="expected_group", runner_id=71, status="in_progress")
+        last["jobs"].append(assigned)
+        report = self.monitor(samples)
+        self.assertEqual(report["queued"], 1)
+        self.assertNotIn("queue_stalled", report["alerts"])
+
+        for sample in samples[:-1]:
+            sample["jobs"].append({**assigned, "observed_at": sample["observed_at"]})
+        self.assertIn("queue_stalled", self.monitor(samples)["alerts"])
+
+    def test_idle_and_reserved_capacity(self):
+        sample = self.sample(NOW)
+        sample["jobs"] = []
+        sample["worker"].update(current=0, busy=0)
+        self.assertEqual(self.monitor([sample])["alerts"], [])
+        sample["worker"]["network"]["free"] = 3
+        self.assertEqual(self.monitor([sample])["alerts"], ["network_reserve"])
+        sample["worker"]["effective"] = 2
+        self.assertIn("capacity_mismatch", self.monitor([sample])["alerts"])
 
     def test_wrong_attempt_and_other_runner_group(self):
         for changes, expected in (

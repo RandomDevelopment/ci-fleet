@@ -93,7 +93,7 @@ def _protected_document(root: Path, name: str) -> dict:
     return store.read_json(path, modes=(mode,), max_bytes=limit)
 
 
-def _command_output(command: list[str], *, timeout_seconds: float) -> bytes:
+def _command_output(command: list[str], *, timeout_seconds: float, stderr_only: bool = False) -> bytes:
     if (type(timeout_seconds) not in (int, float) or not math.isfinite(timeout_seconds)
             or not 0 < timeout_seconds <= 5):
         raise SourceError("source_invalid")
@@ -105,12 +105,14 @@ def _command_output(command: list[str], *, timeout_seconds: float) -> bytes:
     try:
         process = subprocess.Popen(
             command,
-            stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL if stderr_only else subprocess.PIPE,
+            stderr=subprocess.PIPE if stderr_only else subprocess.DEVNULL,
             env={"PATH": "/usr/bin:/bin"}, close_fds=True,
         )
-        if process.stdout is None:
+        stream = process.stderr if stderr_only else process.stdout
+        if stream is None:
             raise SourceError("source_unavailable")
-        descriptor = process.stdout.fileno()
+        descriptor = stream.fileno()
         os.set_blocking(descriptor, False)
         selector = selectors.DefaultSelector()
         selector.register(descriptor, selectors.EVENT_READ)
@@ -149,8 +151,9 @@ def _command_output(command: list[str], *, timeout_seconds: float) -> bytes:
         if selector is not None:
             selector.close()
         if process is not None:
-            if process.stdout is not None:
-                process.stdout.close()
+            for pipe in (process.stdout, process.stderr):
+                if pipe is not None:
+                    pipe.close()
             if process.poll() is None:
                 try:
                     process.kill()
@@ -199,11 +202,10 @@ def _proxy_state(deadline: float) -> str:
     return "unknown"
 
 
-def _runtime_container(controller: str, timeout_seconds: float) -> dict:
-    deadline = time.monotonic() + timeout_seconds
+def _inspect_controller(controller: str, timeout_seconds: float) -> dict:
     name = "ci-fleet-controller-1"
     instance = f"CI_FLEET_INSTANCE={controller}"
-    template = ('{"id":{{json .Id}},"image":{{json .Image}},"state":{{json .State.Status}},'
+    template = ('{"restarts":{{json .RestartCount}},"id":{{json .Id}},"image":{{json .Image}},"state":{{json .State.Status}},'
                 '"project":{{json (index .Config.Labels "com.docker.compose.project")}},'
                 '"service":{{json (index .Config.Labels "com.docker.compose.service")}},'
                 '"instance_matches":"{{range .Config.Env}}{{if eq . "' + instance + '"}}yes{{end}}{{end}}",'
@@ -215,6 +217,13 @@ def _runtime_container(controller: str, timeout_seconds: float) -> dict:
             or container.get("project") != "ci-fleet" or container.get("service") != "controller"
             or container.get("instance_matches") != "yes"):
         raise SourceError("identity_mismatch")
+    return container
+
+
+def _runtime_container(controller: str, timeout_seconds: float) -> dict:
+    deadline = time.monotonic() + timeout_seconds
+    container = _inspect_controller(controller, timeout_seconds)
+    image = container["image"]
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise SourceError("source_timeout")
@@ -224,7 +233,7 @@ def _runtime_container(controller: str, timeout_seconds: float) -> dict:
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         raise SourceError("source_timeout")
-    verified = _docker("container", "inspect", "--format", template, name, timeout_seconds=remaining)
+    verified = _inspect_controller(controller, remaining)
     if any(verified.get(key) != container.get(key) for key in ("id", "image", "project", "service", "instance_matches", "proxy_required")):
         raise SourceError("revision_unverified")
     result = {"revision": metadata.get("revision"), "state": verified.get("state"),

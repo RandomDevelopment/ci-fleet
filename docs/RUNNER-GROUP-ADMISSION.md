@@ -81,7 +81,10 @@ specific consumer or canary repository.
 [GitHub's attempt jobs endpoint](https://docs.github.com/en/rest/actions/workflow-jobs#list-jobs-for-a-workflow-run-attempt)
 provides the job record. The command matches the run and job IDs and verifies
 the attempt through the attempt-specific route and any returned attempt number.
-It records whether the expected label is present. Review the full workflow
+It records whether the expected label is present. The additional
+`only_expected_label` field is true when the expected label is the sole
+label. The [offline reliability report](HEALTH-MONITORING.md#evaluate-reliability-offline)
+uses this distinction for single-label routes. Review the full workflow
 routing separately. It exports a runner ID and start time only for a job with
 the expected group and a recorded runner assignment. A terminal GitHub
 conclusion alone can describe a skipped or cancelled job. If GitHub omits the
