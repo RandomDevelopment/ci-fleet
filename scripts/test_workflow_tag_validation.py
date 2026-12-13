@@ -34,12 +34,13 @@ class WorkflowActionTests(unittest.TestCase):
             workflow = yaml.safe_load((ROOT / path).read_text(encoding="utf-8"))
             for job in workflow["jobs"].values():
                 for step in job.get("steps", []):
-                    name, _, sha = step.get("uses", "").lower().partition("@")
-                    if name.startswith("actions/"):
-                        self.assertRegex(sha, r"\A[0-9a-f]{40}\Z", f"{path} must pin {name} to a full SHA")
-                        pins.setdefault(name, set()).add(sha)
+                    action, _, sha = step.get("uses", "").lower().partition("@")
+                    if action.startswith("actions/"):
+                        self.assertRegex(sha, r"\A[0-9a-f]{40}\Z", f"{path} must pin {action} to a full SHA")
+                        repository = action.split("/")[1]
+                        pins.setdefault(repository, set()).add(sha)
         for name, shas in pins.items():
-            self.assertEqual(len(shas), 1, f"{name} has conflicting pins: {sorted(shas)}")
+            self.assertEqual(len(shas), 1, f"actions/{name} has conflicting pins: {sorted(shas)}")
 
 
 class TrustedTagValidatorTests(unittest.TestCase):
