@@ -136,6 +136,7 @@ class Policy:
     group: str
     group_id: int
     repositories: frozenset
+    routing_labels: tuple
 
     def identity(self):
         return {"commit": self.commit, "pool": self.pool, "organization": self.organization,
@@ -155,7 +156,9 @@ def desired_policy(config, commit, pool, group_id):
                 and isinstance(repositories, list) and repositories and all(map(is_repository, repositories))):
             names = frozenset(name.lower() for name in repositories)
             if len(names) == len(repositories):
-                return Policy(commit, pool, organization.lower(), group, group_id, names)
+                labels = settings.get("routing_labels")
+                return Policy(commit, pool, organization.lower(), group, group_id, names,
+                              tuple(labels) if isinstance(labels, list) else ())
     except (KeyError, TypeError):
         pass
     raise ObservationError("invalid_desired_policy")
@@ -343,7 +346,8 @@ def job_evidence(job, run, attempt, group_id, label, now):
     if any(value is not None and (type(value) is not int or value != 0 and not positive(value))
            for value in (runner, group)):
         raise ObservationError("invalid_response")
-    result = {"status": status, "head_sha": head, "has_expected_label": any(value.lower() == label for value in labels)}
+    result = {"status": status, "head_sha": head, "has_expected_label": any(value.lower() == label for value in labels),
+              "only_expected_label": len(labels) == 1 and labels[0].lower() == label}
     if job.get("created_at") is not None:
         result["created_at"] = job_time(job["created_at"], now)
     created = result.get("created_at", 0)

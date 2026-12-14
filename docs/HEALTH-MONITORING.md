@@ -103,6 +103,130 @@ The authenticated receiver stores each controller's `generated_at` and returns i
 
 The legacy file-based `health.py heartbeats` evaluator remains available for existing integrations, but new deployments should consume the authenticated API described in [STATUS-REPORTING.md](STATUS-REPORTING.md). During upgrade, a configured legacy heartbeat continues until `CI_FLEET_HEALTH_STATUS_URL` is present; provision and verify the authenticated receiver before removing the legacy settings.
 
+## Evaluate reliability offline
+
+Use [reliability.py](../scripts/reliability.py) for one reviewed worker and
+one ordinary CI route at a time. The report evaluates saved observations.
+It has no scheduler, delivery hook, repair action or GitHub client. Existing
+health timers, signed status reports and receiver settings stay unchanged.
+
+### Worker collection
+
+Host access and periodic collection require separate authorization. On an
+approved worker, run the following command from a trusted engine checkout
+with the privileges needed to read protected local files and Docker.
+
+```bash
+python3 -B scripts/reliability.py worker --controller example-ci-01
+```
+
+Keep the output private. The collector reads installation and rendered
+settings, the last health report, boot time, controller status, cleanup
+diagnostics and Docker metadata. It counts terminal `listener: ` lines in
+the current container's last ten minutes of stderr. Raw log text stays on
+the host. Each Docker read has a five-second limit and a 64 KiB output cap.
+Unavailable or oversized logs leave the count unknown. Rotation, driver
+retention and container replacement can hide older failures. Verify stderr
+capture and retention before relying on the count.
+
+The command reads the existing health file without starting the health
+service. It requires synchronized clock evidence and health at most six
+minutes old. It can still count failures while a controller is restarting.
+Cleanup records depend on the [worker observer](WORKER-VIEWS.md) and a
+recorded event. An absent record leaves cleanup unknown. Do not enable
+the observer solely to clear an unknown result.
+
+### Operator collection and replay
+
+Use an approved private collector with synchronized time. Sample about once
+a minute and retain at least twelve minutes. Keep the worker, workflow
+route and approved configuration fixed within each history. Protect the
+history like the private [admission reports](RUNNER-GROUP-ADMISSION.md).
+The collector supplies a JSON object with a `samples` array in increasing
+time order, up to 2 MiB total. Each entry has the following fields.
+
+| Field | Value |
+| --- | --- |
+| `observed_at` | UTC epoch seconds when the collector assembled this sample |
+| `worker` | Private worker command output, or null if unavailable |
+| `admission` | Saved `observe_admission.py admission` report for the reviewed pool and group, less than five minutes old |
+| `jobs` | Array of `observe_admission.py job` reports for exact run attempts on this route, including assignments observed since the previous sample |
+| `coverage` | Use `complete` only after an unfiltered group read and complete enumeration of the monitored attempts and assignments. Use `filtered` or `unknown` otherwise |
+| `routing_verified` | Set true only after verifying each workflow at its source commit, the exact single capability label, group eligibility, prerequisites and approval gates |
+| `pending_without_jobs` | Optional distinct count of pending workflow attempts without job records |
+
+For example, with separately authorized inputs, assemble one entry using
+the original reports. Leave the sample incomplete until coverage and routing
+have been verified. Append each entry to the private history under the
+collector's lock and replace the history atomically.
+
+```bash
+jq -n --slurpfile worker worker.json --slurpfile policy admission.json \
+  --slurpfile jobs jobs.jsonl \
+  '{observed_at: (now | floor), worker: $worker[0], admission: $policy[0],
+    jobs: $jobs, coverage: "unknown", routing_verified: false}'
+```
+
+The collector owns workflow discovery and these two attestations. Never
+substitute listener demand, a queue from another pool, or pending workflows
+for eligible jobs. Preserve failed reads and gaps. Use an empty array only
+when the observed job set was empty. The attempt observer reports
+`only_expected_label` for a single exact label. A label alone cannot prove
+that a workflow can use the group.
+
+Run the evaluator on the operator machine with the reviewed commit already
+present locally. It requires no observation token.
+
+```bash
+python3 -B scripts/reliability.py report \
+  --config-repo /path/to/reviewed-config \
+  --commit 1111111111111111111111111111111111111111 \
+  --pool example-pool --group-id 17 --label docker-ci \
+  --controller example-ci-01 --history /path/to/private/history.json
+```
+
+### Interpret and deliver the result
+
+The report lists controlled alert codes, suggested actions and aggregate
+measurements. Exit 1 means at least one alert. Exit 2 means invalid or
+incomplete evidence without an alert. Exit 0 means no alert with all
+monitored signals available. Inspect `unknown` even when an alert fired.
+Missing data never confirms recovery.
+
+- Three terminal listener failures or three observed Docker restarts within
+  ten minutes trigger separate alerts. Restart counts use the increase for
+  one container generation. Replacement or a decreasing counter starts a
+  new baseline. Missing reads between comparable counts leave the increase
+  intact. The existing health restart check uses the lifetime count.
+- Compare configured and effective maxima on active workers. For a matching
+  route, subtract current runners from the smaller of the effective maximum
+  and the network limit. The network limit is free subnets minus the reserve,
+  divided by subnets per runner and rounded down. Without a configured
+  network policy only the runner limit applies. A reserve alert means the
+  free count cannot cover one runner above reserve. Slots estimate room for
+  new runners. They cannot prove that GitHub offered work.
+- A network or storage cleanup deferral in the last ten minutes calls for
+  checking [maintenance guards](HOST-MAINTENANCE.md). An isolated deferral
+  may be intentional. First and last occurrence cannot establish frequency.
+- A queue stall requires ten overlapping minutes of the same eligible
+  unassigned queued job and spare capacity, with no observed assignment
+  on that route. Reports deduplicate repository, run, attempt and job ID.
+  A changed source commit or creation time restarts the window. An assignment
+  interrupts the window once per distinct job. Other queued jobs retain
+  their ages. Worker, poll, status and job evidence must be at most two
+  minutes old. Disk admission
+  must be ready within 75 seconds. The oldest current job, poll, controller
+  or disk observation bounds the end of the window. Collecting a saved
+  measurement again cannot advance its time. Gaps over two minutes, stale or incomplete
+  reads and unknown routing break continuity. Zero runners at idle is normal.
+
+After separate approval, have the external monitor deduplicate by private
+target and alert code, route only the aggregate report to the approved
+destination, and track missed or incomplete samples separately. Test delivery,
+recovery and suppression during maintenance with synthetic records first.
+Keep worker access, GitHub read credentials and delivery credentials separate.
+A warning authorizes no retry, cleanup, restart or capacity change.
+
 ## Operations
 
 - **Disk/inodes:** inspect fleet-labelled resources and run `scripts/cleanup.sh` in report mode first. Never use global Docker prune.
