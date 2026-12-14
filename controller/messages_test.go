@@ -83,11 +83,12 @@ func TestMessageReplayAfterCleanupOrAcknowledgmentFailure(t *testing.T) {
 		t.Run(failure, func(t *testing.T) {
 			const first = "ci-fleet-example-0123abcd"
 			const second = "ci-fleet-example-89abcdef"
+			cancellation := zeroRequestCancellation()
 			client := &lifecycleBatchClient{message: &scaleset.RunnerScaleSetMessage{
 				MessageID: 10, Statistics: &scaleset.RunnerScaleSetStatistic{},
 				JobAvailableMessages: []*scaleset.JobAvailable{{JobMessageBase: scaleset.JobMessageBase{RunnerRequestID: 71}}},
 				JobStartedMessages:   []*scaleset.JobStarted{{RunnerName: first}, {RunnerName: second}},
-				JobCompletedMessages: []*scaleset.JobCompleted{{RunnerName: first}, {RunnerName: second}},
+				JobCompletedMessages: []*scaleset.JobCompleted{{RunnerName: first, Result: "success"}, &cancellation, {RunnerName: second}},
 			}}
 			if failure == "acknowledgment" {
 				client.deleteError = errors.New("acknowledgment failed")

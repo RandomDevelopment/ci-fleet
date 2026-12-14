@@ -120,7 +120,7 @@ func (s *Scaler) HandleJobCompleted(ctx context.Context, job *scaleset.JobComple
 		"runnerRequestID", job.RunnerRequestID, "workflowRunID", job.WorkflowRunID)
 	// The pinned SDK documents cancellation of an assignment before a runner acquires it.
 	if job.RunnerName == "" && job.Result == "canceled" && job.RunnerID == 0 && job.RunnerAssignTime.IsZero() &&
-		job.JobID != "" && job.RunnerRequestID > 0 {
+		job.JobID != "" && (job.RunnerRequestID > 0 || (job.RunnerRequestID == 0 && job.WorkflowRunID > 0)) {
 		s.logger.Info("ignored unassigned canceled job completion", "jobID", job.JobID, "runnerRequestID", job.RunnerRequestID)
 		return nil
 	}
