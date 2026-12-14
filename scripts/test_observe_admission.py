@@ -314,6 +314,19 @@ class AdmissionTests(unittest.TestCase):
             self.assertIsNone(report["slots"])
             self.assertIn("listener_failures", report["alerts"])
 
+            installed = docs["installation"]
+            for invalid in (None, {**installed, "controller": "other"}, {**installed, "schema_version": 2},
+                            {**installed, "docker_networks_per_runner": "2"}, {**installed, "docker_networks_per_runner": 0}):
+                with patch.dict(docs, installation=invalid), \
+                        patch.object(reliability.sources, "_inspect_controller") as inspect, \
+                        patch.object(reliability.sources, "_docker_status") as status, \
+                        patch.object(reliability.sources, "_command_output") as logs:
+                    with self.assertRaises(ValueError):
+                        reliability.worker_sample(CONTROLLER)
+                    inspect.assert_not_called()
+                    status.assert_not_called()
+                    logs.assert_not_called()
+
     def sample(self, at):
         policy = observer.observe_policy(self.policy, self.api.get, clock=lambda: at)
         target = observer.observe_job(self.api.get, "example-org/example-app", 31, 2, 41, 17,
@@ -357,6 +370,10 @@ class AdmissionTests(unittest.TestCase):
         between["worker"] = None
         samples[1]["worker"]["restarts"] = 20
         self.assertIn("restart_storm", self.monitor([samples[1], between, samples[-1]])["alerts"])
+        after = self.sample(NOW - 60)
+        after["worker"]["restarts"] = 23
+        repeated = {**after, "observed_at": NOW - 30}
+        self.assertIn("restart_storm", self.monitor([samples[1], after, repeated, samples[-1]])["alerts"])
         for change in ({"generation": "b" * 64}, {"restarts": 1}, {"observed_at": NOW - 300}):
             with self.subTest(change=change), patch.dict(samples[-1]["worker"], change):
                 self.assertIsNone(self.monitor(samples)["restart_increase"])
@@ -383,6 +400,8 @@ class AdmissionTests(unittest.TestCase):
     def test_queue_window_needs_overlapping_capacity_and_no_progress(self):
         samples = [self.sample(at) for at in range(NOW - 600, NOW + 1, 60)]
         last = samples[-1]
+        with patch.dict(samples[4], jobs=samples[3]["jobs"]):
+            self.assertIn("queue_stalled", self.monitor(samples)["alerts"])
         for key, value in (("disk_at", NOW - 76), ("labels", ["other"])):
             with self.subTest(key=key):
                 with patch.dict(last["worker"], {key: value}):

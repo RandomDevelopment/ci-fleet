@@ -48,8 +48,13 @@ def measurement(value):
 def worker_sample(controller, root=Path("/")):
     if not token(controller):
         raise ValueError
-    docs = {name: optional(sources._protected_document, root, name)
-            for name in ("installation", "rendered", "health")}
+    installation = sources._protected_document(root, "installation")
+    snapshot.project_installation(installation or {}, controller, int(time.time()))
+    per_runner = installation.get("docker_networks_per_runner")
+    if installation["docker_network_policy_configured"] and not positive(per_runner):
+        raise ValueError
+    docs = {"installation": installation, "rendered": optional(sources._protected_document, root, "rendered"),
+            "health": optional(sources._protected_document, root, "health")}
     docs["boot"] = optional(sources._boot, root)
     docs["cleanup_diagnostics"] = optional(sources._diagnostic_file, root, cleanup=True)
     runtime = optional(sources._inspect_controller, controller, 5)
@@ -83,7 +88,7 @@ def worker_sample(controller, root=Path("/")):
         if network and installed["network_policy_configured"]:
             result["network"] = {
                 "free": measurement(network["free"]), "reserve": measurement(network["reserve"]),
-                "per_runner": measurement(docs["installation"]["docker_networks_per_runner"]),
+                "per_runner": per_runner,
             }
         elif not installed["network_policy_configured"]:
             result["network"] = None
@@ -190,7 +195,11 @@ def restart_increase(workers, now):
         stamp, earlier = worker.get("observed_at"), worker.get("restarts")
         if not worker or worker.get("generation") is None:
             continue
-        if not fresh(stamp, now, WINDOW) or stamp >= end or worker["generation"] != generation:
+        if not fresh(stamp, now, WINDOW) or stamp > end or worker["generation"] != generation:
+            break
+        if stamp == end:
+            if integer(earlier) and earlier == baseline:
+                continue
             break
         if not integer(earlier):
             continue
@@ -241,7 +250,7 @@ def evaluate(policy, controller, label, samples, now):
             ongoing = {}
             for key, observed in waiting.items():
                 start = max(stamp, observed, last_assignment)
-                if key in since and 0 < observed - since[key][1] <= GAP:
+                if key in since and 0 <= observed - since[key][1] <= GAP:
                     start = since[key][0]
                 ongoing[key] = (start, observed)
             since = ongoing
