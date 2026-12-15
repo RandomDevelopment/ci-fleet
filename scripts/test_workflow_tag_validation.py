@@ -34,12 +34,24 @@ class WorkflowActionTests(unittest.TestCase):
                 permissions = job.get("permissions", workflow.get("permissions"))
                 self.assertEqual(permissions, {"contents": "read"})
 
-        matrices = [job for job in jobs.values() if "matrix" in job.get("strategy", {})]
-        self.assertTrue(matrices, "the example must schedule task shards")
-        for job in matrices:
-            self.assertEqual(job["timeout-minutes"], 5)
-            self.assertNotIn("max-parallel", job["strategy"])
-            self.assertIs(job["strategy"].get("fail-fast"), False)
+        plan = jobs["plan"]
+        planner = next(step for step in plan["steps"] if step.get("id") == "plan")
+        self.assertEqual(planner["with"]["group"], "full")
+        self.assertEqual(plan["outputs"]["matrix"], "${{ steps.plan.outputs.matrix }}")
+
+        job = jobs["test"]
+        self.assertEqual(job["needs"], "plan")
+        self.assertIsInstance(job["runs-on"], list)
+        self.assertIn("docker-ci", job["runs-on"])
+        self.assertEqual(job["timeout-minutes"], 5)
+        strategy = job["strategy"]
+        self.assertEqual(strategy["matrix"], "${{ fromJSON(needs.plan.outputs.matrix) }}")
+        self.assertNotIn("max-parallel", strategy)
+        self.assertIs(strategy.get("fail-fast"), False)
+        self.assertIn(
+            ["./scripts/ci/run.sh", "${{ matrix.task }}", "--shard", "${{ matrix.shard }}/${{ matrix.shards }}"],
+            [shlex.split(step["run"]) for step in job["steps"] if "run" in step],
+        )
 
     def test_one_sha_per_action_across_tracked_workflows(self) -> None:
         import yaml
