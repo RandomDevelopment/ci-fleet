@@ -511,7 +511,7 @@ if args[:1] == ["logs"]:
 printf '%s\\n' "$*" >> "$TEST_DOCKER_LOG"
 case "$1 $2" in
   'buildx version') printf 'github.com/docker/buildx %s fixture\\n' "$TEST_BUILDX_VERSION" ;;
-  'buildx inspect') printf 'BuildKit version: v0.32.2\\n' ;;
+  'buildx inspect') printf 'BuildKit version: v0.35.2\\n' ;;
   'compose -f')
     [[ -n ${CI_FLEET_RUNNER_IMAGE_DIGEST:-} ]] || exit 1
     if [[ "$*" == *'--format json' ]]; then

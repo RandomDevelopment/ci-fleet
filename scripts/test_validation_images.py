@@ -137,7 +137,7 @@ import json, os, sys
 from pathlib import Path
 args = sys.argv[1:]
 with Path(os.environ['COMMANDS']).open('a') as log: log.write(json.dumps(args) + '\\n')
-if args[:2] == ['buildx', 'inspect']: print('BuildKit version: v0.32.2')
+if args[:2] == ['buildx', 'inspect']: print('BuildKit version: v0.35.2')
 if args[:2] == ['buildx', 'version']: print('github.com/docker/buildx', os.environ['BUILDX_VERSION'], 'fixture')
 if args[:2] == ['buildx', 'build'] and 'controller/Dockerfile' in args:
     raise SystemExit(int(os.environ.get('FAIL_BUILD', '0')))
@@ -172,7 +172,7 @@ from pathlib import Path
 args = sys.argv[1:]
 with Path(os.environ['COMMANDS']).open('a') as log: log.write(json.dumps(args) + '\\n')
 if args[:2] == ['buildx', 'version']: print('github.com/docker/buildx v0.31.0 fixture')
-if args[:2] == ['buildx', 'inspect']: print('BuildKit version: v0.32.2')
+if args[:2] == ['buildx', 'inspect']: print('BuildKit version: v0.35.2')
 ''')
             docker.chmod(0o755)
             log = root / 'commands'

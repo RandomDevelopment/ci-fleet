@@ -58,7 +58,7 @@ class PlanTests(unittest.TestCase):
     def test_action_runs_planner_in_pinned_runtime_container(self) -> None:
         action = (ROOT / ".github/actions/plan/action.yml").read_text(encoding="utf-8")
         self.assertIn(
-            "python:3.12.11-slim-bookworm@sha256:519591d6871b7bc437060736b9f7456b8731f1499a57e22e6c285135ae657bf7",
+            "python:3.12.16-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64",
             action,
         )
         self.assertIn("--network none", action)

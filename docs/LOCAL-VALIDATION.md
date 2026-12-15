@@ -27,7 +27,7 @@ policy revision's `runner/Dockerfile`. The tool preflight rejects a different
 version before validation stages run. The engine workflow installs the
 checksum-verified package system-wide on GitHub-hosted runners. Self-hosted
 runners must supply the pinned version. The direct reference pair and managed
-rebuilds use that client with the pinned BuildKit v0.32.2 backend.
+rebuilds use that client with the pinned BuildKit v0.35.2 backend.
 The harness records tool versions. Missing tools, skipped tests and interrupted
 checks fail the run. Do not use an active fleet, application or signing host.
 The `--disposable-host` flag acknowledges this execution requirement; a filesystem

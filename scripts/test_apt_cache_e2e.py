@@ -21,7 +21,7 @@ from apt_cache import apt_config
 
 
 ROOT = Path(__file__).resolve().parents[1]
-BUILDKIT = "moby/buildkit:v0.32.2@sha256:28a898719c18a33f4e8000685287fa36fd0dd9560c6440227d3a732d79bb41d8"
+BUILDKIT = "moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c"
 
 
 def fixture_failure_details(output: bytes, max_lines=10) -> str:
@@ -188,7 +188,7 @@ def main():
             context = temporary / "context"
             context.mkdir()
             (context / "Dockerfile").write_text(
-                "# syntax=docker/dockerfile:1.18@sha256:dabfc0969b935b2080555ace70ee69a5261af8a8f1b4df97b9e7fbcf6722eddf\n"
+                "# syntax=docker/dockerfile:1.29.0@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183\n"
                 "ARG BASE_IMAGE\nFROM ${BASE_IMAGE}\nUSER root\n"
                 "RUN --mount=type=secret,id=ci_fleet_apt,target=/etc/apt/apt.conf.d/99-ci-fleet-cache "
                 "rm -f /etc/apt/sources.list.d/debian.sources "
