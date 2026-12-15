@@ -23,6 +23,24 @@ WORKFLOW = ROOT / ".github" / "workflows" / "build.yml"
 
 
 class WorkflowActionTests(unittest.TestCase):
+    def test_parallel_ci_example(self) -> None:
+        import yaml
+
+        path = ROOT / "examples/workflows/parallel-ci.yml.example"
+        workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+        jobs = workflow["jobs"]
+        for name, job in jobs.items():
+            with self.subTest(job=name):
+                permissions = job.get("permissions", workflow.get("permissions"))
+                self.assertEqual(permissions, {"contents": "read"})
+
+        matrices = [job for job in jobs.values() if "matrix" in job.get("strategy", {})]
+        self.assertTrue(matrices, "the example must schedule task shards")
+        for job in matrices:
+            self.assertEqual(job["timeout-minutes"], 5)
+            self.assertNotIn("max-parallel", job["strategy"])
+            self.assertIs(job["strategy"].get("fail-fast"), False)
+
     def test_one_sha_per_action_across_tracked_workflows(self) -> None:
         import yaml
 
