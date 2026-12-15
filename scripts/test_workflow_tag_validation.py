@@ -23,6 +23,37 @@ WORKFLOW = ROOT / ".github" / "workflows" / "build.yml"
 
 
 class WorkflowActionTests(unittest.TestCase):
+    def test_parallel_ci_example(self) -> None:
+        import yaml
+
+        path = ROOT / "examples/workflows/parallel-ci.yml.example"
+        workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
+        jobs = workflow["jobs"]
+        for name, job in jobs.items():
+            with self.subTest(job=name):
+                permissions = job.get("permissions", workflow.get("permissions"))
+                self.assertEqual(permissions, {"contents": "read"})
+
+        plan = jobs["plan"]
+        planner = next(step for step in plan["steps"] if step.get("id") == "plan")
+        self.assertEqual(planner["with"]["group"], "full")
+        self.assertEqual(plan["outputs"]["matrix"], "${{ steps.plan.outputs.matrix }}")
+
+        job = jobs["test"]
+        self.assertEqual(job["needs"], "plan")
+        self.assertIsInstance(job["runs-on"], list)
+        self.assertCountEqual(job["runs-on"], ["self-hosted", "linux", "x64", "docker-ci"])
+        self.assertEqual(job["timeout-minutes"], 5)
+        strategy = job["strategy"]
+        self.assertEqual(strategy["matrix"], "${{ fromJSON(needs.plan.outputs.matrix) }}")
+        self.assertNotIn("max-parallel", strategy)
+        self.assertIs(strategy.get("fail-fast"), False)
+        commands = [step["run"].strip() for step in job["steps"] if "run" in step]
+        self.assertIn(
+            ["./scripts/ci/run.sh", "${{ matrix.task }}", "--shard", "${{ matrix.shard }}/${{ matrix.shards }}"],
+            [shlex.split(command) for command in commands if "\n" not in command],
+        )
+
     def test_one_sha_per_action_across_tracked_workflows(self) -> None:
         import yaml
 
