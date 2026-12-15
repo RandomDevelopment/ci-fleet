@@ -15,7 +15,7 @@ import update_actions_runner as updater
 import update_buildx
 
 
-DOCKERFILE = """# syntax=docker/dockerfile:1.18
+DOCKERFILE = """# syntax=docker/dockerfile:1.29.0
 FROM debian:13.6-slim
 ARG RUNNER_VERSION=2.336.0
 ARG RUNNER_SHA256_AMD64=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa

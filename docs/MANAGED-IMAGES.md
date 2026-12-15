@@ -177,6 +177,7 @@ Compose selections are unchanged.
 | Go 1.27.3 Bookworm build image, reviewed 2026-11-10 | `sha256:d9b6a1beb9474adc2a1ce842573639b44b2a0dd49b6669f51d3821baf9ec37c9` | Docker Hub manifest and config digests verified for Linux amd64 and arm64; both declare Go 1.27.3 |
 | Go 1.27.3 Bookworm build image, reviewed 2026-10-30 | `sha256:972b4110ba0f47539a975c31e52c64765e1ff19f2d74469ae4a595c6676e80a5` | Docker Hub registry manifest for `library/golang:1.27.3-bookworm`; [upstream patch notes](https://go.dev/doc/devel/release#go1.27.3); retained historical review |
 | Debian packages | signed snapshot `20261012T000000Z` | `snapshot.debian.org/archive/debian/20261012T000000Z/dists/trixie/InRelease` |
+| Dockerfile frontend 1.29.0, reviewed 2026-12-15 | `sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183` | Docker Hub index digest verified for Linux amd64 and arm64 |
 | Build timestamps | `SOURCE_DATE_EPOCH=1786752000` | BuildKit reproducible-build timestamp input declared in every stage |
 | Docker CLI 29.10.2 amd64 / arm64 | exact package version and SHA-256 `30db99b3dd3b948e9c18749307fdcaf55724c26f5b7a6a7a029dc0eb1ec95f67` / `3e06b164e51ed3cb233f21de5a875f99b9222cb872198c6a0cd70860d224bb1b` | official Docker Debian `trixie` package index |
 | Compose plugin 5.8.1 amd64 / arm64 | exact package version and SHA-256 `94ba7becf78e18a02ce29f1d6d33a9baef0b71de040865130c5a37202387cf31` / `9a1f6fa6c63624a88f0e4eee40ed727e9e31de934e98462f4ece68b37ab4f016` | official Docker Debian `trixie` package index |
@@ -246,7 +247,7 @@ From a reviewed engine checkout on an authorized isolated build host, build each
 CI_FLEET_COMMIT=$(git rev-parse 'HEAD^{commit}')
 CI_FLEET_VERSION=${CI_FLEET_COMMIT:0:12}
 SOURCE_DATE_EPOCH=1786752000
-BUILDKIT_IMAGE=moby/buildkit:v0.32.2@sha256:28a898719c18a33f4e8000685287fa36fd0dd9560c6440227d3a732d79bb41d8
+BUILDKIT_IMAGE=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
 BUILDER=ci-fleet-managed-review-$(</proc/sys/kernel/random/uuid)
 export CI_FLEET_COMMIT CI_FLEET_VERSION SOURCE_DATE_EPOCH
 cleanup() { docker buildx rm --force "$BUILDER" >/dev/null 2>&1 || true; }
@@ -282,7 +283,7 @@ do not require that plugin. Rollback that must rebuild requires the version
 pinned by the engine being rebuilt. Host tool installation or upgrade remains
 separately authorized.
 
-Managed installation creates the same digest-pinned v0.32.2 backend for every rebuild, verifies its reported version exactly, and removes only its own temporary builder afterward. Builder and staging names include a per-invocation UUID; an existing operator builder is never removed.
+Managed installation creates the same digest-pinned v0.35.2 backend for every rebuild, verifies its reported version exactly, and removes only its own temporary builder afterward. Builder and staging names include a per-invocation UUID; an existing operator builder is never removed.
 
 `describe` produces prospective build evidence, not host authorization. On
 containerd it uses a discovery export for R/manifest, then a second full-R export

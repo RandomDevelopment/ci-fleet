@@ -21,7 +21,7 @@ fi
 build_id=$(</proc/sys/kernel/random/uuid)
 managed_builder=ci-fleet-managed-$build_id
 builder_created=false
-managed_buildkit='moby/buildkit:v0.32.2@sha256:28a898719c18a33f4e8000685287fa36fd0dd9560c6440227d3a732d79bb41d8'
+managed_buildkit='moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c'
 keep_staged=false
 staged_runner=$CI_FLEET_RUNNER_IMAGE-staged-$build_id
 staged_controller=$CI_FLEET_CONTROLLER_IMAGE-staged-$build_id
@@ -48,8 +48,8 @@ build_image() {
 docker buildx create --name "$managed_builder" --driver docker-container \
   --driver-opt "image=$managed_buildkit" >/dev/null
 builder_created=true
-[[ $(docker buildx inspect --bootstrap "$managed_builder" | awk '$1 == "BuildKit" && $2 == "version:" {print $3}') == v0.32.2 ]] \
-  || { printf 'reviewed BuildKit backend v0.32.2 is unavailable\n' >&2; exit 1; }
+[[ $(docker buildx inspect --bootstrap "$managed_builder" | awk '$1 == "BuildKit" && $2 == "version:" {print $3}') == v0.35.2 ]] \
+  || { printf 'reviewed BuildKit backend v0.35.2 is unavailable\n' >&2; exit 1; }
 build_image --builder "$managed_builder" --no-cache --load --provenance=false --sbom=false \
   --build-arg CI_FLEET_COMMIT --build-arg SOURCE_DATE_EPOCH=1786752000 \
   --tag "$staged_runner" "$release/runner"
