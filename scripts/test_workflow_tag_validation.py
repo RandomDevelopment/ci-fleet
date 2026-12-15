@@ -42,15 +42,16 @@ class WorkflowActionTests(unittest.TestCase):
         job = jobs["test"]
         self.assertEqual(job["needs"], "plan")
         self.assertIsInstance(job["runs-on"], list)
-        self.assertIn("docker-ci", job["runs-on"])
+        self.assertCountEqual(job["runs-on"], ["self-hosted", "linux", "x64", "docker-ci"])
         self.assertEqual(job["timeout-minutes"], 5)
         strategy = job["strategy"]
         self.assertEqual(strategy["matrix"], "${{ fromJSON(needs.plan.outputs.matrix) }}")
         self.assertNotIn("max-parallel", strategy)
         self.assertIs(strategy.get("fail-fast"), False)
+        commands = [step["run"].strip() for step in job["steps"] if "run" in step]
         self.assertIn(
             ["./scripts/ci/run.sh", "${{ matrix.task }}", "--shard", "${{ matrix.shard }}/${{ matrix.shards }}"],
-            [shlex.split(step["run"]) for step in job["steps"] if "run" in step],
+            [shlex.split(command) for command in commands if "\n" not in command],
         )
 
     def test_one_sha_per_action_across_tracked_workflows(self) -> None:
