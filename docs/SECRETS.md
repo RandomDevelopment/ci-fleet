@@ -4,6 +4,10 @@
 
 Do not commit plaintext secrets to this repository or to a separate private Git repository. Git history is not a secret manager.
 
+The committed history scanner and configuration validator reject files with a
+`.keystore` extension, regardless of letter case or file contents. Keep keystores
+outside Git.
+
 ## Secret classes
 
 ### Controller credentials
