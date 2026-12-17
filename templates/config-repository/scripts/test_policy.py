@@ -1516,13 +1516,17 @@ class PolicyTests(unittest.TestCase):
         config["environments"]["development"]["token"] = "not-a-real-token"
         self.assert_rejected(config, "secret values are forbidden")
 
-    def test_host_local_environment_paths_are_rejected(self) -> None:
+    def test_secret_bearing_tree_paths_are_rejected(self) -> None:
         validation = Validation()
         with tempfile.TemporaryDirectory() as directory:
             path_list = Path(directory) / "paths"
-            path_list.write_bytes(b"host.env\0ci-fleet.env\0nested/host.env\0nested/ci-fleet.env\0")
+            path_list.write_bytes(
+                b"host.env\0ci-fleet.env\0nested/host.env\0nested/ci-fleet.env\0"
+                b"nested/app.KEYSTORE\0app.keystore.txt\0app.keystore\n\0"
+            )
             scan_tree_path_list(path_list, validation)
-        self.assertEqual(len(validation.errors), 4, validation.errors)
+        self.assertEqual(len(validation.errors), 5, validation.errors)
+        self.assertIn("nested/app.KEYSTORE", "\n".join(validation.errors))
         self.assertTrue(all("secret-bearing files are forbidden" in error for error in validation.errors), validation.errors)
 
     def test_template_ci_scans_committed_file_contents(self) -> None:
@@ -1608,11 +1612,14 @@ class PolicyTests(unittest.TestCase):
             subprocess.run(["git", "-C", str(repository), "add", "."], check=True)
             subprocess.run(["git", "-C", str(repository), "commit", "-qm", "base"], check=True)
             base = subprocess.check_output(["git", "-C", str(repository), "rev-parse", "HEAD"], text=True).strip()
+            keystore = repository / "app.keystore"
+            keystore.write_bytes(b"fixture")
             forbidden = repository / ".env"
             forbidden.write_text("MODE=test\n", encoding="utf-8")
             subprocess.run(["git", "-C", str(repository), "add", "."], check=True)
             subprocess.run(["git", "-C", str(repository), "commit", "-qm", "add forbidden path"], check=True)
             forbidden.unlink()
+            keystore.unlink()
             subprocess.run(["git", "-C", str(repository), "add", "-u"], check=True)
             subprocess.run(["git", "-C", str(repository), "commit", "-qm", "remove forbidden path"], check=True)
             head = subprocess.check_output(["git", "-C", str(repository), "rev-parse", "HEAD"], text=True).strip()
@@ -1624,6 +1631,7 @@ class PolicyTests(unittest.TestCase):
             )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(".env: forbidden secret-bearing path", result.stderr)
+        self.assertIn("app.keystore: forbidden secret-bearing path", result.stderr)
 
     def test_committed_secret_scanner_reads_nested_repository_prefix(self) -> None:
         scanner = ROOT / "scripts" / "scan_committed_secrets.py"
