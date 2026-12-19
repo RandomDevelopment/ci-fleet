@@ -183,7 +183,7 @@ Compose selections are unchanged.
 | Compose plugin 5.8.1 amd64 / arm64 | exact package version and SHA-256 `94ba7becf78e18a02ce29f1d6d33a9baef0b71de040865130c5a37202387cf31` / `9a1f6fa6c63624a88f0e4eee40ed727e9e31de934e98462f4ece68b37ab4f016` | official Docker Debian `trixie` package index |
 | Runner Buildx plugin `0.39.1-1~debian.13~trixie` amd64 / arm64 | SHA-256 `23ce9f5e567db2c482c4d62d9e3816d6adc27776b1459905ecfef89bbee52008` / `bb17bfd58460c201fd37cf3db51f05934d29397b120e380c076be41457d48522` | signed Docker Debian `trixie` stable indexes and checksum-verified package downloads on 2026-11-23 |
 | Runner Buildx plugin 0.32.1 amd64 / arm64 | exact package version and SHA-256 `c50835adb10d6e9fc16c877d37a7a651b0ef2bac165be3ec52f8f05666cbccc8` / `a9ebb845ba8c2a67a815329bba341e31596c1c1f02d49ffb5670d0222253154e` | official Docker Debian `trixie` package index, retained historical review |
-| Actions Runner 2.339.0 | architecture-specific archive hashes in `runner/Dockerfile` | official GitHub Actions Runner release |
+| Actions Runner 2.339.1 | architecture-specific archive hashes in `runner/Dockerfile` | official GitHub Actions Runner release |
 | Controller modules | versions plus checksums in `controller/go.mod` and `controller/go.sum` | Go checksum-verified module inputs |
 
 The Dockerfiles fail closed if an upstream artifact no longer matches. Updating any pin requires a reviewed source change and new managed image IDs.
