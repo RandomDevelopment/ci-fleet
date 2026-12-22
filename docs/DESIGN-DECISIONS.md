@@ -240,19 +240,22 @@ atomically so an interrupted write leaves the previous complete record intact.
 The host verifies the signature over all fields using the target's trusted
 issuer keys. Reject incomplete, malformed or tampered records and unknown versions.
 
-Under the deployer lock, confirm with the verifier that the forward approval
-is current for the target and exact source head immediately before
-activation. Reject stale or superseded requests even after missed polls.
+Immediately before forward activation, core holds the deployer lock and
+confirms with the verifier that the approval is current for the target and
+the SHA still equals the repository's `main` head. Reject stale or superseded
+requests even after missed polls.
 A new forward SHA must descend from the last successfully activated forward
 SHA. Track that SHA separately from the highest admitted sequence. Persist
 both across restarts and never rewind either on rollback.
 Reject lower or conflicting sequences and ignore identical deliveries.
 
 The verifier supplies separate signed production authorization for the exact
-target, SHA and digest under the reviewed opt-in. Under the same lock, core verifies
-that evidence, the approval and the checkpoint. It stages the candidate's
-matching installed policy, state and [root-owned request](DEPLOYER-HOST.md#submit-an-approved-deployment)
-in a protected transaction. A request alone cannot rewrite target policy.
+target, SHA and digest under the reviewed opt-in. Under the same lock, core
+verifies both records and the checkpoint. It stages matching installed policy,
+state, evidence and the [root-owned request](DEPLOYER-HOST.md#submit-an-approved-deployment)
+in one protected transaction. Map the issuer to `APPROVAL_IDENTITY` and keep
+extra signed fields outside the version 1 request file. A request alone
+cannot rewrite target policy.
 
 Before adapter dispatch, durably record the sequence and consume the approval
 ID in `/var/log/ci-fleet-deployer/consumed-requests`. Never reuse an ID. A
@@ -287,10 +290,10 @@ artifact. The target needs neither a source checkout nor a build.
 ### Failure, rollback and removal
 
 Leave a healthy incumbent running on preflight failure, including a registry
-outage or denied pull. An exact match with a healthy active release needs no
-deployment. Report an unhealthy match for operator recovery without replaying
-the request. Verify readiness and record the running SHA and digest after
-cutover.
+outage or denied pull. For a new approval matching the healthy active
+release, record the sequence and consume the ID without redeploying. Report
+an unhealthy match for operator recovery without replaying the request.
+Verify readiness and record the running SHA and digest after cutover.
 
 Verify that exclusive services have stopped before replacement in either
 direction. After a failed activation, core may restore the exact last-known-good
