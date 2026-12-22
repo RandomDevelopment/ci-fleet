@@ -357,7 +357,7 @@ def validate(args: argparse.Namespace) -> int:
                 scanner, str(source), *commits]))
             if args.kind == "engine":
                 checks.extend([
-                    ("shellcheck", ["bash", "-c", "shellcheck scripts/*.sh examples/project/scripts/ci/*.sh templates/config-repository/scripts/*.sh"]),
+                    ("shellcheck", ["bash", "-o", "pipefail", "-c", "git ls-files -z -- '*.sh' | xargs -0 shellcheck --"]),
                     ("documentation", ["python3", str(policy / "scripts/check_doc_links.py")]),
                     ("tests-and-fixtures", ["bash", str(policy / "scripts/validate.sh"), "--quick"]),
                     ("embedded-template", ["bash", str(policy / "scripts/validate-template.sh")]),
