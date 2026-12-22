@@ -195,6 +195,140 @@ The evaluated alternatives were `delivery-fleet`, `build-test-deploy-fleet`, and
 
 Reconsider only after tester and deployer roles are implemented, independently proven, and operators demonstrably need one public umbrella identity. If that happens, write a new ADR first and stage the migration: reserve the name; inventory every public and private consumer; preserve GitHub redirects and compatibility aliases; update docs, badges, action references, module/package paths, images, labels, Compose projects, environment variables, configuration templates, Apps, runner groups, scale sets, installed hosts, scripts, and prompts; canary new references while old references remain valid; then deprecate in a documented release window. Roll back by restoring the old canonical name and aliases before removing any compatibility path. No repository, image, App, runner group, host, or external consumer is renamed by this decision.
 
+## Proposed opt-in automatic production deployment from verified releases
+
+**Status: Proposed** for [issue #222](https://github.com/RandomDevelopment/ci-fleet/issues/222).
+Merging this proposal does not accept it or authorize a rollout. Today an
+[operator submits the request](ARCHITECTURE.md#application-deployment-path).
+The runtime still rejects production deployment and cleanup, and the installer
+rejects production rollback even with exact production authorization evidence.
+
+### Who can authorize a release
+
+Keep automation off by default. Each target needs reviewed configuration and
+separate authorization to enable it. A merge, passing CI run, tag or registry
+push alone never grants deployment authority. Preserve manual exact-head
+approval and keep staging and production identities, credentials, hosts or
+equivalent isolation boundaries, policies and state separate.
+
+1. Ordinary CI validates the exact GitHub commit with read-only access. It
+   receives no publishing or production credentials.
+2. An isolated release worker builds from that validated commit, tests the
+   exact image it publishes and attests its provenance. Its registry write
+   access covers only the approved namespace. It has no production credentials
+   or production network administration rights.
+3. An independent production policy verifier checks the repository's allowed
+   targets and current `main` head. Every required check must pass for that
+   full source SHA under a validator identity trusted by target policy. The
+   verifier checks the publisher identity against the same policy and verifies
+   provenance binding the repository, SHA and platform to the
+   tested OCI manifest or index digest. The Git SHA identifies source. The
+   digest identifies the artifact. A mutable tag proves neither.
+
+Neither the requesting CI identity nor the publisher can approve production.
+Do not assume protected GitHub Environments, Environment secrets, branch
+protection or rulesets. Keep the [capability evidence requirement](DEPLOYER-HOST.md#capability-and-security-model)
+for GitHub Environment approval.
+
+### What the host accepts
+
+The verifier signs a canonical, versioned request and approval record covering
+the operation, environment, target, repository, source SHA, digest-qualified
+image, platform, policy identity and revision, issuer, UTC approval time,
+stable unique `APPROVAL_ID` and increasing per-target sequence. Publish it
+atomically so an interrupted write leaves the previous complete record intact.
+The host verifies the signature over all fields using the target's trusted
+issuer keys. Reject incomplete, malformed or tampered records and unknown versions.
+
+Under the deployer lock, confirm with the verifier that this is still the
+current approval for the target and exact head before forward activation. Reject
+superseded or stale requests even if the host missed a poll. Each new source
+must descend from the last forward release. Persist the highest admitted
+sequence across restarts and rollback. Reject lower or conflicting sequences,
+ignore identical deliveries and never dispatch a consumed ID again.
+
+Core maps verified fields into the [root-owned request](DEPLOYER-HOST.md#submit-an-approved-deployment)
+and checks the matching protected approval, separate exact-target production
+authorization and checkpoint. Preserve durable consumption in
+`/var/log/ci-fleet-deployer/consumed-requests` before adapter dispatch. A
+failed attempt needs a fresh approval ID and higher sequence for any retry.
+Block deployment on unavailable or invalid evidence, policy mismatch, a wrong
+image or loss of ordering, replay or recovery state. Never reset the ledger
+to resume.
+
+### Registry and host boundaries
+
+Review the registry endpoint, image repository or namespace, allowed
+identities, platform, credential provider or reference and TLS trust per
+target. Use the same OCI contract for GHCR initially and for self-hosted CNCF
+Distribution or Harbor. Core pulls or preloads private images with read-only
+credentials. It verifies the approved digest and platform, including the
+selected manifest under an index, before switching. Keep registry credentials
+out of the adapter and application. Preserve the broker's rejection of registry
+authentication headers. Never bypass TLS verification. Retain active, pending
+and last-known-good artifacts through cleanup.
+
+A host-local systemd timer starts a oneshot service to poll for approved
+requests over outbound connections only. Configure cadence (about two minutes
+for small apps), jitter, timeouts and backoff per target. Serialize with
+installation, cleanup, deployment and rollback. Honor holds, drains and
+[protected recovery guards](DEPLOYER-HOST.md#failure-recovery). Keep the
+[pinned adapter](#deployer-adapter-authority-and-recovery) operations
+(`validate`, `health`, `deploy`, `rollback`, `cleanup`) and rootless broker
+restrictions. CI-initiated SSH or webhooks would add inbound deployment
+authority. Building on the target would bypass verification of the tested
+artifact. The target needs neither a source checkout nor a build.
+
+### Failure, rollback and removal
+
+Leave a healthy incumbent running on preflight failure, including a registry
+outage or denied pull. An exact match with a healthy active release needs no
+deployment. Report an unhealthy match for operator recovery without replaying
+the request. Verify readiness and record the running SHA and digest after
+cutover.
+
+After a known activation failure, use the protected transaction to restore
+the exact last-known-good artifact and state only when the approved recovery
+policy and application and database compatibility allow it. Verify that
+exclusive services have stopped before replacement. Incompatible migrations,
+uncertain mutations or failed or uncertain rollback block further automatic
+operations. Retain the guard and checkpoint for operator reconciliation.
+An operator can explicitly authorize emergency rollback to an exact retained
+release with a fresh approval ID and higher sequence. Never rewind ordering
+or reuse the old approval.
+
+A compromised verifier could authorize a bad release. On loss of trust or
+unsafe recovery, hold and drain the target, disable polling and revoke the
+opt-in. Preserve the ledger and recovery evidence. Resume the existing manual
+path only after reconciling application and core state under its own gates.
+
+### Decisions for Nick and evidence required
+
+Nick must explicitly accept these decisions before any gate changes.
+
+- Per-target opt-in and the separation of validation, publishing and
+  independent exact-head approval.
+- The signed record, forward-only ordering and authorized rollback exception.
+- Core-owned OCI retrieval and outbound host polling under existing containment
+  and recovery rules.
+
+After acceptance, split [#222](https://github.com/RandomDevelopment/ci-fleet/issues/222)
+into small reviews in this order. Change runtime and installer gates and
+template schema or policy only after acceptance and tests of the contract.
+
+1. Isolate release builds and publishing.
+2. Verify registry portability and credential isolation.
+3. Implement the request record and independent verifier.
+4. Add host reconciliation and its timer.
+5. Update configuration-template and private configuration guidance.
+6. On isolated staging, exercise private GHCR and a disposable authenticated
+   self-hosted OCI registry over TLS. Prove healthy no-op and upgrade, rejection
+   of failed checks, wrong targets, digests and replays, interruption recovery,
+   credential isolation, outage survival, verified rollback and scoped retention.
+7. Obtain separate authorization for live-host validation and record per-app
+   acceptance for Nickfost.net, MegaMinerLanding and TF2 Recommendation Engine.
+   Keep each current deployment path until its own acceptance and rollback drill.
+
 ## Deployer adapter authority and recovery
 
 Status: stronger containment selected for issue #22 and PR #69. On 2026-10-13 the owner replaced the prepared-host end-to-end merge gate with local repository verification, required current-head CI and review. No host activation is authorized.
