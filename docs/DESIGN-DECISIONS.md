@@ -240,21 +240,26 @@ atomically so an interrupted write leaves the previous complete record intact.
 The host verifies the signature over all fields using the target's trusted
 issuer keys. Reject incomplete, malformed or tampered records and unknown versions.
 
-Under the deployer lock, confirm with the verifier that this is still the
-current approval for the target and exact head before forward activation. Reject
-superseded or stale requests even if the host missed a poll. Each new source
-must descend from the last forward release. Persist the highest admitted
-sequence across restarts and rollback. Reject lower or conflicting sequences,
-ignore identical deliveries and never dispatch a consumed ID again.
+Under the deployer lock, confirm with the verifier that the forward approval
+is current for the target and exact source head immediately before
+activation. Reject stale or superseded requests even after missed polls.
+A new forward SHA must descend from the last successfully activated forward
+SHA. Track that SHA separately from the highest admitted sequence. Persist
+both across restarts and never rewind either on rollback.
+Reject lower or conflicting sequences and ignore identical deliveries.
 
-Core maps verified fields into the [root-owned request](DEPLOYER-HOST.md#submit-an-approved-deployment)
-and checks the matching protected approval, separate exact-target production
-authorization and checkpoint. Preserve durable consumption in
-`/var/log/ci-fleet-deployer/consumed-requests` before adapter dispatch. A
-failed attempt needs a fresh approval ID and higher sequence for any retry.
-Block deployment on unavailable or invalid evidence, policy mismatch, a wrong
-image or loss of ordering, replay or recovery state. Never reset the ledger
-to resume.
+The verifier supplies separate signed production authorization for the exact
+target, SHA and digest under the reviewed opt-in. Under the same lock, core verifies
+that evidence, the approval and the checkpoint. It stages the candidate's
+matching installed policy, state and [root-owned request](DEPLOYER-HOST.md#submit-an-approved-deployment)
+in a protected transaction. A request alone cannot rewrite target policy.
+
+Before adapter dispatch, durably record the sequence and consume the approval
+ID in `/var/log/ci-fleet-deployer/consumed-requests`. Never reuse an ID. A
+failed attempt requires a fresh approval and higher sequence. After checkpoint
+restore, reconcile both ordering values and all consumed IDs against trusted
+evidence outside the checkpoint before resuming. Block deployment on missing
+or invalid evidence, policy mismatch, a wrong image or loss of protected state.
 
 ### Registry and host boundaries
 
@@ -287,20 +292,23 @@ deployment. Report an unhealthy match for operator recovery without replaying
 the request. Verify readiness and record the running SHA and digest after
 cutover.
 
-After a known activation failure, use the protected transaction to restore
-the exact last-known-good artifact and state only when the approved recovery
-policy and application and database compatibility allow it. Verify that
-exclusive services have stopped before replacement. Incompatible migrations,
-uncertain mutations or failed or uncertain rollback block further automatic
-operations. Retain the guard and checkpoint for operator reconciliation.
+Verify that exclusive services have stopped before replacement in either
+direction. After a failed activation, core may restore the exact last-known-good
+artifact and state within the authorized transaction only if application and
+database versions are compatible. Protected records must prove adapter exit,
+broker completion and the resulting application state. Any retained recovery guard,
+uncertain outcome, incompatible migration or failed rollback blocks further
+automatic operations. Preserve the checkpoint and guard for operator recovery.
+
 An operator can explicitly authorize emergency rollback to an exact retained
 release with a fresh approval ID and higher sequence. Never rewind ordering
 or reuse the old approval.
 
 A compromised verifier could authorize a bad release. On loss of trust or
-unsafe recovery, hold and drain the target, disable polling and revoke the
-opt-in. Preserve the ledger and recovery evidence. Resume the existing manual
-path only after reconciling application and core state under its own gates.
+unsafe recovery, disable polling and revoke the opt-in first. Hold and drain
+the target when recovery guards permit. Preserve the ledger and recovery
+evidence. Reconcile application and core state before resuming the manual
+path under its existing gates.
 
 ### Decisions for Nick and evidence required
 
