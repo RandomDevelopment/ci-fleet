@@ -112,9 +112,11 @@ def update_pins(dockerfile: Path, packages: dict[str, Package], scratch: Path) -
     new = Pins(amd64.version, amd64.checksum, arm64.checksum)
     text = dockerfile.read_text()
     current = parse_pins(text)
+    doc_path = dockerfile.parents[1] / "docs/MANAGED-IMAGES.md"
     if new.package_version == current.package_version:
         if new != current:
             raise ValueError("upstream Buildx package checksums changed for the pinned version")
+        update_documentation(doc_path.read_text(), current, new)
         return new, False
     older = subprocess.run(["dpkg", "--compare-versions", new.package_version, "lt", current.package_version])
     if older.returncode != 1:
@@ -131,7 +133,6 @@ def update_pins(dockerfile: Path, packages: dict[str, Package], scratch: Path) -
 
     for field, value in zip(PIN_FIELDS, new, strict=True):
         text = re.sub(pin_pattern(field), f"ARG {field}={value}", text)
-    doc_path = dockerfile.parents[1] / "docs/MANAGED-IMAGES.md"
     doc = update_documentation(doc_path.read_text(), current, new)
     dockerfile.write_text(text)
     doc_path.write_text(doc)

@@ -225,6 +225,11 @@ class ReplacementTests(unittest.TestCase):
         self.assertEqual((self.root / "runner" / "Dockerfile").read_bytes(), docker_before)
         self.assertEqual((self.root / "deploy" / "compose.yaml").read_bytes(), compose_before)
 
+    def test_current_runner_rejects_stale_documentation(self) -> None:
+        (self.root / "docs/MANAGED-IMAGES.md").write_text("| Actions Runner 2.335.0 | hashes | release |\n")
+        with self.assertRaisesRegex(updater.UpdateError, "MANAGED-IMAGES.md"):
+            updater.update_repository(self.root, selected_release("2.336.0"), {"x64": "a" * 64, "arm64": "b" * 64})
+
     def test_rejects_mismatched_existing_versions(self) -> None:
         compose_path = self.root / "deploy" / "compose.yaml"
         compose_path.write_text(COMPOSE.replace("2.336.0", "2.335.0"))
@@ -325,6 +330,12 @@ class ManagedImageUpdateTests(unittest.TestCase):
     def test_buildx_rejects_stale_documented_checksums(self) -> None:
         current = update_buildx.parse_pins(self.dockerfile.read_text())
         self.doc.write_text(self.original.replace(current.amd64, current.arm64))
+        with self.assertRaisesRegex(ValueError, "MANAGED-IMAGES.md"):
+            self.update_buildx()
+
+    def test_current_buildx_rejects_stale_documentation(self) -> None:
+        self.update_buildx()
+        self.doc.write_text(self.original)
         with self.assertRaisesRegex(ValueError, "MANAGED-IMAGES.md"):
             self.update_buildx()
 
