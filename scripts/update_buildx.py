@@ -78,6 +78,31 @@ def fetch_packages(scratch: Path) -> dict[str, Package]:
     return packages
 
 
+def documented_pins(pins: Pins) -> str:
+    return (
+        f"| Runner Buildx plugin `{pins.package_version}` amd64 / arm64 "
+        f"| SHA-256 `{pins.amd64}` / `{pins.arm64}` |"
+    )
+
+
+def update_documentation(doc: str, current: Pins, new: Pins) -> str:
+    prefix = f"| Runner Buildx plugin `{current.package_version}` "
+    lines = doc.splitlines(keepends=True)
+    matches = [i for i, line in enumerate(lines) if line.startswith(prefix)]
+    if len(matches) != 1:
+        raise ValueError(
+            f"expected exactly one Buildx {current.package_version} row in MANAGED-IMAGES.md, found {len(matches)}"
+        )
+    index = matches[0]
+    row = lines[index]
+    if not row.startswith(documented_pins(current)):
+        raise ValueError("Buildx pins in MANAGED-IMAGES.md do not match the Dockerfile")
+    # The verification date belongs to the old packages.
+    evidence = row.removeprefix(documented_pins(current))
+    lines[index] = documented_pins(new) + re.sub(r" on \d{4}-\d{2}-\d{2} \|$", " |", evidence)
+    return "".join(lines)
+
+
 def update_pins(dockerfile: Path, packages: dict[str, Package], scratch: Path) -> tuple[Pins, bool]:
     amd64, arm64 = (packages[arch] for arch in ARCHITECTURES)
     if amd64.version != arm64.version:
@@ -106,7 +131,10 @@ def update_pins(dockerfile: Path, packages: dict[str, Package], scratch: Path) -
 
     for field, value in zip(PIN_FIELDS, new, strict=True):
         text = re.sub(pin_pattern(field), f"ARG {field}={value}", text)
+    doc_path = dockerfile.parents[1] / "docs/MANAGED-IMAGES.md"
+    doc = update_documentation(doc_path.read_text(), current, new)
     dockerfile.write_text(text)
+    doc_path.write_text(doc)
     return new, True
 
 

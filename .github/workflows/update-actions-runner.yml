@@ -28,14 +28,14 @@ jobs:
         include:
           - dependency: actions-runner
             script: scripts/update_actions_runner.py
-            files: deploy/compose.yaml runner/Dockerfile
+            files: deploy/compose.yaml docs/MANAGED-IMAGES.md runner/Dockerfile
             title: "chore(runner): update GitHub Actions runner to"
             verification: >-
               The updater selected the latest stable actions/runner release, verified
               both official Linux archives, and calculated their SHA-256 checksums.
           - dependency: buildx
             script: scripts/update_buildx.py
-            files: runner/Dockerfile
+            files: docs/MANAGED-IMAGES.md runner/Dockerfile
             title: "chore(deps): update Docker Buildx to"
             verification: >-
               The updater used Docker's signed Debian trixie stable package indexes
