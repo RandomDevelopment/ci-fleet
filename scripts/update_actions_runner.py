@@ -332,10 +332,18 @@ def update_repository(root: Path, release: Release, checksums: dict[str, str]) -
     if updated != expected:
         raise UpdateError("post-update runner pins are not synchronized")
 
+    doc_path = root / "docs/MANAGED-IMAGES.md"
+    updated_doc = _replace_field(
+        doc_path.read_text(),
+        re.compile(rf"^(?P<prefix>\| Actions Runner ){re.escape(current.version)}(?= \|)", re.MULTILINE),
+        release.version,
+        f"Actions Runner {current.version} row in MANAGED-IMAGES.md",
+    )
     changed = updated_dockerfile != dockerfile or updated_compose != compose
     if changed:
         docker_path.write_text(updated_dockerfile)
         compose_path.write_text(updated_compose)
+        doc_path.write_text(updated_doc)
     return UpdateResult(old_version=current.version, new_version=release.version, changed=changed)
 
 

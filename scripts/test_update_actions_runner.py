@@ -5,12 +5,14 @@ from __future__ import annotations
 
 import hashlib
 import io
+import shutil
 import tarfile
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import test_validation_images
 import update_actions_runner as updater
 import update_buildx
 
@@ -195,6 +197,8 @@ class ReplacementTests(unittest.TestCase):
         (self.root / "deploy").mkdir()
         (self.root / "runner" / "Dockerfile").write_text(DOCKERFILE)
         (self.root / "deploy" / "compose.yaml").write_text(COMPOSE)
+        (self.root / "docs").mkdir()
+        (self.root / "docs/MANAGED-IMAGES.md").write_text("| Actions Runner 2.336.0 | hashes | release |\n")
         self.checksums = {"x64": "c" * 64, "arm64": "d" * 64}
 
     def tearDown(self) -> None:
@@ -220,6 +224,11 @@ class ReplacementTests(unittest.TestCase):
         self.assertFalse(result.changed)
         self.assertEqual((self.root / "runner" / "Dockerfile").read_bytes(), docker_before)
         self.assertEqual((self.root / "deploy" / "compose.yaml").read_bytes(), compose_before)
+
+    def test_current_runner_rejects_stale_documentation(self) -> None:
+        (self.root / "docs/MANAGED-IMAGES.md").write_text("| Actions Runner 2.335.0 | hashes | release |\n")
+        with self.assertRaisesRegex(updater.UpdateError, "MANAGED-IMAGES.md"):
+            updater.update_repository(self.root, selected_release("2.336.0"), {"x64": "a" * 64, "arm64": "b" * 64})
 
     def test_rejects_mismatched_existing_versions(self) -> None:
         compose_path = self.root / "deploy" / "compose.yaml"
@@ -247,6 +256,88 @@ class ReplacementTests(unittest.TestCase):
 
         with self.assertRaisesRegex(updater.UpdateError, "refusing to downgrade"):
             updater.update_repository(self.root, selected_release("2.336.0"), self.checksums)
+
+
+class ManagedImageUpdateTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        for path in ("runner/Dockerfile", "controller/Dockerfile", "deploy/compose.yaml", "docs/MANAGED-IMAGES.md"):
+            (self.root / path).parent.mkdir()
+            shutil.copyfile(updater.ROOT / path, self.root / path)
+        self.dockerfile = self.root / "runner/Dockerfile"
+        self.compose = self.root / "deploy/compose.yaml"
+        self.doc = self.root / "docs/MANAGED-IMAGES.md"
+        self.original = self.doc.read_text()
+
+    def check_documentation(self) -> None:
+        with patch.object(test_validation_images, "ROOT", self.root):
+            test_validation_images.ManagedImageDocumentationTests().test_managed_image_pins_are_documented()
+
+    def test_runner_updates_only_current_row(self) -> None:
+        current = updater.parse_pins(self.dockerfile.read_text(), self.compose.read_text())
+        major, minor, patch_number = updater.parse_version(current.version)
+        new = selected_release(f"{major}.{minor}.{patch_number + 1}")
+        updater.update_repository(self.root, new, {"x64": "c" * 64, "arm64": "d" * 64})
+
+        self.check_documentation()
+        self.assertEqual(self.doc.read_text(), self.original.replace(
+            f"| Actions Runner {current.version} |", f"| Actions Runner {new.version} |"
+        ))
+
+    def test_missing_runner_row_leaves_pins_intact(self) -> None:
+        self.doc.write_text("")
+        with self.assertRaisesRegex(updater.UpdateError, "MANAGED-IMAGES.md"):
+            updater.update_repository(self.root, selected_release("99.0.0"), {"x64": "c" * 64, "arm64": "d" * 64})
+        for path in ("runner/Dockerfile", "deploy/compose.yaml"):
+            self.assertEqual((self.root / path).read_bytes(), (updater.ROOT / path).read_bytes())
+
+    def update_buildx(self):
+        version = "99.0.0-1~debian.13~trixie"
+        packages = {
+            arch: update_buildx.Package(version, arch, len(arch), hashlib.sha256(arch.encode()).hexdigest())
+            for arch in update_buildx.ARCHITECTURES
+        }
+
+        def download(url, destination):
+            destination.write_bytes(url.rsplit("/", 1)[1].encode())
+
+        with patch("update_buildx.download", side_effect=download):
+            return update_buildx.update_pins(self.dockerfile, packages, self.root)
+
+    def test_buildx_updates_only_current_row_once(self) -> None:
+        current = update_buildx.parse_pins(self.dockerfile.read_text())
+        new, changed = self.update_buildx()
+        self.assertTrue(changed)
+        self.check_documentation()
+        row = next(line for line in self.original.splitlines() if current.amd64 in line)
+        updated = next(line for line in self.doc.read_text().splitlines() if new.amd64 in line)
+        self.assertIn(f"Runner Buildx plugin `{new.package_version}`", updated)
+        self.assertIn(f"`{new.amd64}` / `{new.arm64}`", updated)
+        self.assertNotRegex(updated, r" on \d{4}-\d{2}-\d{2}")
+        expected = self.original.replace(row, updated)
+        self.assertEqual(self.doc.read_text(), expected)
+        self.assertEqual(self.update_buildx(), (new, False))
+        self.assertEqual(self.doc.read_text(), expected)
+
+    def test_duplicate_buildx_row_leaves_pins_intact(self) -> None:
+        current = update_buildx.parse_pins(self.dockerfile.read_text())
+        row = next(line for line in self.original.splitlines() if current.amd64 in line)
+        self.doc.write_text(self.original + row.replace(current.amd64, "e" * 64) + "\n")
+        with self.assertRaisesRegex(ValueError, "MANAGED-IMAGES.md"):
+            self.update_buildx()
+        self.assertEqual(self.dockerfile.read_bytes(), (updater.ROOT / "runner/Dockerfile").read_bytes())
+
+    def test_buildx_rejects_stale_documented_checksums(self) -> None:
+        current = update_buildx.parse_pins(self.dockerfile.read_text())
+        self.doc.write_text(self.original.replace(current.amd64, current.arm64))
+        with self.assertRaisesRegex(ValueError, "MANAGED-IMAGES.md"):
+            self.update_buildx()
+
+    def test_current_buildx_rejects_stale_documentation(self) -> None:
+        self.update_buildx()
+        self.doc.write_text(self.original)
+        with self.assertRaisesRegex(ValueError, "MANAGED-IMAGES.md"):
+            self.update_buildx()
 
 
 class BuildxUpdateTests(unittest.TestCase):

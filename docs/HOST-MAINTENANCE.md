@@ -354,6 +354,8 @@ The `Update runner dependencies` workflow checks for stable updates each Monday.
 
 For Buildx, APT verifies Docker's signed Debian trixie stable indexes against the pinned Docker signing key. The updater requires the same package version for amd64 and arm64. It downloads and checks both packages before updating all three Buildx pins in `runner/Dockerfile` on `automation/update-buildx`.
 
+Each updater also updates its current row in [Managed images](MANAGED-IMAGES.md) and leaves historical rows intact. If it cannot find exactly one row matching the current pins, it stops before writing any files.
+
 Each update opens or refreshes its own pull request and dispatches Build validation for the update branch. Current pins produce no change to their branch or pull request. Run the workflow on demand from **Actions → Update runner dependencies → Run workflow**.
 
 Controller and runner engine updates are also pinned. A merged private configuration change is applied with `install-worker-controller.sh --upgrade`; the host never follows a moving engine or configuration branch automatically. See [Git-authored controller desired state](DESIRED-STATE.md).
