@@ -5,9 +5,12 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import shutil
+import subprocess
 import tarfile
 import tempfile
+import textwrap
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -370,6 +373,105 @@ class BuildxUpdateTests(unittest.TestCase):
                     update_buildx.update_pins(dockerfile, packages, root)
                 self.assertEqual(fetch.call_count, 2)
             self.assertEqual(dockerfile.read_text(), original)
+
+
+class PullRequestTests(unittest.TestCase):
+    branch = "automation/update-actions-runner"
+
+    def run_step(self, dockerfile: str, heads=(("manual", 1),), *,
+                 base: str = DOCKERFILE, **env: str) -> subprocess.CompletedProcess[str]:
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+
+        def git(*args: str) -> None:
+            subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.invalid", *args],
+                           cwd=root, env={}, check=True, capture_output=True)
+
+        git("init", "-q", "-b", "main")
+        git("remote", "add", "origin", ".")
+        (root / "runner").mkdir()
+        for ref, content in (("refs/remotes/origin/main", base), ("refs/pull/42/head", dockerfile)):
+            (root / "runner/Dockerfile").write_text(content)
+            git("add", "runner/Dockerfile")
+            git("commit", "-qm", "test: fixture")
+            git("update-ref", ref, "HEAD")
+        git("checkout", "-q", "--detach", "origin/main")
+
+        workflow = (updater.ROOT / ".github/workflows/update-actions-runner.yml").read_text()
+        step = workflow.split("id: pull_request\n", 1)[1].split("\n      - name:", 1)[0]
+        script = textwrap.dedent(step.split("run: |\n", 1)[1])
+        pulls = [
+            {"number": number, "head": {"ref": ref, "repo": {"id": repo}}, "base": {"repo": {"id": 1}}}
+            for number, (ref, repo) in enumerate(heads, 42)
+        ]
+        gh = """
+        gh() {
+          if [[ "$1" == api && "$*" != *--paginate* ]]; then return 1; fi
+          case "$1 $2" in
+            "api repos/example/fleet/pulls")
+              [[ "$*" == *state=open* && "$*" == *base=main* ]] || return 1
+              echo "$PULLS" ;;
+            "pr create") echo create ;;
+            "pr edit") echo "edit $3" ;;
+            *) return 1 ;;
+          esac
+        }
+        """
+        return subprocess.run(["bash", "-c", gh + script], cwd=root, capture_output=True, text=True, env={
+            "GITHUB_REPOSITORY": "example/fleet", "GITHUB_OUTPUT": "/dev/stdout", "BASE_BRANCH": "main",
+            "UPDATE_BRANCH": self.branch, "TITLE_PREFIX": "Update", "VERIFICATION": "",
+            "VERSION_ARG": "RUNNER_VERSION", "VERSION": "2.339.1",
+            "PULLS": json.dumps(pulls),
+            **env,
+        })
+
+    def test_same_runner_version_skips_creation(self) -> None:
+        dockerfile = DOCKERFILE.replace("2.336.0", "2.339.1")
+        result = self.run_step(dockerfile.replace("\n", "\r\n"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("create", result.stdout)
+        self.assertIn("#42", result.stdout)
+        self.assertIn("2.339.1", result.stdout)
+        self.assertIn("covered=true", result.stdout)
+
+    def test_different_runner_version_allows_creation(self) -> None:
+        result = self.run_step(DOCKERFILE.replace("2.336.0", "2.339.10"))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ["create", "created=true"])
+
+    def test_another_stage_does_not_replace_the_pin(self) -> None:
+        for declaration in ("ARG RUNNER_VERSION=2.336.0\n", "ARG RUNNER_VERSION\r\n"):
+            with self.subTest(declaration=declaration):
+                result = self.run_step(declaration + "FROM scratch\nARG RUNNER_VERSION=2.339.1\n")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("created=true", result.stdout)
+
+    def test_unchanged_version_does_not_block_creation(self) -> None:
+        base = DOCKERFILE.replace("2.336.0", "2.339.1")
+        result = self.run_step(base + "# unrelated change\n", base=base)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("created=true", result.stdout)
+
+    def test_buildx_uses_the_same_guard(self) -> None:
+        version = "0.40.1-1~debian.13~trixie"
+        result = self.run_step(f"  ARG  BUILDX_VERSION={version}", VERSION_ARG="BUILDX_VERSION",
+                               VERSION=version, UPDATE_BRANCH="automation/update-buildx")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("covered=true", result.stdout)
+
+    def test_updater_pr_takes_priority_over_matching_pr(self) -> None:
+        result = self.run_step("ARG RUNNER_VERSION=2.339.1", (("manual", 1), (self.branch, 1)))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.splitlines(), ["edit 43", "created=false"])
+
+    def test_multiple_updater_prs_fail(self) -> None:
+        result = self.run_step("", ((self.branch, 1), (self.branch, 1)))
+        self.assertNotEqual(result.returncode, 0)
+        self.assertEqual(result.stdout, "")
+
+    def test_same_branch_name_on_fork_is_not_edited(self) -> None:
+        result = self.run_step("ARG RUNNER_VERSION=2.339.1", ((self.branch, 2),))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("covered=true", result.stdout)
 
 
 if __name__ == "__main__":

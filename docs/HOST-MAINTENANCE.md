@@ -356,6 +356,8 @@ For Buildx, APT verifies Docker's signed Debian trixie stable indexes against th
 
 Each updater also updates its current row in [Managed images](MANAGED-IMAGES.md) and leaves historical rows intact. If it cannot find exactly one row matching the current pins, it stops before writing any files.
 
-Each update opens or refreshes its own pull request and dispatches Build validation for the update branch. Current pins produce no change to their branch or pull request. Run the workflow on demand from **Actions → Update runner dependencies → Run workflow**.
+Each updater refreshes its own pull request if one exists. Before opening a new one, it checks open pull requests targeting the default branch, including those from forks. If another pull request changes the pin in `runner/Dockerfile` to the same version, the updater logs its number and skips PR creation and Build validation for the automation branch. This check only compares versions. Review the other pull request's checksums separately.
+
+For other updates, the workflow dispatches Build validation when it pushes a change or opens a pull request. Current pins produce no change to their branch or pull request. Run the workflow on demand from **Actions → Update runner dependencies → Run workflow**.
 
 Controller and runner engine updates are also pinned. A merged private configuration change is applied with `install-worker-controller.sh --upgrade`; the host never follows a moving engine or configuration branch automatically. See [Git-authored controller desired state](DESIRED-STATE.md).
