@@ -439,9 +439,11 @@ class PullRequestTests(unittest.TestCase):
         self.assertEqual(result.stdout.splitlines(), ["create", "created=true"])
 
     def test_another_stage_does_not_replace_the_pin(self) -> None:
-        result = self.run_step(DOCKERFILE + "FROM scratch\nARG RUNNER_VERSION=2.339.1\n")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("created=true", result.stdout)
+        for declaration in ("ARG RUNNER_VERSION=2.336.0\n", "ARG RUNNER_VERSION\r\n"):
+            with self.subTest(declaration=declaration):
+                result = self.run_step(declaration + "FROM scratch\nARG RUNNER_VERSION=2.339.1\n")
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("created=true", result.stdout)
 
     def test_unchanged_version_does_not_block_creation(self) -> None:
         base = DOCKERFILE.replace("2.336.0", "2.339.1")

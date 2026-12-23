@@ -150,8 +150,9 @@ jobs:
           dockerfile_pin() {
             # Keep every definition so an ambiguous pin cannot match.
             local prefix='^[[:blank:]]*ARG[[:blank:]]+'
-            { git grep -IhE "$prefix$VERSION_ARG(=|$)" "$1" -- runner/Dockerfile || [[ $? == 1 ]]; } |
-              sed -E -e "s/$prefix//" -e 's/\r$//'
+            {
+              git grep -IhE "$prefix$VERSION_ARG(=|[[:space:]]*$)" "$1" -- runner/Dockerfile || [[ $? == 1 ]]
+            } | sed -E -e "s/$prefix//" -e 's/\r$//'
           }
 
           if [[ -z "$updater_pr" ]]; then
