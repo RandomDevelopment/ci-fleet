@@ -147,15 +147,21 @@ jobs:
             fi
           done <<<"$pulls"
 
+          dockerfile_pin() {
+            # Keep every definition so an ambiguous pin cannot match.
+            local prefix='^[[:blank:]]*ARG[[:blank:]]+'
+            { git grep -IhE "$prefix$VERSION_ARG(=|$)" "$1" -- runner/Dockerfile || [[ $? == 1 ]]; } |
+              sed -E "s/$prefix//"
+          }
+
           if [[ -z "$updater_pr" ]]; then
             for number in "${other_prs[@]}"; do
-              match=$(
-                gh api "repos/$GITHUB_REPOSITORY/pulls/$number/files?per_page=100" --paginate |
-                  jq -r --arg pin "+ARG $VERSION_ARG=$VERSION" '
-                    .[] | select(.filename == "runner/Dockerfile") |
-                    (.patch // "") | split("\n")[] | select(. == $pin)'
-              )
-              if [[ -n "$match" ]]; then
+              git fetch --quiet --no-tags --no-recurse-submodules origin "refs/pull/$number/head"
+              proposed=$(dockerfile_pin FETCH_HEAD)
+              [[ "$proposed" == "$VERSION_ARG=$VERSION" ]] || continue
+              base=$(git merge-base "origin/$BASE_BRANCH" FETCH_HEAD)
+              previous=$(dockerfile_pin "$base")
+              if [[ "$proposed" != "$previous" ]]; then
                 printf 'PR #%s already updates %s to %s\n' "$number" "$VERSION_ARG" "$VERSION"
                 printf 'covered=true\n' >>"$GITHUB_OUTPUT"
                 exit 0
