@@ -151,7 +151,7 @@ jobs:
             # Keep every definition so an ambiguous pin cannot match.
             local prefix='^[[:blank:]]*ARG[[:blank:]]+'
             { git grep -IhE "$prefix$VERSION_ARG(=|$)" "$1" -- runner/Dockerfile || [[ $? == 1 ]]; } |
-              sed -E "s/$prefix//"
+              sed -E -e "s/$prefix//" -e 's/\r$//'
           }
 
           if [[ -z "$updater_pr" ]]; then

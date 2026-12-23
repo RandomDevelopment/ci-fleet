@@ -425,7 +425,8 @@ class PullRequestTests(unittest.TestCase):
         })
 
     def test_same_runner_version_skips_creation(self) -> None:
-        result = self.run_step(DOCKERFILE.replace("2.336.0", "2.339.1"))
+        dockerfile = DOCKERFILE.replace("2.336.0", "2.339.1")
+        result = self.run_step(dockerfile.replace("\n", "\r\n"))
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertNotIn("create", result.stdout)
         self.assertIn("#42", result.stdout)
