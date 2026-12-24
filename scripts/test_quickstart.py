@@ -4,7 +4,7 @@ import subprocess
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-from check_doc_links import LINK, destination, prose_lines
+from check_doc_links import LINK, destination
 
 root = Path(__file__).resolve().parents[1]
 raw_quickstart = (root / "docs/QUICKSTART.md").read_text()
@@ -50,13 +50,25 @@ assert "declare -a" not in raw_app_setup
 index = root / "docs/README.md"
 tracked = subprocess.check_output(["git", "ls-files", "-z", "--", ":(glob)docs/*.md"], cwd=root)
 guides = {root / path.decode() for path in tracked.split(b"\0") if path} - {index}
-prose = "\n".join(line for _, line in prose_lines(index.read_text(encoding="utf-8")))
-prose = re.sub(r"<!--.*?(?:-->|$)|(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)", " ", prose, flags=re.DOTALL)
+# Consume fences, comments and code spans in source order so their delimiters cannot overlap.
+prose = re.sub(
+    r"""
+    ^[ ]{0,3}(?P<fence>(?P<marker>`|~)(?P=marker){2,})[^\n]*\n
+        .*?(?:^[ ]{0,3}(?P=fence)(?P=marker)*[ \t]*$|\Z)
+    | ^(?:[ ]{4}|[ ]{0,3}\t)[^\n]*
+    | <!--.*?(?:-->|\Z)
+    | (?<!`)(?P<ticks>`+)(?!`)(?:(?!\n[ \t]*\n).)*?(?<!`)(?P=ticks)(?!`)
+    """,
+    " ",
+    index.read_text(encoding="utf-8"),
+    flags=re.DOTALL | re.MULTILINE | re.VERBOSE,
+)
 linked = set()
 for line in prose.splitlines():
-    if re.match(r"^(?: {4}| {0,3}\t)", line):
-        continue
     for match in LINK.finditer(line):
+        prefix = line[:match.start()]
+        if (len(prefix) - len(prefix.rstrip("\\"))) % 2:
+            continue
         target = urlsplit(destination(match.group(1)))
         if not target.scheme and not target.netloc:
             linked.add((index.parent / unquote(target.path)).resolve())
