@@ -34,6 +34,7 @@ Operators can start with the task below. Agents use the [task-routing checklist]
 | Handle GitHub App, workflow, or deployment secrets | [Secrets model](SECRETS.md) and [security policy](../SECURITY.md) |
 | Review accepted implementation scope | [Design decisions](DESIGN-DECISIONS.md) |
 | Run private CI or deployment for a public project | [Public projects, private delivery, and private configuration](PUBLIC-PRIVATE-CONFIGURATION.md) |
+| Prepare a commit or pull request | [Contributing to ci-fleet](CONTRIBUTING.md) |
 | Review current priorities | [Roadmap](ROADMAP.md) |
 
 The public configuration template has its own [first-install README](https://github.com/RandomDevelopment/ci-fleet-config-template#install-your-first-ci-controller) and versioned upgrade guide. See the [template navigation update](https://github.com/RandomDevelopment/ci-fleet-config-template/pull/56).
@@ -53,6 +54,7 @@ See the [troubleshooting index](TROUBLESHOOTING.md) for failures already documen
 - [Accepted design decisions](DESIGN-DECISIONS.md)
 - [Endpoint observation UI design and acceptance](ENDPOINT-UI-DESIGN.md)
 - [Worker snapshot foundation and evidence limits](ENDPOINT-SNAPSHOTS.md)
+- [Disk pressure: observation and evidence gaps](DISK-PRESSURE-OBSERVATION.md) records what snapshots and status reports can establish about disk pressure.
 - [Public projects, private delivery, and private configuration](PUBLIC-PRIVATE-CONFIGURATION.md)
 - [Secrets model](SECRETS.md)
 - [Security policy](../SECURITY.md)
@@ -70,6 +72,9 @@ These pages are normative for compatible projects and hosts:
 - [Status receiver deployment](STATUS-RECEIVER-DEPLOYMENT.md)
 - [Read-only fleet overview](FLEET-OVERVIEW.md)
 - [Git-authored controller desired state](DESIRED-STATE.md)
+- [Configuration review before host changes](CONFIGURATION-APPROVAL.md) defines the evidence the opt-in gate requires before applying desired state.
+- [Disk-pressure job admission](DISK-ADMISSION.md) lists the disk and inode thresholds for pausing and resuming new jobs.
+- [Local validation](LOCAL-VALIDATION.md) defines the engine and configuration checks, execution requirements, and cutover gates.
 - [Secrets model](SECRETS.md)
 - [Security policy](../SECURITY.md)
 
@@ -83,6 +88,11 @@ These pages are normative for compatible projects and hosts:
 - [Add a project](ADDING-A-PROJECT.md)
 - [Deploy the current experimental prototype](DEPLOYMENT-PROTOTYPE.md)
 - [Maintain, drain, clean, update, and reboot hosts](HOST-MAINTENANCE.md)
+- [Optional APT cache](APT-CACHE.md) explains how to enable or disable use of an existing cache for a trusted private pool.
+- [Post-pilot capacity promotion](CAPACITY-PROMOTION.md) walks through increasing an isolated controller's capacity after the one-runner pilot.
+- [Explicit drained recovery](EXPLICIT-DRAINED-RECOVERY.md) explains how to reconcile a drained controller to a reviewed configuration commit.
+- [Run local validation and provision trusted evidence](LOCAL-VALIDATION-RUNBOOK.md) walks through preparing an isolated worker, running checks, and provisioning signed evidence.
+- [Runner-group admission and queued jobs](RUNNER-GROUP-ADMISSION.md) shows how to compare a reviewed pool with GitHub and diagnose queued jobs.
 - [Use the public configuration-repository scaffold](../templates/config-repository/README.md)
 
 The schema-v3 worker-controller installer is implemented as `scripts/install-worker-controller.sh`. Its accepted scope is isolated ordinary-CI fleet hosts under reviewed desired state; use the [desired-state guide](DESIRED-STATE.md), pin both configuration and engine commits, and retain the manual pilot runbook for each host's isolated first-job proof.
