@@ -13,7 +13,8 @@ case ${1:-} in
 esac
 
 if [[ ${1:-} != --containers ]]; then
-validation_command syntax-list git ls-files -z -- '*.sh' |
+validation_command syntax-list env -u GIT_DIR -u GIT_COMMON_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE \
+  git ls-files -z -- '*.sh' |
   while IFS= read -r -d '' script; do
     validation_command "syntax:$script" bash -n -- "./$script"
   done

@@ -13,6 +13,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
+from local_validate import git_environment
 from validation_diagnostics import TimedTestRunner
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -83,23 +84,26 @@ class ShellDiagnosticsTests(unittest.TestCase):
                         process.communicate()
 
     def test_quick_plan_records_commands_and_stops_at_failure_without_running_fixtures(self):
+        git_env = git_environment()
         tracked_scripts = os.fsdecode(subprocess.check_output(
-            ['git', 'ls-files', '-z', '--', '*.sh'], cwd=ROOT)).split('\0')[:-1]
+            ['git', 'ls-files', '-z', '--', '*.sh'], cwd=ROOT, env=git_env)).split('\0')[:-1]
         tracked_scripts.append(os.fsdecode(b'-script with spaces\\and\na newline\r\xff.sh'))
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            subprocess.run(['git', 'init', '-q'], cwd=root, check=True)
+            subprocess.run(['git', 'init', '-q'], cwd=root, env=git_env, check=True)
             for script in tracked_scripts:
                 path = root / script
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text('#!/bin/bash\nexit 0\n')
-            subprocess.run(['git', 'add', '--', '*.sh'], cwd=root, check=True)
+            subprocess.run(['git', 'add', '--', '*.sh'], cwd=root, env=git_env, check=True)
             bin_dir = root / 'bin'; bin_dir.mkdir()
             fake = '#!/bin/bash\n[[ ${1:-} != "${FAIL_TARGET:-never-match}" ]] || exit 37\n'
             python = bin_dir / 'python3'
             python.write_text(fake)
             python.chmod(0o755)
-            env = dict(os.environ, CI_FLEET_VALIDATION_ROOT=str(root), PATH=str(bin_dir) + ':/usr/bin:/bin')
+            env = dict(git_env, CI_FLEET_VALIDATION_ROOT=str(root), PATH=str(bin_dir) + ':/usr/bin:/bin',
+                       GIT_DIR=str(bin_dir), GIT_COMMON_DIR=str(bin_dir),
+                       GIT_WORK_TREE=str(bin_dir), GIT_INDEX_FILE=str(bin_dir / 'index'))
             for failure in ('never-match', str(ROOT / 'scripts/validation_tasks.py')):
                 result = subprocess.run(['/bin/bash', str(ROOT / 'scripts/validate.sh'), '--quick'],
                                         env=dict(env, FAIL_TARGET=failure), capture_output=True)
