@@ -88,7 +88,7 @@ These pages are normative for compatible projects and hosts:
 - [Add a project](ADDING-A-PROJECT.md)
 - [Deploy the current experimental prototype](DEPLOYMENT-PROTOTYPE.md)
 - [Maintain, drain, clean, update, and reboot hosts](HOST-MAINTENANCE.md)
-- [Optional APT cache](APT-CACHE.md) explains how to enable or remove an existing cache for a trusted private pool.
+- [Optional APT cache](APT-CACHE.md) explains how to enable or disable use of an existing cache for a trusted private pool.
 - [Post-pilot capacity promotion](CAPACITY-PROMOTION.md) walks through increasing an isolated controller's capacity after the one-runner pilot.
 - [Explicit drained recovery](EXPLICIT-DRAINED-RECOVERY.md) explains how to reconcile a drained controller to a reviewed configuration commit.
 - [Run local validation and provision trusted evidence](LOCAL-VALIDATION-RUNBOOK.md) walks through preparing an isolated worker, running checks, and provisioning signed evidence.

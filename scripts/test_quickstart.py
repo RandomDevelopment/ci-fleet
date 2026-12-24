@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
+import re
 import subprocess
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
 from check_doc_links import LINK, destination, prose_lines
 
-raw_quickstart = (Path(__file__).resolve().parents[1] / "docs" / "QUICKSTART.md").read_text()
+root = Path(__file__).resolve().parents[1]
+raw_quickstart = (root / "docs/QUICKSTART.md").read_text()
 quickstart = " ".join(raw_quickstart.split())
 
 required = (
@@ -21,7 +23,7 @@ assert quickstart.index("Cancel every queued job") < quickstart.index("3. Author
 assert "PROJECT_PREFIX=" not in raw_quickstart
 assert "managed controller managed controller" not in quickstart
 
-raw_app_setup = (Path(__file__).resolve().parents[1] / "docs" / "GITHUB-APP-SETUP.md").read_text()
+raw_app_setup = (root / "docs/GITHUB-APP-SETUP.md").read_text()
 app_setup = " ".join(raw_app_setup.split())
 app_safety_contract = (
     "sudo ./scripts/github-app-token.sh",
@@ -44,14 +46,14 @@ for text in app_safety_contract:
 assert raw_app_setup.count("--env-file /etc/ci-fleet/host.env >/dev/null") == 2
 assert "LOCAL_PEMS=" not in raw_app_setup
 assert "declare -a" not in raw_app_setup
-print("quickstart_contract=PASS")
 
-root = Path(__file__).resolve().parents[1]
 index = root / "docs/README.md"
 tracked = subprocess.check_output(["git", "ls-files", "-z", "--", ":(glob)docs/*.md"], cwd=root)
 guides = {root / path.decode() for path in tracked.split(b"\0") if path} - {index}
+prose = "\n".join(line for _, line in prose_lines(index.read_text(encoding="utf-8")))
+prose = re.sub(r"<!--.*?(?:-->|$)|(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)", " ", prose, flags=re.DOTALL)
 linked = set()
-for _, line in prose_lines(index.read_text(encoding="utf-8")):
+for line in prose.splitlines():
     for match in LINK.finditer(line):
         target = urlsplit(destination(match.group(1)))
         if not target.scheme and not target.netloc:
@@ -59,3 +61,4 @@ for _, line in prose_lines(index.read_text(encoding="utf-8")):
 
 missing = sorted(path.name for path in guides - linked)
 assert not missing, f"docs/README.md is missing links to: {', '.join(missing)}"
+print("quickstart_contract=PASS")
