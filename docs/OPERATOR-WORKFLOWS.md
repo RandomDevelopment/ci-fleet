@@ -1,35 +1,32 @@
 # Operator workflows
 
-Use this page to choose an outcome, confirm the responsible role, and either follow the current runbook or stop at an explicit product gate. It does not replace the linked runbooks.
-
-## Status legend
-
-- **Current** — implemented on the default branch and documented for the stated experimental scope.
-- **Prototype only** — useful for isolated evaluation, not a managed or production path.
-- **In review** — not available from the default branch; do not install it as current behavior.
-- **Planned** — no supported command exists yet.
-- **Not production-ready** — the repository does not authorize production use.
+Choose the role and task first. Review the linked prerequisites before changing
+GitHub access, writing credentials or starting services. Each live operation
+requires authorization for that target.
 
 ## Choose an outcome
 
-| Outcome | Status | Runs in | Changes state? | Current path or stopping condition |
-| --- | --- | --- | --- | --- |
-| Install or converge an ordinary-CI worker/controller | Current, experimental | Prepared Linux Docker host, using reviewed private configuration | Yes | Follow the [worker quickstart](QUICKSTART.md) and [desired-state lifecycle](DESIRED-STATE.md). |
-| Add another worker host or location | Current, experimental | Private configuration, then the new Linux host | Yes | Follow [adding a host](ADDING-A-HOST.md); the application repositories do not change. |
-| Authorize and onboard an application project | Current, experimental | Application repository, private configuration, and GitHub runner-group policy | Yes; no host mutation | Follow [adding a project](ADDING-A-PROJECT.md), then the [migration procedure](MIGRATING-EXISTING-CI.md). |
-| Create controller GitHub credentials and runner-group prerequisites | Current manual procedure; automation in review | GitHub web UI and the target host | Yes | Follow [GitHub App setup](GITHUB-APP-SETUP.md) and the [runner-group procedure](LIVE-PILOT.md#2-create-the-organization-runner-group). [Issue #27](https://github.com/RandomDevelopment/ci-fleet/issues/27) and [PR #75](https://github.com/RandomDevelopment/ci-fleet/pull/75) track automated bootstrap and its required organization-owner evidence; do not use it from the default branch yet. |
-| Run an isolated first-job proof | Prototype only | GitHub Actions and one isolated worker host | Yes, transiently | Follow the [live pilot](LIVE-PILOT.md). Stop if the matching job queue is not proven empty. |
-| Install a persistent test/staging environment host | In review | Separate test host | N/A on the default branch | Follow [test-environment host](TESTER-HOST.md); [issue #23](https://github.com/RandomDevelopment/ci-fleet/issues/23) and [PR #76](https://github.com/RandomDevelopment/ci-fleet/pull/76) track the installer and prepared-host evidence. Do not install it from the default branch yet. |
-| Install a deployment host | Current core, experimental; activation separately authorized | Separate deployment host | Yes | Follow the [deployer runbook](DEPLOYER-HOST.md). [Issue #22](https://github.com/RandomDevelopment/ci-fleet/issues/22) and [PR #69](https://github.com/RandomDevelopment/ci-fleet/pull/69) track the core implementation, whose merge uses local tests, required CI and review. [Project migration and template adoption](DEPLOYER-HOST.md#repository-verification-and-project-migration) require reviewed adapters and separately authorized host preparation, credentials and activation. Core availability does not authorize deployment. |
-| Deploy to production | Not production-ready | Separate production boundary | N/A | Stop. The project status and production evidence do not authorize this workflow. |
-| Publish or update from the standalone configuration template | Published v1.0.0 release | Management workstation and a private configuration repository | Yes | Start from the public [v1.0.0 release](https://github.com/RandomDevelopment/ci-fleet-config-template/releases/tag/v1.0.0) at reviewed [template commit `cf4a4d143540e0c70e1f301061038bbf95f04398`](https://github.com/RandomDevelopment/ci-fleet-config-template/commit/cf4a4d143540e0c70e1f301061038bbf95f04398). Its compatibility contract names reviewed ci-fleet core [commit `0aed0d7e85e10050028b7d11fb12b84b3619e638`](https://github.com/RandomDevelopment/ci-fleet/commit/0aed0d7e85e10050028b7d11fb12b84b3619e638). Follow that template commit's [reviewed update procedure](https://github.com/RandomDevelopment/ci-fleet-config-template/blob/cf4a4d143540e0c70e1f301061038bbf95f04398/docs/UPDATING.md#github-template-repositories-have-no-fork-ancestry). Separately review and pin the engine commit for each deployment; v1.0.0 does not claim compatibility with current ci-fleet `main`. This partial correction is tracked by [issue #24](https://github.com/RandomDevelopment/ci-fleet/issues/24). |
+| Task | Where it changes state | Guide and stop condition |
+| --- | --- | --- |
+| Run the first managed CI job | GitHub, private configuration and an isolated worker | Follow the [worker quickstart](QUICKSTART.md). Keep the new group empty until the dispatch-only proof is ready and no matching jobs are queued. |
+| Set up the controller identity | Target worker and GitHub organization | Choose [manual setup](GITHUB-APP-SETUP.md#manual-provisioning) for the first job. [Automated bootstrap](GITHUB-APP-SETUP.md#bootstrap-on-the-target-host) can authorize the listed projects on group creation. It requires owner approval. [Issue #27](https://github.com/RandomDevelopment/ci-fleet/issues/27) tracks live verification. |
+| Add a worker or location | Private configuration and the new worker | [Add a host](ADDING-A-HOST.md) using a reviewed engine and configuration. Verify its recovery procedure first. |
+| Connect an application | Application repository, private configuration and GitHub | [Add a project](ADDING-A-PROJECT.md) and [validate both CI paths](MIGRATING-EXISTING-CI.md) before cutover. Leave worker hosts unchanged. |
+| Upgrade or roll back a controller | Management workstation, private configuration and worker | Start with the [installed template baseline](https://github.com/RandomDevelopment/ci-fleet-config-template/blob/main/docs/UPDATING.md#start-from-your-baseline), then follow the [controller lifecycle](DESIRED-STATE.md#check-upgrade-roll-back-and-remove). Verify compatibility before changing either pin. |
+| Run a persistent or expiring preview | Dedicated tester | Follow the [first test environment](TESTER-HOST.md#first-test-environment) with test-only access. [Issue #23](https://github.com/RandomDevelopment/ci-fleet/issues/23) tracks prepared-host acceptance. |
+| Deploy to staging | Dedicated deployer | Use the [staging quickstart](STAGING-QUICKSTART.md) and [deployer runbook](DEPLOYER-HOST.md). Stop without separate approval for the target, artifact and rollback exercise. |
+| Deploy to production | None | Stop. Production deployment is disabled. |
+
+For isolated prototype evaluation, the [live pilot](LIVE-PILOT.md) records
+the manual steps and rollback procedure. Use the worker quickstart above for
+managed installations.
 
 ## Roles must remain separate
 
 | Role | Purpose | May hold | Must never hold or do |
 | --- | --- | --- | --- |
 | CI worker/controller | Run short ordinary-CI jobs in disposable runner containers | Narrow runner-registration identity and generic host state | Deployment credentials, production authority, project runtimes on the host, or untrusted public-PR jobs |
-| Test/staging environment host | Keep an isolated deployed candidate available for integration or browser testing | Test-only credentials and disposable test data | Production credentials, production data, ordinary runner jobs, or production promotion |
+| Tester | Keep an isolated deployed candidate available for integration or browser testing | Test-only credentials and disposable test data | Production credentials, production data, ordinary runner jobs, or production promotion |
 | Deployment host | Apply an explicitly approved immutable artifact through application-owned deployment logic | Environment-specific deployment identity | Ordinary runner jobs, source builds for promotion, or another environment's credentials |
 | Application project | Define its test image, task plan, and thin Actions workflow | Project code and project-scoped CI secrets | Fleet controller credentials, host inventory, or host-specific capacity |
 | Private configuration repository | Declare reviewed pools, controllers, capacity, and required secret names | Secret-free logical desired state | Secret values, host addresses, project runtime code, or unreviewed engine refs |
@@ -121,7 +118,7 @@ The report records identifiers and outcomes, not credential values, tokens, priv
 | Installer cannot read private configuration | Credential visibility for the root-run installer and scheduled drift service | Provide the documented narrow read path; do not copy a repository-writing token onto the worker. |
 | Health service looks inactive | It is a timer-driven oneshot, so stale `systemctl status` is not a fresh evaluation | Start the health service explicitly, then run installer `--check` as documented in the quickstart. |
 | Host is not clean after a job | Fleet ownership labels scoped to the runner/job, not global Docker state | Stop onboarding, preserve evidence, and use scoped cleanup only; never run global prune. |
-| A guide asks for an unavailable role | Status table above | Stop at the linked issue or review gate; do not combine roles or invent a production path. |
+| The target already runs a different role | Host inventory and the role requirements above | Stop and select a dedicated host. Preserve the existing services. |
 
 For detailed errors and recovery commands, use the runbook linked from the selected outcome rather than reconstructing the workflow from this summary.
 
