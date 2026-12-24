@@ -20,8 +20,13 @@ organization, app name, and configuration repository.
 
 For a [first fleet job](QUICKSTART.md), follow the manual setup in that guide.
 It leaves the runner group empty until the proof workflow and queue are ready.
-Live bootstrap can grant access to every listed project when it creates a group.
-Stop unless the owner has authorized that access and verified the matching queue.
+
+Immediately before live bootstrap, the organization owner must check each
+`--allow-repository` name and numeric ID against GitHub, authorize access and
+confirm the matching queue is empty. Stop if any check fails. When bootstrap
+creates a group, GitHub grants access by ID **before** bootstrap can verify
+the names in the returned membership. A stale ID could grant another project
+access until rollback.
 
 Run the reviewed checkout on the target Linux Docker host. Live mode writes
 credentials and can create the App and runner group. It needs a local checkout
@@ -65,13 +70,10 @@ console operator can explicitly authorize the trusted SSH account with
 a callback. Do not expose the forward on a shared management device. No TCP
 listener or firewall change is created on the target host.
 
-Each `--allow-repository` pairs a project name with the numeric repository ID
-reviewed by the organization owner. Bootstrap checks each pair against GitHub
-across all pages of the group membership. If names and IDs no longer match,
-stop and have the owner verify the repository identities before retrying.
-The App itself receives access only to the separate
-configuration repository; the project name/ID pairs scope runner-group routing
-without granting the controller App project source access.
+Bootstrap checks each name and ID pair across all pages of the runner group.
+If a pair differs, stop and have the owner verify the repository identities
+before retrying. The pairs control which projects may use the runner group.
+The App only needs access to the separate configuration repository.
 
 GitHub App names are globally unique. If the default
 `ci-fleet-ORGANIZATION-INSTANCE` is unavailable, add `--app-name UNIQUE_NAME`

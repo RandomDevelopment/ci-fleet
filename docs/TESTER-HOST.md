@@ -18,7 +18,8 @@ address pools and keep Docker storage below 80% usage.
 2. [Install and check the service](#fresh-install-or-repair). This enables
    maintenance. It does not start an application from a new definition.
 3. [Start and inspect one environment](#environment-lifecycle). Verify its
-   image digest, loopback route and expiration before handing it to a tester.
+   image digest, loopback route, expiration and [network isolation](#external-acceptance-gate)
+   before handing it to a tester.
 
 ## Boundary
 
@@ -266,5 +267,11 @@ acceptance on a separately authorized, isolated Debian Docker host. Record
 the reviewed revisions and the results of a fresh install, unchanged second
 install, application convergence, health checks, scoped reset, expiry cleanup,
 upgrade, failed-upgrade restoration, rollback and removal. Use only test
-identities, networks, storage, domains and data. Repository fixtures cannot
-establish host isolation or operational acceptance.
+identities, networks, storage, domains and data.
+
+Verify that the application responds on the tester's loopback port and that
+an authorized test peer on the same network segment cannot reach that port
+directly. [Docker Engine versions before 28.0.0](https://docs.docker.com/engine/network/port-publishing/)
+can expose localhost ports to peers on the same layer-2 network. Stop if the
+peer can reach the port or isolation is unverified. Docker inspection and a
+local health check alone cannot establish network isolation.
