@@ -68,8 +68,8 @@ prose = re.sub(
 linked = set()
 for line in prose.splitlines():
     for match in LINK.finditer(line):
-        prefix = line[:match.start()]
-        if (len(prefix) - len(prefix.rstrip("\\"))) % 2:
+        brackets = (match.start(), match.start(1) - 2)
+        if any(re.search(r"(?<!\\)\\(?:\\\\)*$", line[:bracket]) for bracket in brackets):
             continue
         target = urlsplit(destination(match.group(1)))
         if not target.scheme and not target.netloc:
