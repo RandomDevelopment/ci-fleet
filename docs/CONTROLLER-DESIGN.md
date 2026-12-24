@@ -112,8 +112,9 @@ ci-fleet is optimized for organizations that already operate Linux and Docker ho
 | Disposable VM per job | Higher-isolation or higher-risk workloads | Stronger separation costs more startup time, storage, and provisioning infrastructure |
 | GitHub-hosted runners | Teams that prefer managed capacity and do not require self-hosted resources or networks | Provides less control over hardware, locality, caching, and private infrastructure access |
 
-The current controller pins the official `actions/scaleset` 0.5.0 client and
-requires Go 1.27.3, including its pinned build image. Updates require a reviewed
+`controller/go.mod` pins the official `actions/scaleset` 0.5.0 client and
+requires Go 1.27.3. `controller/Dockerfile` pins the `golang:1.27.5-bookworm`
+build image. Updates require a reviewed
 build and live validation before rollout. Source validation does not establish
 host acceptance.
 
