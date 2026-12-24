@@ -662,15 +662,19 @@ PY
   ((page_count > 0)) || die 'runner group repository pagination made no progress'
   ((page += 1))
 done
-if ! python3 - "$repository_ids" "${repository_names[@]}" -- "${selected_pages[@]}" <<'PY'
+if ! python3 - "${repositories[@]}" -- "${selected_pages[@]}" <<'PY'
 import json,sys
-from pathlib import Path
-separator=sys.argv.index('--'); expected_names=sorted(v.lower() for v in sys.argv[2:separator]); pages=sys.argv[separator+1:]
-responses=[json.load(open(path)) for path in pages]; repositories=[repository for response in responses for repository in response['repositories']]
-if any(response.get('total_count') != len(repositories) for response in responses): raise SystemExit(1)
-actual=sorted(v['id'] for v in repositories); expected=sorted(int(v) for v in Path(sys.argv[1]).read_text().splitlines())
-actual_names=sorted(v['full_name'].lower() for v in repositories)
-if actual!=expected or actual_names!=expected_names or any(v.get('private') is not True or v.get('archived') is not False for v in repositories): raise SystemExit(1)
+separator = sys.argv.index('--')
+pairs = (item.split('=') for item in sys.argv[1:separator])
+expected = sorted((name.lower(), int(repo_id)) for name, repo_id in pairs)
+responses = [json.load(open(path)) for path in sys.argv[separator+1:]]
+repositories = [repo for response in responses for repo in response['repositories']]
+if any(response.get('total_count') != len(repositories) for response in responses):
+    raise SystemExit(1)
+if any(type(repo.get('id')) is not int or repo.get('private') is not True or repo.get('archived') is not False for repo in repositories):
+    raise SystemExit(1)
+if sorted((repo['full_name'].lower(), repo['id']) for repo in repositories) != expected:
+    raise SystemExit(1)
 PY
 then
   if $created_group; then

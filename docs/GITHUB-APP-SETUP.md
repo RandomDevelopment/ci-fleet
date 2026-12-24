@@ -18,7 +18,14 @@ organization, app name, and configuration repository.
 
 ## Bootstrap on the target host
 
-Run the reviewed checkout on the target Linux Docker host. The callback listens
+For a [first fleet job](QUICKSTART.md), follow the manual setup in that guide.
+It leaves the runner group empty until the proof workflow and queue are ready.
+Live bootstrap can grant access to every listed project when it creates a group.
+Stop unless the owner has authorized that access and verified the matching queue.
+
+Run the reviewed checkout on the target Linux Docker host. Live mode writes
+credentials and can create the App and runner group. It needs a local checkout
+of the private configuration at a reviewed, merged commit. The callback listens
 on a private Unix socket accessible only to the operator UID. Reach it through
 an authenticated SSH local forward bound to loopback on the management device.
 The callback nonce stays in a private file and never enters process arguments.
@@ -58,8 +65,11 @@ console operator can explicitly authorize the trusted SSH account with
 a callback. Do not expose the forward on a shared management device. No TCP
 listener or firewall change is created on the target host.
 
-Each project argument includes its numeric repository ID, obtained and reviewed
-by the organization owner. The App itself receives access only to the separate
+Each `--allow-repository` pairs a project name with the numeric repository ID
+reviewed by the organization owner. Bootstrap checks each pair against GitHub
+across all pages of the group membership. If names and IDs no longer match,
+stop and have the owner verify the repository identities before retrying.
+The App itself receives access only to the separate
 configuration repository; the project name/ID pairs scope runner-group routing
 without granting the controller App project source access.
 
@@ -127,10 +137,14 @@ sudo ./scripts/bootstrap-github.sh --dry-run \
   --allow-repository example-org/example-repo=123456
 ```
 
-After success, rerun the same command with `--check` to verify App ownership,
-App permissions, effective installation `contents: read` and organization
-runner-write permission, exact selected private repositories, runner-group access,
-and host-local credential modes without changing the App or runner group.
+After live bootstrap succeeds, repeat the **live command** on the host with
+`--check` and omit `--install`. Keep the pinned configuration arguments.
+`--check` and `--dry-run` are mutually exclusive. The check uses the installed
+credentials to verify App ownership, effective permissions, private repository
+selection, runner-group access and host-local credential modes. It leaves the
+App and group unchanged. Expect `BOOTSTRAP_OK` and `CREDENTIALS_VERIFIED`.
+Verify the [controller installation](DESIRED-STATE.md#check-upgrade-roll-back-and-remove)
+and [consumer admission](RUNNER-GROUP-ADMISSION.md) separately.
 An enabled approval gate also verifies the selected configuration repository
 against the protected numeric repository ID and default branch.
 Bootstrap preserves an existing valid `CI_FLEET_RUNNER_TTL` and uses the host
