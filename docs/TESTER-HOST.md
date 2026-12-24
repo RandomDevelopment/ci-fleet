@@ -1,8 +1,24 @@
 # Test-environment host
 
-Status: repository implementation complete; prepared isolated-host acceptance remains required.
+The installer is available for separately authorized testing. [Prepared-host acceptance](#external-acceptance-gate) remains open.
 
 This role runs persistent or expiring deployed application test environments. It is deliberately separate from ephemeral CI workers and production deployers. It cannot register ordinary CI runners or promote production releases.
+
+## First test environment
+
+Run the commands in this guide on a dedicated Debian 12 or newer tester with
+systemd. Stop if the host shares a Docker daemon with CI, has production
+access or lacks an approved recovery procedure. Use a clean checkout at the
+reviewed full commit. The installer needs root, Git, ShellCheck, `python3-yaml`,
+the local default Docker context and socket, `runc`, and a system-wide Compose
+v2 plugin with JSON rendering and `--wait-timeout`. Configure explicit Docker
+address pools and keep Docker storage below 80% usage.
+
+1. Check the [isolation rules](#boundary) and [prepare the protected files](#prepare-host-local-configuration).
+2. [Install and check the service](#fresh-install-or-repair). This enables
+   maintenance. It does not start an application from a new definition.
+3. [Start and inspect one environment](#environment-lifecycle). Verify its
+   image digest, loopback route and expiration before handing it to a tester.
 
 ## Boundary
 
@@ -31,7 +47,10 @@ The host's root administrators and Docker daemon are trusted. Health checks veri
 
 ## Prepare host-local configuration
 
-The installer supports only `/etc/ci-fleet-tester/tester.env`. Create it and all protected directories as root; never commit them:
+On a fresh tester, create the protected directories and empty configuration
+as root. **Skip this block on repair or upgrade.** Replacing an existing
+`/etc/ci-fleet-tester/tester.env` would erase the host settings. Keep these
+files out of Git.
 
 ```bash
 sudo install -d -m 0700 \
@@ -42,7 +61,7 @@ sudo install -d -m 0700 \
 sudo install -m 0600 /dev/null /etc/ci-fleet-tester/tester.env
 ```
 
-Example non-secret settings:
+Set the following values in `tester.env` after replacing the fictional probe host.
 
 ```text
 CI_FLEET_TESTER_DEFAULT_TTL_SECONDS=86400
@@ -53,7 +72,10 @@ CI_FLEET_TESTER_HTTPS_PROBE_URL=https://tester-probe.invalid/health
 CI_FLEET_TESTER_ISOLATION_ACK=test-only-no-production-authority
 ```
 
-Set both probe values to a test-only host whose DNS resolution and HTTPS HEAD response exercise the intended local proxy path without carrying credentials. The acknowledgement is required but is not proof: an authorized operator must still verify that the prepared host has no production identity or network authority.
+Use the same test-only hostname for DNS and HTTPS. The HTTPS probe sends a
+HEAD request without credentials and ignores curl's default configuration
+and inherited proxies. Verify the host has no production identity or network
+authority before setting the isolation acknowledgement.
 
 For environment `example-preview`, create root-owned mode-`0600` `/etc/ci-fleet-tester/environments/example-preview.env`:
 
@@ -66,13 +88,46 @@ CI_FLEET_TESTER_ROUTE_SERVICE=web
 CI_FLEET_TESTER_ROUTE_PORT=18080
 ```
 
-The Compose file is root-owned mode `0644` and may contain no credential value. Each image must use `registry/path@sha256:REVIEWED_64_HEX_DIGEST`, and each service must set positive `cpus`, `mem_limit`, and `pids_limit` values and `cgroup: private`. Exactly one route is published, on loopback only, at the declared port. Compose-generated network and volume names must remain below `ci-fleet-test-<environment>_...`; explicit external names are rejected.
+Set the expiration to a future Unix timestamp within seven days. Put this
+example in the root-owned mode-`0644` file named by `CI_FLEET_TESTER_COMPOSE_FILE`.
+Replace the image with an approved digest for a service that listens on port
+8080 and can run with a read-only filesystem. Keep credentials out of this file.
+
+```yaml
+services:
+  web:
+    image: registry.example/example/app@sha256:REVIEWED_64_HEX_DIGEST
+    ports:
+      - "127.0.0.1:18080:8080"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    cgroup: private
+    cpus: 0.5
+    mem_limit: 128m
+    memswap_limit: 256m
+    pids_limit: 128
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "3"
+        compress: "true"
+```
+
+Publish exactly one TCP route on loopback at the declared port. Let Compose
+name networks and volumes under `ci-fleet-test-<environment>_`. Every service
+must use the `local` logging driver with the exact options shown above. Health
+checks verify these limits and the `runc` runtime. Update existing definitions
+before upgrading.
 
 If credentials are required, create `/etc/ci-fleet-tester/secrets/example-preview` as root-owned mode `0700`, put only test-scope regular files there as root-owned mode `0600`, and reference them through Compose `secrets.file`. Symlinks, external secrets, production credentials, environment-variable secret transport, and files outside that exact directory are unsupported.
 
 ## Fresh install or repair
 
-Use a clean reviewed checkout at the exact commit:
+From the reviewed checkout, verify that HEAD matches the approved commit.
+Installation writes the service release and enables health and expiration
+timers. Its maintenance probes can remove expired environments.
 
 ```bash
 ref=$(git rev-parse 'HEAD^{commit}')
@@ -81,33 +136,76 @@ sudo ./scripts/install-tester.sh --install \
   --ref "$ref"
 ```
 
-The command fails before mutation unless it sees Debian 12 or newer with `python3-yaml`, root, the local default Docker context/socket/root, Compose v2, required generic tools, protected paths, and Docker storage below 80%, and explicit Docker default address pools. Configure those pools during host preparation; an empty custom-pool setting fails before application activation. It stages an immutable source release, validates it, switches the `current` symlink, installs health and expiration timers, and verifies both configuration and active environments. Repeating the same command is idempotent.
+Expect `INSTALL_OK` with the reviewed `source_revision`. A second install with
+unchanged files and healthy timers should report `changed=false`. Run the
+following check separately. It probes the host and active environments and
+can update observer health records. Require `CHECK_OK source_revision=` with
+the same revision before continuing.
+
+```bash
+sudo ./scripts/install-tester.sh --check --config /etc/ci-fleet-tester/tester.env
+```
 
 ## Environment lifecycle
 
-The runtime command is the one interface for create/update, inspect, reset, and removal:
+With approval to start the test application, converge the environment. The
+runtime validates the resolved model, saves a protected copy and starts the
+project. Expect `CONVERGED`. Inspection reads the deployed state and probes
+the route without changing the environment.
 
 ```bash
 sudo /opt/ci-fleet-tester/tester-runtime --converge --environment example-preview
 sudo /opt/ci-fleet-tester/tester-runtime --inspect --environment example-preview
-sudo /opt/ci-fleet-tester/tester-runtime --reset --environment example-preview
-sudo /opt/ci-fleet-tester/tester-runtime --remove --environment example-preview
 ```
 
-`--converge` validates the full resolved Compose model before `up --wait`. `--reset` removes only that exact Compose project and its volumes, then recreates it from the approved definition and digest. `--remove` uses the same scoped `compose down --volumes`; no global Docker prune is used. State reports only environment/project/owner, loopback route, expiry, source revision, timestamps, and health—not Compose environment values or secret content.
+Require `STATUS=running` in the output. Compare `IMAGE_DIGESTS`, `ROUTE_PORT`
+and `EXPIRES_AT` with the approved inputs. `SOURCE_REVISION` identifies the
+tester code used at convergence. Health checks compare both requested and
+published Docker bindings with the saved model, then probe the loopback port.
+An image may expose additional ports without publishing them. If the route
+is missing or another binding appears, stop and check the container's actual
+port mappings before retrying. A TCP connection alone cannot identify the app.
+
+**Reset and removal delete disposable data.** Choose one operation only
+when authorized. Reset removes this project's containers and volumes and
+recreates the environment from the approved definition. Changing the deployed
+Compose model requires reset.
+
+```bash
+sudo /opt/ci-fleet-tester/tester-runtime --reset --environment example-preview
+```
+
+To retire the environment, remove only its recorded Compose project and volumes.
+
+```bash
+sudo /opt/ci-fleet-tester/tester-runtime --remove --environment example-preview
+```
 
 `ci-fleet-tester-health.timer` checks every five minutes. `ci-fleet-tester-cleanup.timer` checks expiration every fifteen minutes. Expired environments are removed through the same scoped path. Cleanup passes have a five-minute limit. Successful removals delete their protected state; an interrupted pass resumes the remaining expired environments on the next timer run. Disposable environment data is intentionally removed on reset/expiry. Reviewed definitions and fixture sources belong outside runtime state and need ordinary configuration backups; credentials and disposable volumes are never backed up by this service.
 
 ## Upgrade, validation, and rollback
 
+Run the upgrade from the reviewed candidate checkout. It replaces the active
+service release and runs the maintenance probes. Repeat the [installation
+check](#fresh-install-or-repair) against the candidate revision after success.
+
 ```bash
 ref=$(git rev-parse 'HEAD^{commit}')
 sudo ./scripts/install-tester.sh --upgrade --config /etc/ci-fleet-tester/tester.env --ref "$ref"
-sudo ./scripts/install-tester.sh --check --config /etc/ci-fleet-tester/tester.env
-sudo ./scripts/install-tester.sh --rollback --config /etc/ci-fleet-tester/tester.env
 ```
 
-Upgrade validates the candidate before activation and restores the complete previous release if post-switch checks fail. A successful switch records only the previous complete source revision as last known good. Rollback changes the tester service release; it does not rewrite an application's immutable image digest or reset environment data.
+The installer records the previous release in a protected journal before it
+switches releases. If activation fails, verify that the previous release was
+restored. An outstanding journal blocks checks and reset. Preserve the journal
+and retry the installer or use an authorized rollback, even on the first
+upgrade before a last-known-good file exists.
+Rollback changes the tester release without resetting the application or
+changing its image digest. Maintenance can still remove expired environments.
+Verify `ROLLBACK_OK` and check the restored revision.
+
+```bash
+sudo ./scripts/install-tester.sh --rollback --config /etc/ci-fleet-tester/tester.env
+```
 
 ## Optional tester observation
 
@@ -163,8 +261,10 @@ Uninstall fails while any managed environment exists. It removes only tester uni
 
 ## External acceptance gate
 
-Before this PR can merge, an authorized operator must use a prepared isolated Debian Docker host with test-only identity/network/storage/domain boundaries and provide evidence for: fresh install, unchanged second install, immutable application converge, health, scoped reset, expiration cleanup, upgrade, failed-upgrade restoration, rollback, and removal. No production credentials, database, network authority, ordinary CI runner, or live production system may participate.
-
-Every service must declare the local Docker logging driver with `max-size: "10m"`, `max-file: "3"`, and `compress: "true"`. Add this policy before upgrading existing definitions. The daemon default runtime must be `runc`; preflight and live inspection reject another runtime. Health verifies the effective logging limits and runtime.
-
-Installer activation records the incumbent in a root-owned, durable journal before switching the active release. After interruption, retry the installer or run `--rollback` to restore that incumbent, including the first upgrade before a last-known-good file exists. Read-only checks and environment reset refuse an outstanding activation. HTTPS probes disable curl's default configuration before processing other options.
+[Issue #23](https://github.com/RandomDevelopment/ci-fleet/issues/23) tracks
+acceptance on a separately authorized, isolated Debian Docker host. Record
+the reviewed revisions and the results of a fresh install, unchanged second
+install, application convergence, health checks, scoped reset, expiry cleanup,
+upgrade, failed-upgrade restoration, rollback and removal. Use only test
+identities, networks, storage, domains and data. Repository fixtures cannot
+establish host isolation or operational acceptance.

@@ -114,7 +114,13 @@ if [[ $1 == inspect ]]; then
       mounts=${mounts%]}$(printf ',{"Type":"bind","Source":"%s","Destination":"%s","RW":false}]' "$FAKE_TESTER_SECRET_FILE" "$secret_target")
     fi
     if [[ ${*: -1} == fixture-worker-id ]]; then mounts='[]'; ports='{}'; fi
-    printf '[{"HostConfig":{"Runtime":"runc","LogConfig":{"Type":"local","Config":{"max-size":"10m","max-file":"3","compress":"true"}},"Privileged":%s,"CgroupnsMode":"%s","PidMode":"%s","IpcMode":"%s","UTSMode":"%s","UsernsMode":"%s","ReadonlyRootfs":true,"CapDrop":["ALL"],"SecurityOpt":["no-new-privileges:true"],"NanoCpus":%s,"Memory":%s,"MemorySwap":%s,"PidsLimit":%s,"PortBindings":%s,"OomKillDisable":%s,"OomScoreAdj":%s,"NetworkMode":"%s"%s},"NetworkSettings":{"Networks":%s},"Mounts":%s}]\n' "$privileged" "$cgroup_mode" "$pid_mode" "$ipc_mode" "$uts_mode" "$userns_mode" "$nano_cpus" "$memory" "$memory_swap" "$pids_limit" "$ports" "$oom_disable" "$oom_score" "$network_mode" "$host_extra" "$networks" "$mounts"
+    published=$ports
+    case ${FAKE_TESTER_LIVE_POLICY:-valid} in
+      missing-route) published='{}' ;;
+      extra-binding) published=${ports%?}',"9090/tcp":[{"HostIp":"0.0.0.0","HostPort":"19090"}]}' ;;
+      exposed-only) published=${ports%?}',"9090/tcp":null}' ;;
+    esac
+    printf '[{"HostConfig":{"Runtime":"runc","LogConfig":{"Type":"local","Config":{"max-size":"10m","max-file":"3","compress":"true"}},"Privileged":%s,"CgroupnsMode":"%s","PidMode":"%s","IpcMode":"%s","UTSMode":"%s","UsernsMode":"%s","ReadonlyRootfs":true,"CapDrop":["ALL"],"SecurityOpt":["no-new-privileges:true"],"NanoCpus":%s,"Memory":%s,"MemorySwap":%s,"PidsLimit":%s,"PortBindings":%s,"OomKillDisable":%s,"OomScoreAdj":%s,"NetworkMode":"%s"%s},"NetworkSettings":{"Networks":%s,"Ports":%s},"Mounts":%s}]\n' "$privileged" "$cgroup_mode" "$pid_mode" "$ipc_mode" "$uts_mode" "$userns_mode" "$nano_cpus" "$memory" "$memory_swap" "$pids_limit" "$ports" "$oom_disable" "$oom_score" "$network_mode" "$host_extra" "$networks" "$published" "$mounts"
   else
     printf '%s\n' "${FAKE_TESTER_CONTAINER_STATE:-running healthy}"
   fi

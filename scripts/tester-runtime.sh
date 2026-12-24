@@ -430,6 +430,10 @@ expected_ports={}
 for port in service.get('ports',[]):
     key=f"{int(port['target'])}/{port.get('protocol','tcp')}"
     expected_ports.setdefault(key,[]).append({'HostIp':str(port.get('host_ip','')),'HostPort':str(port['published'])})
+# Docker also lists image EXPOSE ports with no host binding.
+published = (actual.get('NetworkSettings') or {}).get('Ports')
+if not isinstance(published, dict) or {key: bindings for key, bindings in published.items() if bindings not in (None, [])} != expected_ports:
+    raise SystemExit('published ports differ from the approved loopback route')
 expected_mounts=[(mount['type'],model['volumes'][mount['source']]['name'] if mount['type']=='volume' else '',mount['target'],not mount.get('read_only',False)) for mount in service.get('volumes',[])]
 for secret in service.get('secrets',[]):
     item={'source':secret,'target':secret} if isinstance(secret,str) else secret
