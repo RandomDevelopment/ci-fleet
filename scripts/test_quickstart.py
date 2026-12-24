@@ -54,6 +54,8 @@ prose = "\n".join(line for _, line in prose_lines(index.read_text(encoding="utf-
 prose = re.sub(r"<!--.*?(?:-->|$)|(?<!`)(`+)(?!`).*?(?<!`)\1(?!`)", " ", prose, flags=re.DOTALL)
 linked = set()
 for line in prose.splitlines():
+    if re.match(r"^(?: {4}| {0,3}\t)", line):
+        continue
     for match in LINK.finditer(line):
         target = urlsplit(destination(match.group(1)))
         if not target.scheme and not target.netloc:
