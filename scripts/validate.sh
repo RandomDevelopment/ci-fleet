@@ -15,7 +15,7 @@ esac
 if [[ ${1:-} != --containers ]]; then
 validation_command syntax-list git ls-files -z -- '*.sh' |
   while IFS= read -r -d '' script; do
-    validation_command "syntax:$script" bash -n -- "$script"
+    validation_command "syntax:$script" bash -n -- "./$script"
   done
 validation_command python-compile python3 -m py_compile \
   scripts/validation_diagnostics.py \

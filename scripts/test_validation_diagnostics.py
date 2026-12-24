@@ -85,7 +85,7 @@ class ShellDiagnosticsTests(unittest.TestCase):
     def test_quick_plan_records_commands_and_stops_at_failure_without_running_fixtures(self):
         tracked_scripts = os.fsdecode(subprocess.check_output(
             ['git', 'ls-files', '-z', '--', '*.sh'], cwd=ROOT)).split('\0')[:-1]
-        tracked_scripts.append('-script with spaces\\and\na newline.sh')
+        tracked_scripts.append(os.fsdecode(b'-script with spaces\\and\na newline\r\xff.sh'))
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             subprocess.run(['git', 'init', '-q'], cwd=root, check=True)
@@ -102,18 +102,19 @@ class ShellDiagnosticsTests(unittest.TestCase):
             env = dict(os.environ, CI_FLEET_VALIDATION_ROOT=str(root), PATH=str(bin_dir) + ':/usr/bin:/bin')
             for failure in ('never-match', str(ROOT / 'scripts/validation_tasks.py')):
                 result = subprocess.run(['/bin/bash', str(ROOT / 'scripts/validate.sh'), '--quick'],
-                                        env=dict(env, FAIL_TARGET=failure), text=True, capture_output=True)
-                self.assertEqual(result.returncode, 0 if failure == 'never-match' else 37, result.stderr)
+                                        env=dict(env, FAIL_TARGET=failure), capture_output=True)
+                stderr = os.fsdecode(result.stderr)
+                self.assertEqual(result.returncode, 0 if failure == 'never-match' else 37, stderr)
                 if failure == 'never-match':
                     missing = [script for script in tracked_scripts
-                               if f'END syntax:{script} exit=0\n' not in result.stderr]
+                               if f'END syntax:{script} exit=0\n' not in stderr]
                     self.assertEqual(missing, [])
                     for command in ('python-compile', 'regressions'):
-                        self.assertIn('BEGIN ' + command + '\n', result.stderr)
-                        self.assertIn('END ' + command + ' exit=0', result.stderr)
+                        self.assertIn('BEGIN ' + command + '\n', stderr)
+                        self.assertIn('END ' + command + ' exit=0', stderr)
                 else:
-                    self.assertIn('END regressions exit=37', result.stderr)
-                    self.assertNotIn('BEGIN runner-build', result.stderr)
+                    self.assertIn('END regressions exit=37', stderr)
+                    self.assertNotIn('BEGIN runner-build', stderr)
 
 
 class PythonDiagnosticsTests(unittest.TestCase):
