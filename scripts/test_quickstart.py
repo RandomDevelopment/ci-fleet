@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
+import subprocess
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
+
+from check_doc_links import LINK, destination, prose_lines
 
 raw_quickstart = (Path(__file__).resolve().parents[1] / "docs" / "QUICKSTART.md").read_text()
 quickstart = " ".join(raw_quickstart.split())
@@ -41,3 +45,17 @@ assert raw_app_setup.count("--env-file /etc/ci-fleet/host.env >/dev/null") == 2
 assert "LOCAL_PEMS=" not in raw_app_setup
 assert "declare -a" not in raw_app_setup
 print("quickstart_contract=PASS")
+
+root = Path(__file__).resolve().parents[1]
+index = root / "docs/README.md"
+tracked = subprocess.check_output(["git", "ls-files", "-z", "--", ":(glob)docs/*.md"], cwd=root)
+guides = {root / path.decode() for path in tracked.split(b"\0") if path} - {index}
+linked = set()
+for _, line in prose_lines(index.read_text(encoding="utf-8")):
+    for match in LINK.finditer(line):
+        target = urlsplit(destination(match.group(1)))
+        if not target.scheme and not target.netloc:
+            linked.add((index.parent / unquote(target.path)).resolve())
+
+missing = sorted(path.name for path in guides - linked)
+assert not missing, f"docs/README.md is missing links to: {', '.join(missing)}"
