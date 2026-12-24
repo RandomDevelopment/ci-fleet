@@ -83,24 +83,31 @@ class ShellDiagnosticsTests(unittest.TestCase):
                         process.communicate()
 
     def test_quick_plan_records_commands_and_stops_at_failure_without_running_fixtures(self):
-        plan = (ROOT / 'scripts/validate.sh').read_text()
+        tracked_scripts = os.fsdecode(subprocess.check_output(
+            ['git', 'ls-files', '-z', '--', '*.sh'], cwd=ROOT)).split('\0')[:-1]
+        tracked_scripts.append('-script with spaces\\and\na newline.sh')
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            (root / 'scripts').mkdir()
-            (root / 'examples/project/scripts/ci').mkdir(parents=True)
+            subprocess.run(['git', 'init', '-q'], cwd=root, check=True)
+            for script in tracked_scripts:
+                path = root / script
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('#!/bin/bash\nexit 0\n')
+            subprocess.run(['git', 'add', '--', '*.sh'], cwd=root, check=True)
             bin_dir = root / 'bin'; bin_dir.mkdir()
             fake = '#!/bin/bash\n[[ ${1:-} != "${FAIL_TARGET:-never-match}" ]] || exit 37\n'
-            for name in ('python3', 'bash'):
-                p = bin_dir / name; p.write_text(fake); p.chmod(0o755)
-            for name in re.findall(r'\bscripts/[\w-]+\.sh', plan.split('\nfi\n')[0]):
-                p = root / name
-                p.write_text('#!/bin/bash\nexit 0\n'); p.chmod(0o755)
+            python = bin_dir / 'python3'
+            python.write_text(fake)
+            python.chmod(0o755)
             env = dict(os.environ, CI_FLEET_VALIDATION_ROOT=str(root), PATH=str(bin_dir) + ':/usr/bin:/bin')
             for failure in ('never-match', str(ROOT / 'scripts/validation_tasks.py')):
                 result = subprocess.run(['/bin/bash', str(ROOT / 'scripts/validate.sh'), '--quick'],
                                         env=dict(env, FAIL_TARGET=failure), text=True, capture_output=True)
                 self.assertEqual(result.returncode, 0 if failure == 'never-match' else 37, result.stderr)
                 if failure == 'never-match':
+                    missing = [script for script in tracked_scripts
+                               if f'END syntax:{script} exit=0\n' not in result.stderr]
+                    self.assertEqual(missing, [])
                     for command in ('python-compile', 'regressions'):
                         self.assertIn('BEGIN ' + command + '\n', result.stderr)
                         self.assertIn('END ' + command + ' exit=0', result.stderr)

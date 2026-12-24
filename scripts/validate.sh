@@ -13,7 +13,10 @@ case ${1:-} in
 esac
 
 if [[ ${1:-} != --containers ]]; then
-for script in scripts/*.sh examples/project/scripts/ci/*.sh; do validation_command "syntax:$script" bash -n "$script"; done
+validation_command syntax-list git ls-files -z -- '*.sh' |
+  while IFS= read -r -d '' script; do
+    validation_command "syntax:$script" bash -n -- "$script"
+  done
 validation_command python-compile python3 -m py_compile \
   scripts/validation_diagnostics.py \
   scripts/test_validation_diagnostics.py \
