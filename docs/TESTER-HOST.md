@@ -14,6 +14,13 @@ the local default Docker context and socket, `runc`, and a system-wide Compose
 v2 plugin with JSON rendering and `--wait-timeout`. Configure explicit Docker
 address pools and keep Docker storage below 80% usage.
 
+Before installation, verify that the reviewed Docker Engine build includes
+the [loopback publishing fix](https://docs.docker.com/engine/network/port-publishing/)
+from 28.0.0. Hosts using `firewalld` also need the
+[reload fix in 28.3.3](https://docs.docker.com/engine/release-notes/28/#2833).
+Record the installed version and any vendor backports. Stop if you cannot
+verify the fixes. The installer does not check the Engine patch level.
+
 1. Check the [isolation rules](#boundary) and [prepare the protected files](#prepare-host-local-configuration).
 2. [Install and check the service](#fresh-install-or-repair). This enables
    maintenance. It does not start an application from a new definition.
@@ -269,9 +276,9 @@ install, application convergence, health checks, scoped reset, expiry cleanup,
 upgrade, failed-upgrade restoration, rollback and removal. Use only test
 identities, networks, storage, domains and data.
 
-Verify that the application responds on the tester's loopback port and that
-an authorized test peer on the same network segment cannot reach that port
-directly. [Docker Engine versions before 28.0.0](https://docs.docker.com/engine/network/port-publishing/)
-can expose localhost ports to peers on the same layer-2 network. Stop if the
-peer can reach the port or isolation is unverified. Docker inspection and a
-local health check alone cannot establish network isolation.
+Verify that the application responds on the tester's loopback port. From an
+authorized test peer on the same layer-2 network, confirm that the published
+port is unreachable on the tester's non-loopback addresses. Stop if a peer
+can connect or isolation is unverified. A failed connection alone can miss
+the older Docker loopback exposure. Always [verify the Engine fixes](#first-test-environment)
+before starting an application.
