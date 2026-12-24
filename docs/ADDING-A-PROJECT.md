@@ -73,6 +73,7 @@ Projects may opt into [APT build-secret and runtime-container examples](APT-CACH
 
 Start from `examples/workflows/parallel-ci.yml.example` and:
 
+- keep `actions/checkout` on the same reviewed full SHA as this repository's workflows;
 - pin ci-fleet actions to a reviewed immutable commit;
 - declare `permissions: contents: read`;
 - select only the normal shared CI label;
