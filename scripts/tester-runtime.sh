@@ -430,6 +430,13 @@ expected_ports={}
 for port in service.get('ports',[]):
     key=f"{int(port['target'])}/{port.get('protocol','tcp')}"
     expected_ports.setdefault(key,[]).append({'HostIp':str(port.get('host_ip','')),'HostPort':str(port['published'])})
+# An empty port map can be null. Image EXPOSE entries can also have no binding.
+network = actual.get('NetworkSettings') or {}
+published = network.get('Ports')
+if published is None and 'Ports' in network:
+    published = {}
+if not isinstance(published, dict) or {key: bindings for key, bindings in published.items() if bindings not in (None, [])} != expected_ports:
+    raise SystemExit('published ports differ from the approved loopback route')
 expected_mounts=[(mount['type'],model['volumes'][mount['source']]['name'] if mount['type']=='volume' else '',mount['target'],not mount.get('read_only',False)) for mount in service.get('volumes',[])]
 for secret in service.get('secrets',[]):
     item={'source':secret,'target':secret} if isinstance(secret,str) else secret
@@ -445,7 +452,7 @@ valid=(host.get('Privileged') is False and host.get('ReadonlyRootfs') is True an
        host.get('MemorySwap')==(service.get('memswap_limit') or 2*service['mem_limit']) and host['MemorySwap'] >= service['mem_limit'] and
        host.get('CgroupnsMode')=='private' and host.get('PidsLimit')==service['pids_limit'] and (host.get('PortBindings') or {})==expected_ports and actual_mounts==expected_mounts and
        host.get('OomKillDisable') in (None,False) and host.get('OomScoreAdj',0)==service.get('oom_score_adj',0) and
-       host.get('NetworkMode') in networks and set((actual.get('NetworkSettings') or {}).get('Networks') or {})==networks)
+       host.get('NetworkMode') in networks and set(network.get('Networks') or {})==networks)
 raise SystemExit(0 if valid else 1)
 PY
   rm -f "$inspection"

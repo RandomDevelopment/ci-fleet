@@ -351,6 +351,8 @@ PATH="$fake_bin:$PATH" CI_FLEET_TESTING=1 CI_FLEET_ROOT_PREFIX=$live_root FAKE_B
   --config-repository acme-org/config --runner-group example-ci-experimental --allow-repository acme-org/example-repo=101 >/dev/null 2>&1 || fail 'target runner group on second discovery page was rejected'
 PATH="$fake_bin:$PATH" CI_FLEET_TESTING=1 CI_FLEET_ROOT_PREFIX=$live_root FAKE_BOOTSTRAP_SECOND_GROUP_PAGE=1 "$bootstrap" --check --organization acme-org --instance example-ci-01 \
   --config-repository acme-org/config --runner-group example-ci-experimental --allow-repository acme-org/example-repo=101 --allow-repository acme-org/second-repo=102 >/dev/null 2>&1 || fail 'valid second runner-group repository page was rejected'
+if PATH="$fake_bin:$PATH" CI_FLEET_TESTING=1 CI_FLEET_ROOT_PREFIX=$live_root FAKE_BOOTSTRAP_SECOND_GROUP_PAGE=1 "$bootstrap" --check --organization acme-org --instance example-ci-01 \
+  --config-repository acme-org/config --runner-group example-ci-experimental --allow-repository acme-org/example-repo=102 --allow-repository acme-org/second-repo=101 >/dev/null 2>&1; then fail 'swapped repository IDs across pages were accepted'; fi
 
 for host_present in yes no; do
   mixed_root=$tmp/mixed-$host_present

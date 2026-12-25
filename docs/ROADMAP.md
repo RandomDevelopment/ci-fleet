@@ -77,4 +77,9 @@ The schema-v3 contract and installer are available for reviewed ordinary-CI adop
 
 ## Tester, deployer, and production readiness
 
-Tester and deployer components remain under review. Each role needs separate credentials, services, trust boundaries, validation, and rollback evidence. The completed CI pilot does not authorize production deployment or privileged delivery on ordinary-CI runners. Production readiness remains gated by per-project migration evidence and separate approval for production paths.
+The [tester installer](TESTER-HOST.md#first-test-environment) is available.
+[Prepared-host acceptance](TESTER-HOST.md#external-acceptance-gate) remains open.
+The [deployer](DEPLOYER-HOST.md) supports separately authorized
+[staging deployments](STAGING-QUICKSTART.md). Keep both roles on dedicated
+hosts with separate credentials and rollback procedures. Production deployment
+remains disabled pending migration evidence and separate approval.

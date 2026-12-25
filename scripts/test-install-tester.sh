@@ -354,9 +354,10 @@ for policy in mutable privileged bind broad-port udp-route external-network envi
   if grep -Fq 'up -d' "$tmp/docker.log"; then fail "unsafe policy reached activation: $policy"; fi
 done
 validation_case tester.resource-policy-rejections
-for policy in wrong-volume host-network extra-network bind-volume oom-disabled oom-priority ipv6-enabled ipv6-allocation runtime logging; do
+for policy in wrong-volume host-network extra-network bind-volume oom-disabled oom-priority ipv6-enabled ipv6-allocation runtime logging missing-route extra-binding; do
   if FAKE_TESTER_LIVE_POLICY=$policy "$runtime" --health >/dev/null 2>&1; then fail "unsafe live policy passed health: $policy"; fi
 done
+FAKE_TESTER_LIVE_POLICY=exposed-only "$runtime" --health >/dev/null || fail 'an unpublished image port failed health'
 if FAKE_TESTER_DEFAULT_RUNTIME=alternative "$runtime" --check >/dev/null 2>&1; then fail 'alternative default runtime was accepted'; fi
 if FAKE_TESTER_ROUTE_FAIL=1 "$runtime" --health >/dev/null 2>&1; then fail 'unreachable loopback route passed health'; fi
 grep -Fxq 18080 "$tmp/route.log" || fail 'health did not probe the declared route port'
