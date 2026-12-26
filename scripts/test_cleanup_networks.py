@@ -44,6 +44,18 @@ class CleanupNetworksTests(unittest.TestCase):
                 cleanup.docker("volume", "inspect", "fixture")
             run.assert_not_called()
 
+    def test_deadline_after_marker_creation_does_not_block_later_removals(self):
+        with tempfile.TemporaryDirectory() as root, \
+             patch.dict(os.environ, {"CI_FLEET_ROOT_PREFIX": root}), \
+             patch.object(cleanup, "host_boot_id", return_value=BOOT_ID), \
+             patch.object(cleanup, "SERVICE_DEADLINE", 840), \
+             patch.object(cleanup.time, "monotonic", side_effect=[809, 810]), \
+             patch.object(cleanup.subprocess, "run") as run:
+            with self.assertRaises(cleanup.MaintenanceDeferred):
+                cleanup.remove_network("fixture")
+            run.assert_not_called()
+            self.assertFalse(cleanup.pending_requests("removals"))
+
     def run_cleanup(self, inventory, *, apply=True, policy=None, instance="example", attach_on_recheck=False, container_references=None, disappeared_on_recheck=None, attach_on_remove=None, remove_failures=None, root=None, active_containers=None, attempt_create_on_remove=False, check_wait_unlock=False, swarm_state="inactive", maintenance=None, storage=None):
         remaining = copy.deepcopy(inventory)
         calls = []
