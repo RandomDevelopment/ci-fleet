@@ -148,7 +148,7 @@ class DeployerObserverTests(unittest.TestCase):
             listener.listen()
             self.server = ObserverServer(listener.dup(), web.DeployerObserver(self.base, self.gid, BEARER))
         self.addCleanup(self.server.server_close)
-        thread = Thread(target=self.server.serve_forever)
+        thread = Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01})
         thread.start()
         self.addCleanup(thread.join)
         self.addCleanup(self.server.shutdown)

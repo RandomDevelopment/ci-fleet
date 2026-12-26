@@ -237,7 +237,7 @@ class StatusReceiverTests(unittest.TestCase):
 
     def test_http_503_can_retry_the_same_signed_report(self) -> None:
         server = status_receiver.create_server("127.0.0.1", 0, self.receiver)
-        thread = threading.Thread(target=server.serve_forever)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
         thread.start()
         self.addCleanup(thread.join)
         self.addCleanup(server.server_close)
@@ -443,7 +443,7 @@ class StatusReceiverTests(unittest.TestCase):
 
     def test_http_post_and_read_only_api(self) -> None:
         server = status_receiver.create_server("127.0.0.1", 0, self.receiver)
-        thread = threading.Thread(target=server.serve_forever)
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
         thread.start()
         self.addCleanup(thread.join)
         self.addCleanup(server.server_close)
