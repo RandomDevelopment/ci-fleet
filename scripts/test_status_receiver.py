@@ -601,11 +601,14 @@ class StatusReceiverTests(unittest.TestCase):
         self.assertEqual((server.max_requests, server.request_timeout), (32, 15))
         # Hold dispatched requests at the thread boundary until the server is full.
         requests = [Mock() for _ in range(server.max_requests)]
+        timers = [Mock() for _ in range(server.max_requests + 1)]
         address = ("127.0.0.1", 1)
         with patch.object(status_receiver.http.server.ThreadingHTTPServer, "process_request") as dispatch, \
-             patch.object(threading, "Timer") as timer, patch.object(server, "finish_request"):
-            for request in requests:
+             patch.object(threading, "Timer", side_effect=timers) as timer, patch.object(server, "finish_request"):
+            for index, request in enumerate(requests):
                 server.process_request(request, address)
+                request.settimeout.assert_called_once_with(server.request_timeout)
+                timers[index].start.assert_called_once_with()
             self.assertEqual(dispatch.call_count, server.max_requests)
             overflow = Mock()
             server.process_request(overflow, address)
@@ -614,15 +617,16 @@ class StatusReceiverTests(unittest.TestCase):
 
             interval, expire, args = timer.call_args.args
             self.assertEqual(interval, server.request_timeout)
-            timer.return_value.start.assert_called()
             expire(*args)
             requests[-1].shutdown.assert_called_once_with(status_receiver.socket.SHUT_RDWR)
-            for request in reversed(requests):
-                server.process_request_thread(request, address)
-            self.assertEqual(timer.return_value.cancel.call_count, server.max_requests)
+            for index in reversed(range(len(requests))):
+                timers[index].cancel.assert_not_called()
+                server.process_request_thread(requests[index], address)
+                timers[index].cancel.assert_called_once_with()
             server.process_request(overflow, address)
             dispatch.assert_called_with(overflow, address)
             server.process_request_thread(overflow, address)
+            timers[-1].cancel.assert_called_once_with()
 
         if status_receiver.socket.has_ipv6:
             ipv6 = status_receiver.create_server("::1", 0, self.receiver)
