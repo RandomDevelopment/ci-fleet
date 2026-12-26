@@ -138,16 +138,24 @@ export CI_FLEET_GITHUB_APP_PRIVATE_KEY_FILE="$tmp"
 export CI_FLEET_DOCKER_GID=999
 export CI_FLEET_RUNNER_IMAGE=${CI_FLEET_RUNNER_IMAGE:-ci-fleet-runner:dev}
 export CI_FLEET_CONTROLLER_IMAGE=${CI_FLEET_CONTROLLER_IMAGE:-ci-fleet-controller:dev}
-if validation_command reject-unpinned-compose env -u CI_FLEET_RUNNER_IMAGE_DIGEST -u CI_FLEET_CONTROLLER_IMAGE_DIGEST docker compose -f deploy/compose.yaml config --quiet; then
-  printf 'FAIL: an incumbent installer can load runtime Compose without reviewed image IDs\n' >&2
-  exit 1
-fi
 export CI_FLEET_RUNNER_IMAGE_DIGEST=sha256:4444444444444444444444444444444444444444444444444444444444444444
 export CI_FLEET_CONTROLLER_IMAGE_DIGEST=sha256:3333333333333333333333333333333333333333333333333333333333333333
-export CI_FLEET_RUNNER_RUNTIME_IMAGE_ID=$CI_FLEET_RUNNER_IMAGE_DIGEST
-export CI_FLEET_CONTROLLER_RUNTIME_IMAGE_ID=$CI_FLEET_CONTROLLER_IMAGE_DIGEST
+export CI_FLEET_RUNNER_RUNTIME_IMAGE_ID=sha256:6666666666666666666666666666666666666666666666666666666666666666
+export CI_FLEET_CONTROLLER_RUNTIME_IMAGE_ID=sha256:5555555555555555555555555555555555555555555555555555555555555555
+for required in CI_FLEET_RUNNER_IMAGE_DIGEST CI_FLEET_CONTROLLER_IMAGE_DIGEST CI_FLEET_RUNNER_RUNTIME_IMAGE_ID CI_FLEET_CONTROLLER_RUNTIME_IMAGE_ID; do
+  if validation_command "reject-unpinned-compose:$required" env -u "$required" docker compose -f deploy/compose.yaml config --quiet; then
+    printf 'FAIL: runtime Compose accepted missing %s\n' "$required" >&2
+    exit 1
+  fi
+done
 validation_command compose-config docker compose -f deploy/compose.yaml config --quiet
-validation_command compose-json docker compose -f deploy/compose.yaml config --format json | validation_command compose-image-check python3 -I -c 'import json, os, sys; config = json.load(sys.stdin); assert config["services"]["controller"]["environment"]["CI_FLEET_RUNNER_IMAGE"] == os.environ["CI_FLEET_RUNNER_IMAGE_DIGEST"]'
+validation_command compose-json docker compose -f deploy/compose.yaml config --format json | validation_command compose-image-check python3 -I -c '
+import json, os, sys
+services = json.load(sys.stdin)["services"]
+assert services["controller"]["environment"]["CI_FLEET_RUNNER_IMAGE"] == os.environ["CI_FLEET_RUNNER_RUNTIME_IMAGE_ID"]
+for service in ("controller", "docker-socket-proxy"):
+    assert services[service]["image"] == os.environ["CI_FLEET_CONTROLLER_RUNTIME_IMAGE_ID"]
+'
 
 export CI_FLEET_COMMIT
 CI_FLEET_COMMIT=$(git rev-parse HEAD)
