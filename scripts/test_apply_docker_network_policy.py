@@ -286,7 +286,7 @@ class HealthcheckScriptTests(unittest.TestCase):
             fake_bin.mkdir()
             python = fake_bin / "python3"
             python.write_text(
-                "#!/usr/bin/env bash\n"
+                "#!/usr/bin/env bash\nset -e\n"
                 "[[ ${CI_FLEET_INSTANCE:-} == candidate ]]\n"
                 "[[ -z ${CI_FLEET_HEALTH_DISK_WARN_PERCENT+x} ]]\n",
                 encoding="utf-8",
@@ -321,7 +321,7 @@ class HealthcheckScriptTests(unittest.TestCase):
             fake_bin.mkdir()
             python = fake_bin / "python3"
             python.write_text(
-                "#!/usr/bin/env bash\n"
+                "#!/usr/bin/env bash\nset -e\n"
                 "[[ ${CI_FLEET_INSTANCE:-} == candidate ]]\n"
                 "[[ -z ${CI_FLEET_CONTROLLER_CONTAINER+x} ]]\n",
                 encoding="utf-8",
@@ -1655,7 +1655,7 @@ class ApplyScriptTests(unittest.TestCase):
         self.installed_env.write_bytes(prior_env.read_bytes())
         state_file = checkpoint / "docker-network-policy.json"
         self.drain_command.write_text(
-            "#!/usr/bin/env bash\n"
+            "#!/usr/bin/env bash\nset -e\n"
             f"grep -q '\"verified_generation\": null' {state_file}\n"
             f"grep -q '\"phase\": \"reapply-pending\"' {state_file}\n",
             encoding="utf-8",
@@ -2234,15 +2234,12 @@ class ApplyScriptTests(unittest.TestCase):
     def test_policy_reapply_rejects_persistent_recovery_backup(self) -> None:
         rendered = self._rendered_with_policy()
         daemon = self._write_daemon(json.dumps(render_docker_daemon_config(rendered)))
-        prior = daemon.read_bytes()
         checkpoint = Path(self.tmp) / "checkpoint-unexpected-backup"
-        checkpoint.mkdir(mode=0o700)
-        state_file = checkpoint / "docker-network-policy.json"
-        state_file.write_text(
-            json.dumps({"managed": True, "prior_mode": None, "prior_present": False}),
-            encoding="utf-8",
-        )
-        state_file.chmod(0o600)
+        self._write_success_commands()
+        env_file = self._write_env_file(rendered)
+        applied = self._run(str(env_file), checkpoint_dir=str(checkpoint))
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+        prior = daemon.read_bytes()
         backup_file = checkpoint / "daemon.json"
         backup_file.write_text("{}\n", encoding="utf-8")
         backup_file.chmod(0o600)
@@ -2253,7 +2250,6 @@ class ApplyScriptTests(unittest.TestCase):
             command = Path(self.tmp) / name
             command.write_text(f"#!/usr/bin/env bash\ntouch {marker}\n", encoding="utf-8")
             command.chmod(0o755)
-        env_file = self._write_env_file(rendered)
 
         result = self._run(str(env_file), checkpoint_dir=str(checkpoint))
 
@@ -2734,6 +2730,18 @@ class ApplyScriptTests(unittest.TestCase):
         for name in ("healthcheck.sh", "docker-local-env.sh", "desired_state.py", "apt_cache.py"):
             shutil.copy2(SCRIPTS / name, release_scripts / name)
 
+        # A successful backend makes the wrapper's endpoint check the only failure.
+        (release_scripts / "health.py").write_text("raise SystemExit(0)\n", encoding="utf-8")
+        wrapper = str(release_scripts / "healthcheck.sh")
+        for endpoint, status in (("", 0), ("tcp://example.invalid:2375", 2)):
+            probe = subprocess.run(
+                [wrapper, "--env", str(env_file)], capture_output=True, text=True,
+                env=self._env(DOCKER_HOST=endpoint, DOCKER_CONTEXT="default"), timeout=30,
+            )
+            self.assertEqual(probe.returncode, status, probe.stderr)
+            if status:
+                self.assertIn("alternate Docker endpoints are not supported", probe.stderr)
+
         result = subprocess.run(
             [
                 str(SCRIPTS / "apply-docker-network-policy.sh"),
@@ -2752,6 +2760,7 @@ class ApplyScriptTests(unittest.TestCase):
         )
 
         self.assertNotEqual(result.returncode, 0)
+        self.assertIn("health check failed after network-policy restart", result.stderr)
 
     def test_transactional_health_suppresses_delivery(self) -> None:
         self._write_daemon("{}\n")
@@ -3351,6 +3360,8 @@ class ApplyScriptTests(unittest.TestCase):
         self._write_success_commands()
         rendered = self._rendered_with_policy()
         rendered["CI_FLEET_DOCKER_DEFAULT_ADDRESS_POOL_COUNT"] = "1"
+        del rendered["CI_FLEET_DOCKER_DEFAULT_ADDRESS_POOL_1_BASE"]
+        del rendered["CI_FLEET_DOCKER_DEFAULT_ADDRESS_POOL_1_SIZE"]
         rendered["CI_FLEET_DOCKER_DEFAULT_ADDRESS_POOL_0_BASE"] = "198.51.100.0/28"
         rendered["CI_FLEET_DOCKER_DEFAULT_ADDRESS_POOL_0_SIZE"] = "29"
         env_file = self._write_env_file(rendered)
@@ -3376,13 +3387,9 @@ class ApplyScriptTests(unittest.TestCase):
         prior = b'{"bip":"172.17.0.1/16"}\n'
         daemon = self.daemon_dir / "daemon.json"
         daemon.write_bytes(prior)
-        bad_env = Path(self.tmp) / "bad.env"
-        bad_env.write_text(
-            "CI_FLEET_DOCKER_DEFAULT_ADDRESS_POOL_COUNT=1\n"
-            "CI_FLEET_DOCKER_DEFAULT_ADDRESS_POOL_0_BASE=not-a-cidr\n"
-            "CI_FLEET_DOCKER_DEFAULT_ADDRESS_POOL_0_SIZE=29\n",
-            encoding="utf-8",
-        )
+        rendered = self._rendered_with_policy()
+        rendered["CI_FLEET_DOCKER_DEFAULT_ADDRESS_POOL_0_BASE"] = "not-a-cidr"
+        bad_env = self._write_env_file(rendered)
         drain_marker = Path(self.tmp) / "drain.marker"
         restart_marker = Path(self.tmp) / "restart.marker"
         for name, marker in (("drain.sh", drain_marker), ("restart.sh", restart_marker)):
@@ -4458,7 +4465,7 @@ class ApplyScriptTests(unittest.TestCase):
         self.assertEqual(len(daemon["default-address-pools"]), 2)
         # Unrelated keys preserved
         self.assertEqual(daemon.get("bip"), "172.17.0.1/16")
-        self.assertFalse(daemon.get("icc"))
+        self.assertIs(daemon["icc"], False)
 
     def test_rolls_back_on_probe_failure(self) -> None:
         """RED: if the capacity probe fails, the prior daemon config is restored."""
@@ -5076,7 +5083,9 @@ class ApplyScriptTests(unittest.TestCase):
         state_file = checkpoint / "docker-network-policy.json"
         state = json.loads(state_file.read_text(encoding="utf-8"))
         state["phase"] = "removal-pending"
+        state["verified_generation"] = None
         state["removal_managed_default_address_pools"] = []
+        self._write_recovery(checkpoint, daemon.read_bytes())
         state_file.write_text(json.dumps(state), encoding="utf-8")
         state_file.chmod(0o600)
         managed = daemon.read_bytes()
@@ -5301,8 +5310,8 @@ class ApplyScriptTests(unittest.TestCase):
         self.assertEqual(retained_state["phase"], "removal-pending")
         self.assertIsNone(retained_state["verified_generation"])
 
-    def test_apply_from_pending_removal_persists_synthesized_rollback_daemon(self) -> None:
-        daemon = self.daemon_dir / "daemon.json"
+    def test_apply_from_pending_removal_restores_synthesized_rollback_daemon(self) -> None:
+        daemon = self._write_daemon("{}\n")
         checkpoint = Path(self.tmp) / "checkpoint-pending-removal-apply-recovery"
         self._write_success_commands()
         policy = self._rendered_with_policy()
@@ -5317,7 +5326,7 @@ class ApplyScriptTests(unittest.TestCase):
         state["verified_generation"] = None
         state_file.write_text(json.dumps(state), encoding="utf-8")
         state_file.chmod(0o600)
-        self._write_recovery(checkpoint, daemon.read_bytes())
+        self._write_recovery(checkpoint)
         daemon.unlink()
         changed_policy = dict(policy)
         changed_policy["CI_FLEET_DOCKER_DEFAULT_ADDRESS_POOL_0_BASE"] = "192.0.2.0/24"
@@ -5328,8 +5337,8 @@ class ApplyScriptTests(unittest.TestCase):
         retried = self._run(str(changed_env), checkpoint_dir=str(checkpoint), expected_rc=1)
 
         self.assertNotEqual(retried.returncode, 0)
-        recovery = next(checkpoint.glob("recovery.*"))
-        recovered_daemon = json.loads((recovery / "daemon.json.before").read_text(encoding="utf-8"))
+        self.assertIn("rollback verification failed", retried.stderr)
+        recovered_daemon = json.loads(daemon.read_text(encoding="utf-8"))
         self.assertEqual(recovered_daemon["default-address-pools"], managed_pools)
 
     def test_configured_apply_resumes_removal_pending_checkpoint(self) -> None:
@@ -5396,7 +5405,9 @@ class ApplyScriptTests(unittest.TestCase):
         state_file = checkpoint / "docker-network-policy.json"
         state = json.loads(state_file.read_text(encoding="utf-8"))
         state["phase"] = "removal-pending"
+        state["verified_generation"] = None
         state["removal_managed_default_address_pools"] = []
+        self._write_recovery(checkpoint, daemon.read_bytes())
         state_file.write_text(json.dumps(state), encoding="utf-8")
         state_file.chmod(0o600)
         managed = daemon.read_bytes()
@@ -5745,23 +5756,26 @@ class ApplyScriptTests(unittest.TestCase):
         self.installed_env.write_bytes(policy_env.read_bytes())
         state_file = checkpoint / "docker-network-policy.json"
         recovery = checkpoint / "recovery.invalid"
-        recovery.mkdir(mode=0o700)
-        (recovery / "prior-ci-fleet.env").write_bytes(self.installed_env.read_bytes())
-        (recovery / "prior-ci-fleet.env").chmod(0o600)
-        (recovery / "unexpected").write_text("invalid\n", encoding="utf-8")
-        (recovery / "unexpected").chmod(0o600)
+        # Inject the obstruction after removal, once preflight has cleared stale recovery data.
+        (Path(self.tmp) / "health.sh").write_text(
+            "#!/usr/bin/env bash\nset -e\n"
+            f"mkdir -p -m 700 {recovery}\n"
+            f"touch {recovery}/unexpected\n",
+            encoding="utf-8",
+        )
         no_policy_env = self._write_env_file({"CI_FLEET_INSTANCE": "example-ci-01"})
 
         removed = self._run(str(no_policy_env), checkpoint_dir=str(checkpoint), expected_rc=1)
 
         self.assertNotEqual(removed.returncode, 0)
-        self.assertIn("failed to clear obsolete network-policy recovery data", removed.stderr)
+        self.assertIn("failed to clear obsolete network-policy recovery data; managed daemon.json restored", removed.stderr)
         self.assertEqual(daemon.read_bytes(), managed)
         state = json.loads(state_file.read_text(encoding="utf-8"))
         self.assertTrue(state["managed"])
         self.assertNotIn("phase", state)
         self.assertTrue(recovery.exists())
         shutil.rmtree(recovery)
+        self._write_success_commands()
         retried = self._run(str(no_policy_env), checkpoint_dir=str(checkpoint))
         self.assertEqual(retried.returncode, 0, retried.stderr)
         self.assertEqual(retried.stdout, "NETWORK_POLICY_REMOVED\n")
@@ -6216,7 +6230,7 @@ class ApplyScriptTests(unittest.TestCase):
         self._write_success_commands()
         checkpoint = Path(self.tmp) / "checkpoint-first-apply-environment"
         self.drain_command.write_text(
-            "#!/usr/bin/env bash\n"
+            "#!/usr/bin/env bash\nset -e\n"
             f"recovery=({checkpoint}/recovery.*)\n"
             '[[ ${#recovery[@]} == 1 ]]\n'
             f"cmp -s {self.installed_env} \"${{recovery[0]}}/prior-ci-fleet.env\"\n"
