@@ -6,7 +6,8 @@ trusted_template=$(cd "$(dirname "${BASH_SOURCE[0]}")/../templates/config-reposi
 validator=$trusted_template/scripts/validate.py
 temporary_directory=$(mktemp -d)
 trap 'rm -rf "$temporary_directory"' EXIT
-bash -n scripts/init.sh scripts/validate.sh
+bash -n scripts/init.sh
+bash -n scripts/validate.sh
 python3 -m py_compile scripts/init.py scripts/validate.py scripts/test_policy.py scripts/scan_committed_secrets.py
 
 # Policy tests use the pinned public fixtures, not an initialized adopter's fleet.
@@ -42,10 +43,14 @@ engine_ref=$(python3 -I -c 'import json; value = json.load(open("fleet.json", en
 if ./scripts/init.sh \
   --organization test-company \
   --project test-app \
-  --output "${temporary_directory}/missing-engine.json"; then
+  --architecture amd64 \
+  --controller-image-digest "sha256:$(printf '3%.0s' {1..64})" \
+  --runner-image-digest "sha256:$(printf '4%.0s' {1..64})" \
+  --output "${temporary_directory}/missing-engine.json" 2>"$temporary_directory/missing-engine.err"; then
   echo 'initializer accepted a missing engine revision' >&2
   exit 1
 fi
+grep -Fq -- 'required: --engine-ref' "$temporary_directory/missing-engine.err"
 test ! -e "${temporary_directory}/missing-engine.json"
 if ./scripts/init.sh \
   --organization test-company \
