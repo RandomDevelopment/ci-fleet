@@ -93,6 +93,28 @@ if remove_inactive_managed_runners; then exit 1; fi
 [[ ! -e "$temporary/removed" ]]
 """)
 
+    def test_unverified_controller_state_never_triggers_compose_down(self):
+        self.shell(("activate_candidate", "runtime_matches", "controller_status"), r"""
+target_state=drained
+systemd_dir=$temporary
+etc_dir=$temporary/etc
+state_root=$temporary/state
+checkpoints_dir=$temporary/checkpoints
+current_link=$temporary/current-link
+echo '{}' >"$candidate_metadata"
+restore_reviewed_image_tags() { :; }
+managed_images_match() { :; }
+remove_inactive_managed_runners() { :; }
+install_manager() { :; }
+install_systemd_units() { :; }
+docker() { return 17; }
+compose() { echo "$3" >>"$temporary/operations"; }
+die() { exit 7; }
+status=0
+( activate_candidate false ) || status=$?
+[[ $status == 7 && $(<"$temporary/operations") == stop ]]
+""")
+
     def test_runtime_capability_helpers_fail_closed(self):
         self.shell(("release_tree_digest", "runtime_release_complete"), r"""
 mkdir -p "$release_dir/"{deploy,scripts,controller,runner}

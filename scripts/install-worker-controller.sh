@@ -737,7 +737,7 @@ controller_environment_matches() {
 
 runtime_matches() {
   local expected=$1 expected_image expected_image_ref live_image provenance status mount
-  status=$(controller_status) || return 1
+  status=$(controller_status) || die 'could not verify controller status'
   if [[ "$expected" == active ]]; then
     [[ "$status" == running ]] || return 1
     expected_image_ref=$(awk -F= '$1 == "CI_FLEET_CONTROLLER_IMAGE" {print substr($0, index($0, "=") + 1)}' "$candidate_env")
