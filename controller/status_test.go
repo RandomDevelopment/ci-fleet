@@ -63,8 +63,8 @@ func TestWriteStatusReportsRunnerCountsWithoutControllingExecution(t *testing.T)
 	path := filepath.Join(t.TempDir(), "status.json")
 	scaler := &Scaler{
 		runners: newRunnerState(),
-		logger: slog.New(slog.NewTextHandler(os.Stderr, nil)),
-		config: Config{FleetInstance: "example-ci-01", MaxRunners: 6, StatusFile: path},
+		logger:  slog.New(slog.NewTextHandler(os.Stderr, nil)),
+		config:  Config{FleetInstance: "example-ci-01", MaxRunners: 6, StatusFile: path},
 	}
 	scaler.runners.addIdle("idle", "1")
 	scaler.runners.addIdle("busy", "2")
@@ -74,8 +74,12 @@ func TestWriteStatusReportsRunnerCountsWithoutControllingExecution(t *testing.T)
 	scaler.writeStatus()
 	var got controllerStatus
 	body, err := os.ReadFile(path)
-	if err != nil { t.Fatal(err) }
-	if err := json.Unmarshal(body, &got); err != nil { t.Fatal(err) }
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := json.Unmarshal(body, &got); err != nil {
+		t.Fatal(err)
+	}
 	if got.Controller != "example-ci-01" || got.Current != 2 || got.Busy != 1 || got.Maximum != 6 {
 		t.Fatalf("unexpected status: %+v", got)
 	}
@@ -91,11 +95,13 @@ func TestWriteStatusReportsRunnerCountsWithoutControllingExecution(t *testing.T)
 func TestWriteStatusPreservesPreviousSnapshotOnEncodingFailure(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "status.json")
 	previous := []byte(`{"previous":true}`)
-	if err := os.WriteFile(path, previous, 0o644); err != nil { t.Fatal(err) }
+	if err := os.WriteFile(path, previous, 0o644); err != nil {
+		t.Fatal(err)
+	}
 	scaler := &Scaler{
 		runners: newRunnerState(),
-		logger: slog.New(slog.NewTextHandler(os.Stderr, nil)),
-		config: Config{FleetInstance: "example-ci-01", MaxRunners: 1, StatusFile: path},
+		logger:  slog.New(slog.NewTextHandler(os.Stderr, nil)),
+		config:  Config{FleetInstance: "example-ci-01", MaxRunners: 1, StatusFile: path},
 	}
 	original := encodeControllerStatus
 	encodeControllerStatus = func(file *os.File, _ controllerStatus) error {
@@ -105,15 +111,19 @@ func TestWriteStatusPreservesPreviousSnapshotOnEncodingFailure(t *testing.T) {
 	defer func() { encodeControllerStatus = original }()
 	scaler.writeStatus()
 	got, err := os.ReadFile(path)
-	if err != nil { t.Fatal(err) }
-	if string(got) != string(previous) { t.Fatalf("status replaced after encoding failure: %q", got) }
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != string(previous) {
+		t.Fatalf("status replaced after encoding failure: %q", got)
+	}
 }
 
 func TestStatusWritesUsePublicationLock(t *testing.T) {
 	scaler := &Scaler{
 		runners: newRunnerState(),
-		logger: slog.New(slog.NewTextHandler(os.Stderr, nil)),
-		config: Config{FleetInstance: "example-ci-01", MaxRunners: 1, StatusFile: filepath.Join(t.TempDir(), "status.json")},
+		logger:  slog.New(slog.NewTextHandler(os.Stderr, nil)),
+		config:  Config{FleetInstance: "example-ci-01", MaxRunners: 1, StatusFile: filepath.Join(t.TempDir(), "status.json")},
 	}
 	statusWriteMu.Lock()
 	done := make(chan struct{})
@@ -136,8 +146,8 @@ func TestStatusPublisherRefreshesIdleSnapshot(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "status.json")
 	scaler := &Scaler{
 		runners: newRunnerState(),
-		logger: slog.New(slog.NewTextHandler(os.Stderr, nil)),
-		config: Config{FleetInstance: "example-ci-01", MaxRunners: 1, StatusFile: path},
+		logger:  slog.New(slog.NewTextHandler(os.Stderr, nil)),
+		config:  Config{FleetInstance: "example-ci-01", MaxRunners: 1, StatusFile: path},
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -152,8 +162,14 @@ func TestStatusPublisherRefreshesIdleSnapshot(t *testing.T) {
 	ticks <- time.Now()
 	scaler.publishStatus(ctx, ticks)
 	body, err := os.ReadFile(path)
-	if err != nil { t.Fatal("idle status publisher did not refresh snapshot") }
+	if err != nil {
+		t.Fatal("idle status publisher did not refresh snapshot")
+	}
 	var got controllerStatus
-	if err := json.Unmarshal(body, &got); err != nil { t.Fatal(err) }
-	if got.Current != 0 || got.Busy != 0 { t.Fatalf("published non-idle status: %+v", got) }
+	if err := json.Unmarshal(body, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Current != 0 || got.Busy != 0 {
+		t.Fatalf("published non-idle status: %+v", got)
+	}
 }

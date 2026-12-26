@@ -37,7 +37,7 @@ func TestRemoveIdleScaleSet(t *testing.T) {
 	newAdmin := func(statistics *scaleset.RunnerScaleSetStatistic) *fakeScaleSetAdmin {
 		return &fakeScaleSetAdmin{
 			group: &scaleset.RunnerGroup{ID: 7, Name: cfg.RunnerGroup},
-			set: &scaleset.RunnerScaleSet{ID: 42, Name: cfg.ScaleSetName, RunnerGroupID: 7, Statistics: statistics},
+			set:   &scaleset.RunnerScaleSet{ID: 42, Name: cfg.ScaleSetName, RunnerGroupID: 7, Statistics: statistics},
 		}
 	}
 
