@@ -359,6 +359,7 @@ for policy in wrong-volume host-network extra-network bind-volume oom-disabled o
 done
 FAKE_TESTER_LIVE_POLICY=exposed-only "$runtime" --health >/dev/null || fail 'an unpublished image port failed health'
 if FAKE_TESTER_DEFAULT_RUNTIME=alternative "$runtime" --check >/dev/null 2>&1; then fail 'alternative default runtime was accepted'; fi
+: >"$tmp/route.log"
 if FAKE_TESTER_ROUTE_FAIL=1 "$runtime" --health >/dev/null 2>&1; then fail 'unreachable loopback route passed health'; fi
 grep -Fxq 18080 "$tmp/route.log" || fail 'health did not probe the declared route port'
 validation_case tester.orphan-rejections
@@ -446,7 +447,8 @@ if grep -Fq 'up -d' "$tmp/docker.log"; then fail 'Compose started before cleanup
 FAKE_TESTER_ROUTE_PORT=18090 "$runtime" --remove --environment nondurable >/dev/null
 validation_case tester.incumbent-model-health
 deployed_hash=$(sha256sum "$root/var/lib/ci-fleet-tester/environments/preview-a.compose.json")
-if FAKE_TESTER_ROUTE_PORT=18080 FAKE_TESTER_POLICY=changed-model "$runtime" --converge --environment preview-a >/dev/null 2>&1; then fail 'converge replaced the incumbent Compose model without reset'; fi
+if FAKE_TESTER_ROUTE_PORT=18080 FAKE_TESTER_POLICY=changed-model "$runtime" --converge --environment preview-a >"$tmp/changed-model.log" 2>&1; then fail 'converge replaced the incumbent Compose model without reset'; fi
+grep -Fq 'changing an installed Compose model requires reset' "$tmp/changed-model.log" || fail 'changed model was rejected before comparison'
 [[ $(sha256sum "$root/var/lib/ci-fleet-tester/environments/preview-a.compose.json") == "$deployed_hash" ]] || fail 'rejected model replacement changed incumbent state'
 if FAKE_TESTER_ROUTE_PORT=18080 FAKE_TESTER_POLICY=mutable "$runtime" --reset --environment preview-a >/dev/null 2>&1; then fail 'reset accepted invalid replacement'; fi
 [[ -f $state ]] || fail 'reset deleted the incumbent before validation'
@@ -525,6 +527,7 @@ grep -Fq 'environment route is unhealthy; tracked state retained for cleanup' "$
 [[ ! -f $root/var/lib/ci-fleet-tester/environments/image-volume.state ]] || fail 'anonymous image volume retained state after complete teardown'
 validation_case tester.partial-activation
 write_environment partial-up 18084
+: >"$tmp/docker.log"
 if FAKE_TESTER_ROUTE_PORT=18084 FAKE_TESTER_UP_FAIL=1 "$runtime" --converge --environment partial-up >/dev/null 2>&1; then fail 'partial activation succeeded'; fi
 [[ -f $root/var/lib/ci-fleet-tester/environments/partial-up.state && -f $root/var/lib/ci-fleet-tester/environments/partial-up.compose.json ]] || fail 'partial activation was not tracked for cleanup'
 grep -q 'up -d --remove-orphans --wait --wait-timeout 60' "$tmp/docker.log" || fail 'Compose activation wait was not bounded'
@@ -570,8 +573,10 @@ write_environment immutable-remove 18085
 FAKE_TESTER_ROUTE_PORT=18085 "$runtime" --converge --environment immutable-remove >/dev/null
 rm "$root/etc/ci-fleet-tester/definitions/immutable-remove.yaml"
 FAKE_TESTER_ROUTE_PORT=18085 "$runtime" --remove --environment immutable-remove >/dev/null
+reset_start=$(wc -l <"$tmp/docker.log")
 FAKE_TESTER_ROUTE_PORT=18080 "$runtime" --reset --environment preview-a >/dev/null
-grep -q 'down --timeout 10 --volumes --remove-orphans' "$tmp/docker.log" || fail 'reset did not use bounded scoped Compose teardown'
+tail -n "+$((reset_start + 1))" "$tmp/docker.log" >"$tmp/reset.log"
+grep -q 'down --timeout 10 --volumes --remove-orphans' "$tmp/reset.log" || fail 'reset did not use bounded scoped Compose teardown'
 if grep -Eq 'system prune|volume prune|network prune' "$tmp/docker.log"; then fail 'global Docker prune was used'; fi
 validation_case tester.expiration-cleanup
 observer_evidence=$root/var/lib/ci-fleet-tester/observation
@@ -631,7 +636,6 @@ git -C "$symlink_repo" -c user.name=Example -c user.email=example@invalid.exampl
 symlink_ref=$(git -C "$symlink_repo" rev-parse HEAD)
 if "$symlink_repo/scripts/install-tester.sh" --install --config /etc/ci-fleet-tester/tester.env --ref "$symlink_ref" >/dev/null 2>&1; then fail 'install accepted a release archive with a symlinked member'; fi
 [[ $(stat -c %a "$host_target") == 640 ]] || fail 'release validation dereferenced an archive symlink'
-if DOCKER_HOST=tcp://example.invalid:2375 "$installer" --check --config /etc/ci-fleet-tester/tester.env >/dev/null 2>&1; then fail 'installer accepted a remote Docker selector'; fi
 if FAKE_TESTER_EMPTY_ADDRESS_POOLS=1 "$installer" --install --config /etc/ci-fleet-tester/tester.env --ref "$ref" >/dev/null 2>&1; then fail 'install accepted absent explicit Docker address pools'; fi
 validation_case tester.first-install
 "$installer" --install --config /etc/ci-fleet-tester/tester.env --ref "$ref" | grep -Fq INSTALL_OK || fail 'activation failed'
@@ -647,6 +651,8 @@ if grep -Eq '^(enable|disable|start|daemon-reload)' "$tmp/systemctl.log"; then f
 validation_case tester.installed-policy
 check_output=$("$installer" --check --config /etc/ci-fleet-tester/tester.env)
 grep -Fq CHECK_OK <<<"$check_output" || fail 'installed check failed'
+if DOCKER_HOST=tcp://example.invalid:2375 "$installer" --check --config /etc/ci-fleet-tester/tester.env >"$tmp/selector.log" 2>&1; then fail 'installer accepted a remote Docker selector'; fi
+grep -Fq 'Docker environment selectors are forbidden' "$tmp/selector.log" || fail 'installed check failed outside selector validation'
 if FAKE_TESTER_FRAGMENT_ROOT=$root/run/systemd/generator.early "$installer" --check >/dev/null 2>&1; then fail 'higher-priority systemd fragment passed check'; fi
 if FAKE_TESTER_UNIT_DROPINS=$root/etc/systemd/system.control/override.conf "$installer" --check >/dev/null 2>&1; then fail 'effective systemd control drop-in passed check'; fi
 : >"$tmp/systemctl.log"
@@ -674,7 +680,7 @@ validation_case tester.lock-recreation
 [[ -f $release/host/systemd/ci-fleet-tester-lock.conf ]] || fail 'tmpfiles.d lock drop-in is missing from the release'
 grep -Eq '^d /run/lock/ci-fleet-tester 0755' "$release/host/systemd/ci-fleet-tester-lock.conf" || fail 'tmpfiles.d drop-in does not recreate the tester lock directory'
 rm -rf "$root/run/lock/ci-fleet-tester"
-if "$release/scripts/tester-runtime.sh" --health >/dev/null 2>&1; then :; fi
+"$release/scripts/tester-runtime.sh" --health >/dev/null || fail 'release health failed while recreating the lock directory'
 [[ -d $root/run/lock/ci-fleet-tester && ! -L $root/run/lock/ci-fleet-tester && $(stat -c %a "$root/run/lock/ci-fleet-tester") == 755 ]] || fail 'stable launcher did not recreate the volatile lock directory'
 chmod u+w "$release/scripts/tester-runtime.sh"; printf '# tamper\n' >>"$release/scripts/tester-runtime.sh"; chmod 0555 "$release/scripts/tester-runtime.sh"
 if "$installer" --check --config /etc/ci-fleet-tester/tester.env >/dev/null 2>&1; then fail 'tampered installed release passed check'; fi
