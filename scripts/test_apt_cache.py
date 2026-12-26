@@ -180,7 +180,7 @@ if args[:2] == ["container", "inspect"]:
             (root / "deploy/compose.yaml").write_text((ROOT / "deploy/compose.yaml").read_text())
             script = root / "check.sh"
             script.write_text('set -euo pipefail\n' + function + '''
-current_runtime_release() { printf '%s\\n' "$APT_TEST_ROOT"; }
+current_runtime_release() { touch "$APT_TEST_ROOT/lookup"; printf '%s\\n' "$APT_TEST_ROOT"; }
 portable_managed_images() { [[ "$APT_TEST_PORTABLE" == true ]]; }
 docker() { cat "$APT_TEST_ROOT/live.env"; }
 controller_container=fixture
@@ -212,7 +212,10 @@ controller_environment_matches
                         if duplicate and name == 'live':
                             text += 'CI_FLEET_APT_HTTP_PROXY=\nCI_FLEET_APT_HTTP_PROXY=\n'
                         (root / f'{name}.env').write_text(text)
+                    lookup = root / "lookup"
+                    lookup.unlink(missing_ok=True)
                     result = subprocess.run(['bash', str(script)], env=os.environ | {'APT_TEST_ROOT': str(root), 'APT_TEST_PORTABLE': str(portable).lower()}, capture_output=True)
+                    self.assertEqual(lookup.exists(), not portable)
                     self.assertEqual(result.returncode == 0, not stale and not duplicate, (portable, configured, stale, duplicate, result.stderr))
 
 

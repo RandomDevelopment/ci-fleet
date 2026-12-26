@@ -700,13 +700,14 @@ controller_environment_matches() {
     CI_FLEET_APT_HTTP_PROXY CI_FLEET_NO_PROXY \
     CI_FLEET_DOCKER_DEFAULT_BRIDGE_CIDR CI_FLEET_DOCKER_NETWORKS_PER_RUNNER CI_FLEET_DOCKER_NETWORK_RESERVE_SUBNETS; do
     expected=$(awk -F= -v key="$key" '$1 == key {print substr($0, index($0, "=") + 1)}' "$candidate_env")
-    # shellcheck disable=SC2016 # Match the literal Compose interpolation.
-    if [[ "$key" == CI_FLEET_RUNNER_IMAGE ]] && grep -q '^CI_FLEET_RUNNER_IMAGE_DIGEST=' "$candidate_env" \
-      && grep -Fq 'CI_FLEET_RUNNER_IMAGE: ${CI_FLEET_RUNNER_IMAGE_DIGEST:' "$(current_runtime_release)/deploy/compose.yaml"; then
-      expected=$(awk -F= '$1 == "CI_FLEET_RUNNER_IMAGE_DIGEST" {print $2}' "$candidate_env")
-    fi
-    if [[ "$key" == CI_FLEET_RUNNER_IMAGE ]] && portable_managed_images "$candidate_env"; then
-      expected=$(awk -F= '$1 == "CI_FLEET_RUNNER_RUNTIME_IMAGE_ID" {print $2}' "$candidate_env")
+    if [[ "$key" == CI_FLEET_RUNNER_IMAGE ]]; then
+      # shellcheck disable=SC2016 # Match the literal Compose interpolation.
+      if portable_managed_images "$candidate_env"; then
+        expected=$(awk -F= '$1 == "CI_FLEET_RUNNER_RUNTIME_IMAGE_ID" {print $2}' "$candidate_env")
+      elif grep -q '^CI_FLEET_RUNNER_IMAGE_DIGEST=' "$candidate_env" \
+        && grep -Fq 'CI_FLEET_RUNNER_IMAGE: ${CI_FLEET_RUNNER_IMAGE_DIGEST:' "$(current_runtime_release)/deploy/compose.yaml"; then
+        expected=$(awk -F= '$1 == "CI_FLEET_RUNNER_IMAGE_DIGEST" {print $2}' "$candidate_env")
+      fi
     fi
     if [[ -z "$expected" && ( "$key" == CI_FLEET_DOCKER_DEFAULT_BRIDGE_CIDR || "$key" == CI_FLEET_APT_HTTP_PROXY || "$key" == CI_FLEET_NO_PROXY ) ]]; then
       actual=$(awk -F= -v key="$key" '$1 == key {count++; value=substr($0, index($0, "=") + 1)} END {if (count > 1) exit 1; print value}' <<<"$live") || return 1
@@ -864,7 +865,7 @@ PY
 }
 
 runtime_release_complete() {
-  local path=$1 expected=$2 require_status=${3:-0} require_schema=${4:-0} marker required stored_digest actual_digest policy_script enabled_capabilities
+  local path=$1 expected=$2 require_status=${3:-0} require_schema=${4:-0} marker required stored_digest actual_digest policy_script enabled_capabilities=''
   local -a capability_args=()
   [[ -d "$path" && -f "$path/.ci-fleet-engine-ref" && -f "$path/.ci-fleet-tree-sha256" && -f "$path/deploy/compose.yaml" ]] || return 1
   [[ -x "$path/scripts/preflight.sh" && -x "$path/scripts/healthcheck.sh" && -x "$path/scripts/cleanup.sh" ]] || return 1
@@ -897,7 +898,8 @@ runtime_release_complete() {
   stored_digest=$(<"$path/.ci-fleet-tree-sha256")
   [[ "$stored_digest" =~ ^[0-9a-f]{64}$ ]] || return 1
   actual_digest=$(release_tree_digest "$path") || return 1
-  [[ "$actual_digest" == "$stored_digest" ]]
+  [[ "$actual_digest" == "$stored_digest" ]] || return 1
+  if [[ ${5:-} == --print-capabilities ]]; then printf '%s\n' "$enabled_capabilities"; fi
 }
 
 engine_has_capacity_telemetry() {
@@ -907,26 +909,23 @@ engine_has_capacity_telemetry() {
 }
 
 manager_release_complete() {
-  local path=$1 expected=$2 require_status=${3:-0} require_schema=${4:-0} marker required unit
-  runtime_release_complete "$path" "$expected" "$require_status" "$require_schema" || return 1
+  local path=$1 expected=$2 require_status=${3:-0} require_schema=${4:-0} marker required unit enabled
+  enabled=$(runtime_release_complete "$path" "$expected" "$require_status" "$require_schema" --print-capabilities) || return 1
   [[ -x "$path/scripts/install-worker-controller.sh" && -x "$path/scripts/check-installed-state.sh" ]] || return 1
   for required in scripts/desired_state.py scripts/scan_committed_secrets.py templates/config-repository/fleet.schema.json templates/config-repository/scripts/validate.py; do
     [[ -f "$path/$required" ]] || return 1
   done
   [[ -x "$path/templates/config-repository/scripts/validate.sh" ]] || return 1
-  if [[ -f "$path/engine-capabilities.json" ]] && python3 "$repo_root/scripts/desired_state.py" \
-    validate-engine-capabilities --manifest "$path/engine-capabilities.json" --require-configuration-approval >/dev/null 2>&1; then
+  # Match complete JSON-quoted keys, including the first and last lines.
+  enabled=$'\n'$enabled$'\n'
+  if [[ "$enabled" == *$'\n"configuration_approval_gate"\n'* ]]; then
     [[ -f "$path/scripts/verify_config_approval.py" && -x "$path/scripts/github-app-token.sh" ]] || return 1
-    if python3 - "$path/engine-capabilities.json" <<'PY_CAPABILITY'
-import json, sys
-raise SystemExit(json.load(open(sys.argv[1])).get("capabilities", {}).get("configuration_local_validation") is not True)
-PY_CAPABILITY
-    then
+    if [[ "$enabled" == *$'\n"configuration_local_validation"\n'* ]]; then
       command -v openssl >/dev/null || return 1
     fi
   fi
   for unit in "${unit_names[@]}"; do [[ -f "$path/host/systemd/$unit" ]] || return 1; done
-  if engine_has_capacity_telemetry "$path" || [[ -e "$path/scripts/capacity-sample.sh" || -e "$path/host/systemd/ci-fleet-capacity.service" || -e "$path/host/systemd/ci-fleet-capacity.timer" ]]; then
+  if [[ "$enabled" == *$'\n"capacity_telemetry"\n'* || -e "$path/scripts/capacity-sample.sh" || -e "$path/host/systemd/ci-fleet-capacity.service" || -e "$path/host/systemd/ci-fleet-capacity.timer" ]]; then
     [[ -x "$path/scripts/capacity-sample.sh" && -f "$path/host/systemd/ci-fleet-capacity.service" && -f "$path/host/systemd/ci-fleet-capacity.timer" ]] || return 1
   fi
   marker=$(<"$path/.ci-fleet-engine-ref")
