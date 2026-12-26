@@ -553,7 +553,8 @@ export DOCKER_HOST="unix://$docker_socket"
 docker_client_config=$(mktemp -d)
 trap 'rm -rf -- "$docker_client_config"' EXIT
 export DOCKER_CONFIG=$docker_client_config
-[[ $(docker info --format '{{.DockerRootDir}}') == "$(root_path /var/lib/docker)" ]] || die 'Docker daemon root is not the expected local path'
+docker_root=$(docker info --format '{{.DockerRootDir}}')
+[[ $docker_root == "$(root_path /var/lib/docker)" ]] || die 'Docker daemon root is not the expected local path'
 case $action in
   --check|--health|--converge|--reset)
     [[ $(docker info --format '{{len .DefaultAddressPools}}') =~ ^[1-9][0-9]*$ ]] || die 'explicit Docker default address pools are required'

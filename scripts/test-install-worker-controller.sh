@@ -889,7 +889,7 @@ wait_for_file() {
     [[ ! -f "$path" ]] || return 0
     sleep 0.05
   done
-  fail "$label"
+  [[ -f "$path" ]] || fail "$label"
 }
 descendant_pids() {
   local parent=$1 child
