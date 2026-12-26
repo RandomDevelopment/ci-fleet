@@ -99,7 +99,6 @@ fi
 if "$bootstrap" --dry-run --organization Acme-org --instance example-ci-01 --config-repository Acme-org/config --runner-group example-ci-experimental --allow-repository Acme-org/example-repo=101 >/dev/null 2>&1; then fail 'mixed-case organization was accepted'; fi
 if "$bootstrap" --dry-run --organization acme-org --instance example-ci-01 --config-repository acme-org/config --runner-group example_group --allow-repository acme-org/example-repo=101 >/dev/null 2>&1; then fail 'runner group outside schema-v3 slug contract was accepted'; fi
 if "$bootstrap" --dry-run --organization acme-organization --instance example-instance --config-repository acme-organization/config --runner-group example-group --allow-repository acme-organization/repo=101 >/dev/null 2>&1; then fail 'overlong generated App name was accepted'; fi
-if "$bootstrap" --dry-run --organization acme-org --instance example-ci-01 --config-repository acme-org/config --runner-group example-ci-experimental --allow-repository acme-org/example-repo=101 --bind ::1 --callback-host ::1 >/dev/null 2>&1; then fail 'unsupported IPv6 callback was accepted'; fi
 install_mismatch_root=$tmp/install-mismatch-root
 if CI_FLEET_TESTING=1 CI_FLEET_ROOT_PREFIX=$install_mismatch_root "$bootstrap" --organization acme-org --instance example-ci-01 --config-repository acme-org/config --runner-group example-ci-experimental --allow-repository acme-org/example-repo=101 --install --config-repo acme-org/other --config-ref 1111111111111111111111111111111111111111 >/dev/null 2>&1; then fail 'mismatched installer configuration repository was accepted'; fi
 [[ ! -e $install_mismatch_root ]] || fail 'mismatched installer repository wrote local state before rejection'
@@ -167,13 +166,15 @@ if CI_FLEET_TESTING=1 CI_FLEET_ROOT_PREFIX=$routing_root "$bootstrap" --organiza
   --config-repo "$config_checkout" --config-ref "$config_ref" >"$tmp/registration-retry.out" 2>"$tmp/registration-retry.err"; then fail 'uncertain registration was retried'; fi
 grep -Fq 'registration outcome is uncertain' "$tmp/registration-retry.err" || fail 'uncertain registration did not require owner reconciliation'
 if grep -Fq CALLBACK_SOCKET "$tmp/registration-retry.out"; then fail 'uncertain registration exposed another portal'; fi
-for address in 10.0.0.1 0.0.0.0; do
-  if "$bootstrap" --dry-run --organization acme-org --instance example-ci-01 --config-repository acme-org/config \
-    --runner-group example-ci-experimental --allow-repository acme-org/example-repo=101 \
-    --bind "$address" --callback-host "$address" >"$tmp/callback-bind.err" 2>&1; then
-    fail "non-loopback callback was accepted: $address"
-  fi
-  grep -Fq 'callback bind/host must both be IPv4 loopback' "$tmp/callback-bind.err" || fail "wrong callback rejection for $address"
+for option in --bind --callback-host; do
+  for address in 10.0.0.1 0.0.0.0 ::1; do
+    if "$bootstrap" --dry-run --organization acme-org --instance example-ci-01 --config-repository acme-org/config \
+      --runner-group example-ci-experimental --allow-repository acme-org/example-repo=101 \
+      "$option" "$address" >"$tmp/callback-bind.err" 2>&1; then
+      fail "unsupported callback was accepted: $option $address"
+    fi
+    grep -Fq 'callback bind/host must both be IPv4 loopback' "$tmp/callback-bind.err" || fail "wrong callback rejection for $option $address"
+  done
 done
 unsafe_root=$tmp/unsafe-root
 mkdir -p "$unsafe_root/etc" "$tmp/redirected"
