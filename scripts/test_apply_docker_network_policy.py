@@ -2736,7 +2736,7 @@ class ApplyScriptTests(unittest.TestCase):
         for endpoint, status in (("", 0), ("tcp://example.invalid:2375", 2)):
             probe = subprocess.run(
                 [wrapper, "--env", str(env_file)], capture_output=True, text=True,
-                env=self._env(DOCKER_HOST=endpoint), timeout=30,
+                env=self._env(DOCKER_HOST=endpoint, DOCKER_CONTEXT="default"), timeout=30,
             )
             self.assertEqual(probe.returncode, status, probe.stderr)
             if status:
