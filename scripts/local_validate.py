@@ -344,17 +344,20 @@ def validate(args: argparse.Namespace) -> int:
                     env["CI_FLEET_TASK_RESUME"] = str(output_directory(resume, repo, policy_repo) / "tasks")
                     report["resume_from"] = str(resume.resolve())
             heads = list(dict.fromkeys((args.source, reviewed_head)))
+            scan_base = selected_tags[history_base]["commit"] if args.tag and history_base else history_base
+            ranges = [scan_base + ".." + head if scan_base else head for head in heads]
             commits = []
-            for head in heads:
-                commits.extend(git(source, "rev-list", "--reverse", history_base + ".." + head if history_base else head).splitlines())
-                commits.append(head)
-            commits = list(dict.fromkeys(commits))
+            if no_prior:
+                for head in heads:
+                    commits.extend(git(source, "rev-list", "--reverse", head).splitlines())
+                    commits.append(head)
+                commits = list(dict.fromkeys(commits))
             checks.append(("commits", ["python3", "-I", "-c",
                 "import subprocess, sys; [subprocess.run([sys.executable, sys.argv[1], *(['--base', sys.argv[2]] if sys.argv[2] else []), '--head', h], check=True) for h in sys.argv[3:]]",
                 validator, history_base, *(commits if no_prior else heads)]))
             checks.append(("history-secrets", ["python3", "-I", "-c",
-                "import subprocess, sys; [subprocess.run([sys.executable, sys.argv[1], '--repository', sys.argv[2], '--commit', c], check=True) for c in sys.argv[3:]]",
-                scanner, str(source), *commits]))
+                "import subprocess, sys; [subprocess.run([sys.executable, sys.argv[1], '--repository', sys.argv[2], '--commit-range', revision], check=True) for revision in sys.argv[3:]]",
+                scanner, str(source), *ranges]))
             if args.kind == "engine":
                 checks.extend([
                     ("shellcheck", ["bash", "-o", "pipefail", "-c", "git ls-files -z -- '*.sh' | xargs -0 shellcheck --"]),

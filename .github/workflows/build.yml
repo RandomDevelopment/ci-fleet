@@ -140,29 +140,19 @@ jobs:
               validator="$RUNNER_TEMP/trusted-release-validator.py"
               git show "$TRUSTED_SHA:scripts/validate_commits.py" >"$validator"
               BASE_SHA="$(python3 "$validator" --release-base-for "$HEAD_SHA" --exclude-tag "$TAG_NAME")"
+              if [[ -n "$BASE_SHA" ]]; then BASE_SHA=$(git rev-parse --verify "refs/tags/$BASE_SHA^{commit}"); fi
             else
               BASE_SHA="$(git merge-base "$HEAD_SHA" origin/main)"
             fi
           fi
-          if [[ -z "$BASE_SHA" || "$BASE_SHA" =~ ^0+$ ]]; then
-            git rev-list --reverse "$HEAD_SHA" >"$RUNNER_TEMP/proposed-commits"
-          else
-            if ! git rev-list --reverse "$BASE_SHA..$HEAD_SHA" >"$RUNNER_TEMP/proposed-commits"; then
-              if [[ "$EVENT_NAME" == push && "$REF_TYPE" == tag ]]; then
-                # A moved tag's old object may no longer be fetchable.
-                git rev-list --reverse "$HEAD_SHA" >"$RUNNER_TEMP/proposed-commits"
-              else
-                exit 1
-              fi
+          range=$HEAD_SHA
+          if [[ -n "$BASE_SHA" && ! "$BASE_SHA" =~ ^0+$ ]]; then
+            # A moved tag's old object may no longer be fetchable.
+            if [[ "$EVENT_NAME" != push || "$REF_TYPE" != tag ]] || git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+              range="$BASE_SHA..$HEAD_SHA"
             fi
           fi
-          mapfile -t commits <"$RUNNER_TEMP/proposed-commits"
-          if [[ ! " ${commits[*]} " == *" $HEAD_SHA "* ]]; then
-            commits+=("$HEAD_SHA")
-          fi
-          for commit in "${commits[@]}"; do
-            python3 "$scanner" --repository "$GITHUB_WORKSPACE" --commit "$commit"
-          done
+          python3 "$scanner" --repository "$GITHUB_WORKSPACE" --commit-range "$range"
 
       - name: Install static analysis tools
         run: sudo apt-get update && sudo apt-get install -y shellcheck python3-yaml

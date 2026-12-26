@@ -36,6 +36,20 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+def scan_blob(batch: subprocess.Popen, oid: bytes) -> list[int]:
+    # Only object IDs cross the line-based protocol. Filenames can contain newlines.
+    batch.stdin.write(oid + b"\n")
+    batch.stdin.flush()
+    header = batch.stdout.readline().split()
+    if len(header) != 3 or header[:2] != [oid, b"blob"] or not header[2].isdigit():
+        raise ValueError("missing or invalid Git blob")
+    size = int(header[2])
+    data = batch.stdout.read(size)
+    if len(data) != size or batch.stdout.read(1) != b"\n":
+        raise ValueError("incomplete Git blob")
+    return [data.count(b"\n", 0, match.start()) + 1 for match in PATTERN.finditer(data)]
+
+
 def main() -> int:
     args = parse_args()
     repository = args.repository.resolve()
@@ -47,7 +61,8 @@ def main() -> int:
             text=True,
         ).stdout.strip()
     ).resolve()
-    git_prefix = repository.relative_to(git_root).as_posix()
+    if not repository.is_relative_to(git_root):
+        raise ValueError("scan directory is outside the Git worktree")
     if args.commit is not None and not re.fullmatch(r"[0-9a-f]{40}", args.commit):
         print("--commit must be a full lowercase commit SHA", file=sys.stderr)
         return 2
@@ -66,44 +81,51 @@ def main() -> int:
         if selected_head not in commits:
             commits.append(selected_head)
     findings: set[str] = set()
-    for commit in commits:
-        listing = ["git", "-C", str(repository)]
-        listing += ["ls-tree", "-rz", "--name-only", commit] if commit else ["ls-files", "-z"]
-        tracked = subprocess.run(listing, check=True, stdout=subprocess.PIPE).stdout.split(b"\0")
-        for raw in tracked:
-            if not raw:
-                continue
-            relative = raw.decode("utf-8")
+    git = ["git", "-C", str(repository)]
+    matches: dict[bytes, list[int]] = {}
+    with subprocess.Popen([*git, "cat-file", "--batch"], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as batch:
+        for commit in commits:
+            listing = ["ls-tree", "-rz", commit] if commit else ["ls-files", "-sz"]
+            tracked = subprocess.check_output([*git, *listing]).split(b"\0")
             prefix = f"{commit}:" if args.commit_range else ""
-            if FORBIDDEN_FILENAMES.search(relative) or any(
-                part.lower() in FORBIDDEN_DIRECTORIES for part in Path(relative).parts[:-1]
-            ):
-                findings.add(f"{prefix}{relative}: forbidden secret-bearing path")
-            object_path = relative if git_prefix == "." else f"{git_prefix}/{relative}"
-            revision = f"{commit}:{object_path}" if commit else f":{object_path}"
-            data = subprocess.run(
-                ["git", "-C", str(repository), "cat-file", "blob", revision],
-                check=True,
-                stdout=subprocess.PIPE,
-            ).stdout
-            for match in PATTERN.finditer(data):
-                line = data.count(b"\n", 0, match.start()) + 1
-                findings.add(f"{prefix}{relative}:{line}")
-            if commit is None:
-                working_path = repository / relative
-                try:
-                    metadata = working_path.lstat()
-                except FileNotFoundError:
+            for entry in tracked:
+                if not entry:
                     continue
-                if stat.S_ISLNK(metadata.st_mode):
-                    working_data = os.readlink(working_path).encode("utf-8")
-                elif stat.S_ISREG(metadata.st_mode):
-                    working_data = working_path.read_bytes()
+                metadata, raw = entry.split(b"\t", 1)
+                if commit:
+                    _, kind, oid = metadata.split()
+                    if kind != b"blob":
+                        raise ValueError("cannot scan non-blob entry")
                 else:
-                    continue
-                for match in PATTERN.finditer(working_data):
-                    line = working_data.count(b"\n", 0, match.start()) + 1
-                    findings.add(f"{relative}:{line}")
+                    _, oid, stage = metadata.split()
+                    if stage != b"0":
+                        raise ValueError("cannot scan unmerged entry")
+                relative = raw.decode("utf-8")
+                if FORBIDDEN_FILENAMES.search(relative) or any(
+                    part.lower() in FORBIDDEN_DIRECTORIES for part in Path(relative).parts[:-1]
+                ):
+                    findings.add(f"{prefix}{relative}: forbidden secret-bearing path")
+                if oid not in matches:
+                    matches[oid] = scan_blob(batch, oid)
+                for line in matches[oid]:
+                    findings.add(f"{prefix}{relative}:{line}")
+                if commit is None:
+                    working_path = repository / relative
+                    try:
+                        metadata = working_path.lstat()
+                    except FileNotFoundError:
+                        continue
+                    if stat.S_ISLNK(metadata.st_mode):
+                        working_data = os.readlink(working_path).encode("utf-8")
+                    elif stat.S_ISREG(metadata.st_mode):
+                        working_data = working_path.read_bytes()
+                    else:
+                        continue
+                    for match in PATTERN.finditer(working_data):
+                        line = working_data.count(b"\n", 0, match.start()) + 1
+                        findings.add(f"{relative}:{line}")
+    if batch.returncode:
+        raise subprocess.CalledProcessError(batch.returncode, batch.args)
     if findings:
         print("possible committed secret detected:", file=sys.stderr)
         print("\n".join(sorted(findings)), file=sys.stderr)

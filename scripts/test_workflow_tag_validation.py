@@ -383,7 +383,12 @@ class WorkflowExecutionTests(unittest.TestCase):
                    BASE_SHA="", HEAD_SHA=head)
         result = self.run_step("Scan every proposed commit for secrets", **env)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual((self.runtime / "proposed-commits").read_text().splitlines(), [head])
+        # An empty range must still check the selected head.
+        self.write(".env", "EXAMPLE=placeholder\n")
+        forbidden = self.commit("fix: add a forbidden path")
+        result = self.run_step("Scan every proposed commit for secrets", **{**env, "BASE_SHA": forbidden, "HEAD_SHA": forbidden})
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(".env", result.stderr)
         self.write("payload.txt", "invalid intermediate message\n")
         self.commit("not conventional")
         self.write("payload.txt", "final branch payload\n")
