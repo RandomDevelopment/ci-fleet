@@ -23,8 +23,8 @@ CONTROLLER_CONFIG, RUNNER_CONFIG, CONTROLLER_ROOT, RUNNER_ROOT = (
 )
 
 
-def functions(*names):
-    return "\n".join(re.search(r"^" + name + r"\(\) \{.*?^\}", SOURCE, re.M | re.S).group() for name in names)
+def functions(*names, source=SOURCE):
+    return "\n".join(re.search(r"^" + name + r"\(\) \{.*?^\}", source, re.M | re.S).group() for name in names)
 
 
 class LifecycleTests(unittest.TestCase):
@@ -723,13 +723,12 @@ log_json() {{ :; }}
 
     def test_cross_ref_fixture_activates_the_captured_runtime_before_relabeling_sources(self):
         fixture = (ROOT / "scripts/test-install-worker-controller.sh").read_text()
-        activate = re.search(r"^activate_cross_ref_incumbent\(\) \{.*?^\}", fixture, re.M | re.S).group()
-        write = re.search(r"^write_config\(\) \{.*?^\}", fixture, re.M | re.S).group()
+        setup = functions("write_config", "save_image_state", "activate_cross_ref_incumbent", source=fixture)
         fake_docker = re.search(r'^cat >"\$fake_bin/docker" <<\'EOF\'\n(.*?)^EOF$', fixture, re.M | re.S).group(1)
         self.assertEqual(len(re.findall(r"^activate_cross_ref_incumbent$", fixture, re.M)), 2)
         self.shell(("current_runtime_release", "runtime_release_for_environment", "capture_current_pointer",
                     "capture_legacy_image_ids", "load_checkpoint_images", "make_checkpoint",
-                    "portable_managed_images", "validate_candidate_config_commit"), write + "\n" + activate + r"""
+                    "portable_managed_images", "validate_candidate_config_commit"), setup + r"""
 root=$temporary/host
 tmp=$temporary
 install_root=$root/opt/ci-fleet
