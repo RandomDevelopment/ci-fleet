@@ -164,8 +164,13 @@ job_network_count=$(docker network ls -q --filter label=ci-fleet.repository | wc
 compose_container_ids=$(docker ps -aq --filter label=com.docker.compose.project) || die 'Compose container residue could not be inspected'
 proxy=ci-fleet-docker-socket-proxy-1
 proxy_required=0
-if grep -Fxq 'DOCKER_HOST=unix:///run/ci-fleet/locks/docker.sock' <<<"$controller_env"; then
-  proxy_required=1
+if grep -q '^DOCKER_HOST=' <<<"$controller_env"; then
+  endpoint=$(effective_value DOCKER_HOST)
+  case "$endpoint" in
+    unix:///run/ci-fleet/locks/docker.sock) proxy_required=1 ;;
+    unix:///var/run/docker.sock|unix:///run/docker.sock) ;;
+    *) die 'unsupported Docker endpoint' ;;
+  esac
 fi
 compose_proxy_count=0
 compose_controller_count=0
@@ -180,6 +185,8 @@ while IFS= read -r id; do
     compose_controller_count=$((compose_controller_count + 1))
   elif [[ "$service" == docker-socket-proxy && "$resource_name" == "$proxy" ]]; then
     compose_proxy_count=$((compose_proxy_count + 1))
+    status=$(docker inspect --format '{{.State.Status}}' "$id") || die 'proxy state could not be inspected'
+    [[ "$status" == running ]] || die 'proxy must be running'
     health=$(docker inspect --format '{{.State.Health.Status}}' "$id") || die 'proxy health could not be inspected'
     [[ "$health" == healthy ]] || die 'proxy must be healthy'
   else

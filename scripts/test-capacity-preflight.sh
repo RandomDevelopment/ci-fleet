@@ -21,6 +21,7 @@ case "${1:-}" in
     args="$*"
     if [[ ${!#} == proxy-* ]]; then
       FAKE_COMPOSE_SERVICE=docker-socket-proxy
+      FAKE_CONTROLLER_STATE=${FAKE_PROXY_STATE:-running}
       FAKE_COMPOSE_CONTAINER_NAME=${FAKE_PROXY_NAME:-ci-fleet-docker-socket-proxy-1}
     fi
     if [[ "$args" == *'.State.Health.Status'* ]]; then
@@ -196,6 +197,9 @@ FAKE_PROXIES=0 FAKE_DOCKER_HOST=unix:///var/run/docker.sock expect_success "${ga
 FAKE_PROXIES=0 expect_failure 'proxy count' "${gate[@]}"
 FAKE_PROXIES=2 expect_failure 'proxy count' "${gate[@]}"
 FAKE_PROXY_NAME=rogue expect_failure 'unexpected Compose container' "${gate[@]}"
+FAKE_PROXY_STATE=paused expect_failure "proxy must be running" "${gate[@]}"
+FAKE_PROXIES=0 FAKE_DOCKER_HOST=tcp://example.invalid expect_failure "unsupported Docker endpoint" "${gate[@]}"
+FAKE_DOCKER_HOST=$'unix:///run/ci-fleet/locks/docker.sock\nDOCKER_HOST=unix:///var/run/docker.sock' expect_failure "DOCKER_HOST must occur exactly once" "${gate[@]}"
 FAKE_PROXY_HEALTH=unhealthy expect_failure 'proxy must be healthy' "${gate[@]}"
 FAIL_RUNNING_LIST=1 expect_failure 'running containers could not be inspected' "${gate[@]}"
 
