@@ -717,7 +717,13 @@ class HealthTests(unittest.TestCase):
                     for timestamp in range(2_000_030, 2_000_271, 30):
                         self.assertTrue(health.record_capacity(history, snapshot, run=run, now=timestamp, cached=True))
                         self.assertLessEqual(len(history.read_text().splitlines()), 4)
-                    self.assertGreaterEqual(len(history.read_text().splitlines()), 3)
+                    rows = history.read_text().splitlines()
+                    self.assertGreaterEqual(len(rows), 3)
+                    history.write_text("\n".join([*rows, "bad", *rows]) + "\n")
+                    with patch.object(Path, "read_text", side_effect=AssertionError("read the whole history")):
+                        retained, dirty = health._capacity_state(history, 2_000_270)
+                    self.assertTrue(dirty)
+                    self.assertEqual(retained, [json.loads(row) for row in (rows * 2)[-4:]])
 
     def test_capacity_failure_survives_success_until_health_report(self) -> None:
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"CI_FLEET_TESTING": "1", "CI_FLEET_ROOT_PREFIX": directory, "CI_FLEET_HEALTH_SUPPRESS_DELIVERY": "1"}):

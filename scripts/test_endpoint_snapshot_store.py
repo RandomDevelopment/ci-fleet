@@ -145,6 +145,9 @@ class SnapshotStoreTests(unittest.TestCase):
 
     def test_read_limits_size_and_growth_after_metadata(self) -> None:
         source = self.root / "source.json"
+        payload = bytes(range(256)) * 513
+        self.write(source, payload)
+        self.assertEqual(store.read_bytes(source, max_bytes=len(payload)), payload)
         self.write(source, b"12345")
         self.assert_error("too_large", store.read_bytes, source, max_bytes=4)
         self.write(source, b"1")
