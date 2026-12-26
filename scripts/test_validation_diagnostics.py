@@ -88,6 +88,9 @@ class ShellDiagnosticsTests(unittest.TestCase):
         tracked_scripts = os.fsdecode(subprocess.check_output(
             ['git', 'ls-files', '-z', '--', '*.sh'], cwd=ROOT, env=git_env)).split('\0')[:-1]
         tracked_scripts.append(os.fsdecode(b'-script with spaces\\and\na newline\r\xff.sh'))
+        tracked_python = os.fsdecode(subprocess.check_output(
+            ['git', 'ls-files', '-z', '--', '*.py'], cwd=ROOT, env=git_env)).split('\0')[:-1]
+        tracked_python.append(os.fsdecode(b'-module with spaces\\and\na newline\r\xff.py'))
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             subprocess.run(['git', 'init', '-q'], cwd=root, env=git_env, check=True)
@@ -95,7 +98,11 @@ class ShellDiagnosticsTests(unittest.TestCase):
                 path = root / script
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text('#!/bin/bash\nexit 0\n')
-            subprocess.run(['git', 'add', '--', '*.sh'], cwd=root, env=git_env, check=True)
+            for module in tracked_python:
+                path = root / module
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text('VALUE = 1\n')
+            subprocess.run(['git', 'add', '--', '*.sh', '*.py'], cwd=root, env=git_env, check=True)
             bin_dir = root / 'bin'; bin_dir.mkdir()
             fake = '#!/bin/bash\n[[ ${1:-} != "${FAIL_TARGET:-never-match}" ]] || exit 37\n'
             python = bin_dir / 'python3'
@@ -113,12 +120,37 @@ class ShellDiagnosticsTests(unittest.TestCase):
                     missing = [script for script in tracked_scripts
                                if f'END syntax:{script} exit=0\n' not in stderr]
                     self.assertEqual(missing, [])
-                    for command in ('python-compile', 'regressions'):
-                        self.assertIn('BEGIN ' + command + '\n', stderr)
-                        self.assertIn('END ' + command + ' exit=0', stderr)
+                    missing_python = [module for module in tracked_python
+                                      if f'END python-compile:{module} exit=0\n' not in stderr]
+                    self.assertEqual(missing_python, [])
+                    self.assertIn('scripts/check_doc_links.py', tracked_python)
+                    self.assertIn('scripts/endpoint_diagnostics.py', tracked_python)
+                    self.assertIn('BEGIN regressions\n', stderr)
+                    self.assertIn('END regressions exit=0', stderr)
                 else:
                     self.assertIn('END regressions exit=37', stderr)
                     self.assertNotIn('BEGIN runner-build', stderr)
+
+    def test_python_compile_rejects_syntax_error_in_previously_omitted_file(self):
+        git_env = git_environment()
+        omitted = 'scripts/check_doc_links.py'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            subprocess.run(['git', 'init', '-q'], cwd=root, env=git_env, check=True)
+            target = root / omitted
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text('def (\n')
+            subprocess.run(['git', 'add', '--', omitted], cwd=root, env=git_env, check=True)
+            result = subprocess.run(
+                ['/bin/bash', str(ROOT / 'scripts/validate.sh'), '--quick'],
+                env=dict(git_env, CI_FLEET_VALIDATION_ROOT=str(root)),
+                capture_output=True)
+            stderr = os.fsdecode(result.stderr)
+            self.assertNotEqual(result.returncode, 0, stderr)
+            self.assertIn(f'BEGIN python-compile:{omitted}\n', stderr)
+            self.assertIn(f'END python-compile:{omitted} exit=', stderr)
+            self.assertNotIn('BEGIN regressions\n', stderr)
+            self.assertIn('SyntaxError', os.fsdecode(result.stdout) + stderr)
 
 
 class PythonDiagnosticsTests(unittest.TestCase):

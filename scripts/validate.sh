@@ -18,78 +18,11 @@ validation_command syntax-list env -u GIT_DIR -u GIT_COMMON_DIR -u GIT_WORK_TREE
   while IFS= read -r -d '' script; do
     validation_command "syntax:$script" bash -n -- "./$script"
   done
-validation_command python-compile python3 -m py_compile \
-  scripts/validation_diagnostics.py \
-  scripts/test_validation_diagnostics.py \
-  scripts/validation_resources.py \
-  scripts/test_validation_resources.py \
-  scripts/validation_tasks.py \
-  scripts/test_validation_tasks.py \
-  scripts/fixture_manifest.py \
-  scripts/test_fixture_manifest.py \
-  scripts/test_validation_images.py \
-  .github/actions/plan/plan.py \
-  .github/actions/plan/test_plan.py \
-  scripts/desired_state.py \
-  scripts/managed_image_identity.py \
-  tests/test_managed_image_identity.py \
-  scripts/apt_cache.py \
-  scripts/test_apt_cache.py \
-  scripts/test_apt_cache_e2e.py \
-  scripts/deployer_ingress_mount.py \
-  scripts/test_deployer_ingress.py \
-  scripts/bootstrap-github-callback.py \
-  scripts/fixtures/fake-bootstrap-curl.py \
-  scripts/verify_config_approval.py \
-  scripts/test_config_approval.py \
-  scripts/local_validation_executor.py \
-  scripts/test_local_validation_executor.py \
-  scripts/cleanup_networks.py \
-  scripts/cleanup_storage.py \
-  scripts/test_cleanup_storage.py \
-  scripts/test_proxy_memory.py \
-  scripts/health.py \
-  scripts/disk_admission_sample.py \
-  scripts/test_disk_admission_sample.py \
-  scripts/endpoint_snapshot.py \
-  scripts/endpoint_jobs.py \
-  scripts/test_endpoint_jobs.py \
-  scripts/endpoint_snapshot_sources.py \
-  scripts/endpoint_snapshot_store.py \
-  scripts/test_endpoint_snapshot.py \
-  scripts/test_endpoint_snapshot_sources.py \
-  scripts/test_endpoint_snapshot_store.py \
-  scripts/endpoint_ui.py \
-  scripts/observer_http.py \
-  scripts/tester_snapshot.py \
-  scripts/tester_observer.py \
-  scripts/test_tester_observer.py \
-  scripts/deployer_observer.py \
-  scripts/deployer_snapshot.py \
-  scripts/test_deployer_observer.py \
-  scripts/run_worker_observer.py \
-  scripts/install_worker_observer.py \
-  scripts/endpoint_views.py \
-  scripts/test_endpoint_ui.py \
-  scripts/status_auth.py \
-  scripts/status_receiver.py \
-  scripts/fleet_overview.py \
-  scripts/test_fleet_overview.py \
-  scripts/scan_committed_secrets.py \
-  scripts/update_actions_runner.py \
-  scripts/test_desired_state.py \
-  scripts/test_cleanup_networks.py \
-  scripts/test_apply_docker_network_policy.py \
-  scripts/test_remote_reconcile.py \
-  scripts/explicit_recovery.py \
-  scripts/test_explicit_recovery.py \
-  scripts/test_health.py \
-  scripts/observe_admission.py \
-  scripts/reliability.py \
-  scripts/test_observe_admission.py \
-  scripts/test_status_receiver.py \
-  scripts/test_quickstart.py \
-  scripts/test_update_actions_runner.py
+validation_command python-compile-list env -u GIT_DIR -u GIT_COMMON_DIR -u GIT_WORK_TREE -u GIT_INDEX_FILE \
+  git ls-files -z -- '*.py' |
+  while IFS= read -r -d '' source; do
+    validation_command "python-compile:$source" python3 -m py_compile -- "./$source"
+  done
 task_args=(--root "$repo_root")
 if [[ -n ${CI_FLEET_TASK_OUTPUT:-} ]]; then task_args+=(--output "$CI_FLEET_TASK_OUTPUT"); fi
 if [[ -n ${CI_FLEET_TASK_RESUME:-} ]]; then task_args+=(--resume-from "$CI_FLEET_TASK_RESUME"); fi
