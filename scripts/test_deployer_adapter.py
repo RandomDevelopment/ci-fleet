@@ -111,9 +111,12 @@ class Containment(unittest.TestCase):
                    ['no-new-privileges', 'seccomp={"defaultAction":1,"defaultAction":2}'],
                    ['no-new-privileges', 'seccomp={"value":NaN}'], ['no-new-privileges', 'seccomp=[]'],
                    ['no-new-privileges', None])
+        body = copy.deepcopy(self.body)
+        body['User'] = '1000'
+        body['HostConfig']['SecurityOpt'] = ['no-new-privileges', encoded]
+        self.policy.authorize('POST', '/containers/create?name=ci-fleet-deploy-example-browser', json.dumps(body).encode())
         for options in invalid:
             with self.subTest(options=options), self.assertRaises(ValueError):
-                body = copy.deepcopy(self.body)
                 body['HostConfig']['SecurityOpt'] = options
                 self.policy.authorize('POST', '/containers/create?name=ci-fleet-deploy-example-browser', json.dumps(body).encode())
 
@@ -172,6 +175,8 @@ class Containment(unittest.TestCase):
         self.backend.resources['networks', self.network]['Labels'] = {}
         with self.assertRaises(ValueError):
             self.policy.container(self.body)
+        self.backend.resources['networks', self.network]['Labels'] = self.policy.labels
+        self.policy.container(self.body)
         for endpoint in ({'another-network': {}}, {self.network: {'Aliases': ['other-app']}}):
             with self.subTest(endpoint=endpoint), self.assertRaises(ValueError):
                 self.policy.container(dict(self.body, NetworkingConfig={'EndpointsConfig': endpoint}))
@@ -554,7 +559,7 @@ class Containment(unittest.TestCase):
         installer = Path(__file__).with_name('install-deployer.sh')
         functions = ''.join(subprocess.check_output(['sed', '-n', f'/^{name}() {{$/,/^}}$/p',
                                                      str(installer)], text=True)
-                            for name in ('acquire_lock', 'recover_adapter_guard',
+                            for name in ('acquire_role_lock', 'acquire_lock', 'recover_adapter_guard',
                                          'recover_interrupted_transaction', 'retire_adapter_guard'))
         shell = functions + r'''
 block() { printf '%s\n' "$*" >&2; exit 42; }
@@ -619,7 +624,7 @@ acquire_lock
                         if uncertain:
                             adapter.durable_file(journal / 'docker-uncertain', b'uncertain\n')
                     result_file = root / 'result'
-                    result = subprocess.run(['bash', '-c', shell], capture_output=True, text=True,
+                    result = subprocess.run(['bash', '-ec', shell], capture_output=True, text=True,
                                             env=dict(os.environ, transaction_root=str(transactions),
                                                      state_root=str(store), expected_uid=str(os.getuid()),
                                                      repo_root=str(installer.parent.parent),
@@ -988,7 +993,10 @@ with patch.object(a.subprocess,'run',side_effect=application):
                 thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
                 thread.start()
                 try:
-                    for body in (b'{"Labels":null}', b'{"Labels":[]}'):
+                    network = {'Name': self.network, 'Internal': True, 'Labels': self.policy.labels}
+                    self.policy.authorize('POST', '/networks/create', json.dumps(network).encode())
+                    for labels in (None, []):
+                        body = json.dumps(dict(network, Labels=labels)).encode()
                         connection = adapter.UnixConnection(path, rootless=False)
                         connection.request('POST', '/networks/create', body)
                         response = connection.getresponse()
