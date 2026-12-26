@@ -712,7 +712,7 @@ class StorageTests(unittest.TestCase):
             if args[:2] == ("volume", "ls"):
                 return "owned\nunowned"
             if args[:2] == ("volume", "inspect"):
-                return json.dumps([{"Labels": labels if args[2] == "owned" else {}}])
+                return json.dumps([{"Labels": labels if args[2] == "owned" else {cleanup.PREFIX + "expires-at": "1"}}])
             self.assertIn("volume=owned", args)
             return "stopped-container"
         with patch.object(cleanup.coordination, "docker", side_effect=docker), patch.object(cleanup, "mutate") as mutate, redirect_stdout(io.StringIO()):
