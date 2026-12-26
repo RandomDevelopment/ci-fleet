@@ -14,7 +14,7 @@ import sys
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 import cleanup_storage as cleanup
 import health
@@ -697,26 +697,23 @@ class StorageTests(unittest.TestCase):
         self.assertLessEqual(clock[0] - 100, 5)
         opener.open.assert_called_once()
 
-    def test_only_exited_expired_containers_are_removed(self):
+    def test_expired_containers_require_inactive_state(self):
+        labels = {cleanup.PREFIX + "managed": "true", cleanup.PREFIX + "instance": "fixture", cleanup.PREFIX + "expires-at": "1"}
+        states = ("created", "exited", "dead", "running", "paused", "restarting", "unknown")
         accounting = usage()
-        accounting["Containers"] = [{"Id": "expired", "State": "exited", "Labels": {
-            cleanup.PREFIX + "managed": "true", cleanup.PREFIX + "instance": "fixture", cleanup.PREFIX + "expires-at": "1"}}]
-        with patch.object(cleanup.coordination, "docker", return_value=""), \
-             patch.object(cleanup, "mutate") as mutate, redirect_stdout(io.StringIO()):
-            cleanup.cleanup_expired(apply=True, instance="fixture", usage=accounting)
-        mutate.assert_called_once_with("rm", "expired", timeout=30)
-        accounting["Containers"][0]["State"] = "running"
+        accounting["Containers"] = [{"Id": state, "State": state, "Labels": labels} for state in states]
         with patch.object(cleanup.coordination, "docker", return_value=""), patch.object(cleanup, "mutate") as mutate, redirect_stdout(io.StringIO()):
             cleanup.cleanup_expired(apply=True, instance="fixture", usage=accounting)
-        mutate.assert_not_called()
+        self.assertCountEqual(mutate.call_args_list, [call("rm", state, timeout=30) for state in ("created", "exited", "dead")])
 
     def test_referenced_and_unowned_volumes_survive(self):
         labels = {cleanup.PREFIX + "managed": "true", cleanup.PREFIX + "instance": "fixture", cleanup.PREFIX + "expires-at": "1"}
         def docker(*args):
             if args[:2] == ("volume", "ls"):
-                return "owned"
+                return "owned\nunowned"
             if args[:2] == ("volume", "inspect"):
-                return json.dumps([{"Labels": labels}])
+                return json.dumps([{"Labels": labels if args[2] == "owned" else {}}])
+            self.assertIn("volume=owned", args)
             return "stopped-container"
         with patch.object(cleanup.coordination, "docker", side_effect=docker), patch.object(cleanup, "mutate") as mutate, redirect_stdout(io.StringIO()):
             cleanup.cleanup_expired(apply=True, instance="fixture", usage={"Containers": []})

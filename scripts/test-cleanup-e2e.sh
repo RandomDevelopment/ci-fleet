@@ -25,35 +25,42 @@ for outcome in success failure cancellation timeout; do
   network=$(docker network create "${labels[@]}" "$instance-$outcome")
   volume=$(docker volume create "${labels[@]}" "$instance-$outcome")
   # The client can disappear without teardown. The task has its own finite lifetime.
-  duration=0
-  command='exit 0'
-  if [[ "$outcome" == failure ]]; then command='exit 1'; fi
-  if [[ "$outcome" == cancellation || "$outcome" == timeout ]]; then
-    duration=2
-    command='sleep 2'
-  fi
+  case "$outcome" in
+    success) command='exit 0'; expected=0 ;;
+    failure) command='exit 1'; expected=1 ;;
+    cancellation) command='exec sleep 30'; expected=137 ;;
+    timeout) command='exec timeout 1 sleep 30'; expected=124 ;;
+  esac
   container=$(docker create "${labels[@]}" --network "$network" --mount "type=volume,src=$volume,dst=/fixture" --volume /uncertain \
     --entrypoint /bin/bash "$image" -c "$command")
   uncertain=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/uncertain"}}{{.Name}}{{end}}{{end}}' "$container")
   uncertain_volumes+=("$uncertain")
-  if [[ "$duration" == 0 ]]; then
-    docker start "$container" >/dev/null
-    docker wait "$container" >/dev/null
-  else
+  if [[ "$outcome" == cancellation ]]; then
     docker start --attach "$container" >"$temporary/client.log" 2>&1 &
     client=$!
     for _ in {1..100}; do
-      if [[ $(docker inspect --format '{{.State.Running}}' "$container") == true ]]; then break; fi
+      running=$(docker inspect --format '{{.State.Running}}' "$container")
+      if [[ "$running" == true ]]; then break; fi
       sleep 0.01
     done
-    if [[ "$outcome" == cancellation ]]; then kill -KILL "$client"; else kill -TERM "$client"; fi
-    wait "$client" 2>/dev/null || true
-    docker wait "$container" >/dev/null
+    [[ "$running" == true ]]
+    kill -KILL "$client"
+    client_status=0
+    wait "$client" 2>/dev/null || client_status=$?
+    [[ "$client_status" == 137 ]]
+    docker kill "$container" >/dev/null
+  else
+    docker start "$container" >/dev/null
   fi
+  status=$(docker wait "$container")
+  [[ "$status" == "$expected" ]] || { echo "ERROR $outcome exited $status, expected $expected" >&2; exit 1; }
   CI_FLEET_ROOT_PREFIX="$temporary" "$repo_root/scripts/cleanup.sh" --instance "$instance" >"$temporary/dry-run.log"
   docker inspect "$container" >/dev/null
   CI_FLEET_ROOT_PREFIX="$temporary" "$repo_root/scripts/cleanup.sh" --apply --instance "$instance" >"$temporary/apply.log"
-  if docker inspect "$container" >/dev/null 2>&1 || docker volume inspect "$volume" >/dev/null 2>&1 || docker network inspect "$network" >/dev/null 2>&1; then
+  containers=$(docker ps -aq --filter "id=$container")
+  volumes=$(docker volume ls -q --filter "name=^$volume$")
+  networks=$(docker network ls -q --filter "id=$network")
+  if [[ -n "$containers$volumes$networks" ]]; then
     cat "$temporary/apply.log"
     echo "ERROR host cleanup left $outcome fixture resources" >&2
     exit 1

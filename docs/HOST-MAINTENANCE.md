@@ -217,7 +217,8 @@ concurrency-safe lifecycle contract. A forged label or terminal run alone is
 insufficient.
 
 Inert validation includes real Docker fixtures after success, failure, client
-cancellation, and client termination with no project teardown. Host cleanup must
+cancellation, and an elapsed task timeout with no project teardown. The fixture
+checks the client and container exit codes before cleanup. Host cleanup must
 remove only those expired inactive fixtures and leave no container, network, or
 volume residue. Unit coverage separately checks age, rollback protection, pass
 limits, uncertain requests, and reported terminal attempts.
