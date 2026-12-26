@@ -256,6 +256,28 @@ python3 scripts/validate_commits.py --message - <<< 'feat: local example'
 python3 scripts/validate_commits.py --version 0.1.0
 ```
 
+For a focused controller run, use a private, disk-backed temporary directory.
+The proxy rejects uploads on tmpfs and ramfs. When running as root, the disk
+admission test creates its fixture in the checkout. Every directory in that
+path must be root-owned and must deny group and other writes. The job history
+tests check the temporary path in the same way, with one exception. They allow
+a root-owned `/tmp` with the sticky bit set. That exception does not extend to
+`/var/tmp` or to the checkout.
+
+On a disposable worker with a protected, disk-backed home, run this from the
+repository root with the controller Go toolchain. Keep the temporary path short
+to stay within the Unix socket path limit.
+
+```bash
+(
+  set -e
+  scratch=$(mktemp -d "$HOME/go.XXXXXXXX")
+  trap 'rm -rf -- "$scratch"' EXIT
+  cd controller
+  TMPDIR="$scratch" go test ./...
+)
+```
+
 The complete validation command and evidence contract are documented in
 [local validation](LOCAL-VALIDATION.md). Local execution needs no Actions event,
 `gh`, hosted allowance or Actions API. The current required check remains active
