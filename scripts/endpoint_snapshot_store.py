@@ -6,6 +6,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 import errno
 import fcntl
+import io
 import json
 import math
 import os
@@ -101,14 +102,14 @@ def _read_at(directory_fd: int, name: str, *, modes: tuple[int, ...], max_bytes:
             _no_acl(descriptor, "unsafe_file")
         _require((before.st_dev, before.st_ino) == (actual.st_dev, actual.st_ino), "unsafe_file")
         deadline = time.monotonic() + READ_TIMEOUT_SECONDS
-        value = bytearray()
+        value = io.BytesIO()
         while True:
             _require(time.monotonic() <= deadline, "io")
-            block = os.read(descriptor, min(65536, max_bytes + 1 - len(value)))
+            block = os.read(descriptor, min(65536, max_bytes + 1 - value.tell()))
             if not block:
-                return bytes(value)
-            value.extend(block)
-            _require(len(value) <= max_bytes, "too_large")
+                return value.getvalue()
+            value.write(block)
+            _require(value.tell() <= max_bytes, "too_large")
     finally:
         os.close(descriptor)
 

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import argparse
 import fcntl
+from collections import deque
 from contextlib import contextmanager
 import math
 import http.client
@@ -905,7 +906,7 @@ def _capacity_state(path: Path, timestamp: int, *, create: bool = False) -> tupl
     expected_owner = os.getuid() if os.environ.get("CI_FLEET_TESTING") == "1" else 0
     if not _capacity_directory(path, create=create):
         return [], False
-    retained = []
+    retained = deque(maxlen=CAPACITY_COMPACT_SAMPLES)
     dirty = False
     try:
         info = path.lstat()
@@ -914,26 +915,24 @@ def _capacity_state(path: Path, timestamp: int, *, create: bool = False) -> tupl
     if info is not None:
         if not stat.S_ISREG(info.st_mode) or info.st_uid != expected_owner or stat.S_IMODE(info.st_mode) != 0o600:
             raise ValueError("capacity history must be root-owned mode 0600")
-        for line in path.read_text().splitlines():
-            try:
-                previous = json.loads(line)
-                observed_at = max(timestamp, previous["timestamp"]) if isinstance(previous, dict) and type(previous.get("timestamp")) is int else timestamp
-                if _sample_values(previous, observed_at, retention_seconds=CAPACITY_RETENTION_SECONDS) is not None:
-                    retained.append(previous)
-                else:
+        with path.open(encoding="utf-8") as stream:
+            for line in stream:
+                try:
+                    previous = json.loads(line)
+                    observed_at = max(timestamp, previous["timestamp"]) if isinstance(previous, dict) and type(previous.get("timestamp")) is int else timestamp
+                    if _sample_values(previous, observed_at, retention_seconds=CAPACITY_RETENTION_SECONDS) is not None:
+                        retained.append(previous)
+                    else:
+                        dirty = True
+                except (KeyError, TypeError, ValueError, json.JSONDecodeError):
                     dirty = True
-            except (KeyError, TypeError, ValueError, json.JSONDecodeError):
-                dirty = True
-                continue
-    if len(retained) >= CAPACITY_COMPACT_SAMPLES:
-        retained = retained[-CAPACITY_COMPACT_SAMPLES:]
-        dirty = True
-    return retained, dirty
+    return list(retained), dirty or len(retained) == CAPACITY_COMPACT_SAMPLES
 
 
 def _write_capacity(path: Path, samples: list[dict[str, Any]]) -> None:
     temporary = path.with_suffix(".tmp")
-    temporary.write_text("".join(json.dumps(value, separators=(",", ":"), sort_keys=True) + "\n" for value in samples))
+    with temporary.open("w", encoding="utf-8") as stream:
+        stream.writelines(json.dumps(value, separators=(",", ":"), sort_keys=True) + "\n" for value in samples)
     os.chmod(temporary, 0o600)
     temporary.replace(path)
 
