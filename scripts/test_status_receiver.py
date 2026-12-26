@@ -8,6 +8,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest.mock import Mock, patch
 import urllib.error
 import urllib.request
 from pathlib import Path
@@ -138,14 +139,27 @@ class StatusReceiverTests(unittest.TestCase):
             finally:
                 finished.set()
 
-        self.receiver._write_lock.acquire()
+        entered = threading.Event()
+        lock = self.receiver._write_lock
+
+        class ObservedLock:
+            def __enter__(self):
+                entered.set()
+                lock.acquire()
+
+            def __exit__(self, *args):
+                lock.release()
+
+        self.receiver._write_lock = ObservedLock()
+        lock.acquire()
         thread = threading.Thread(target=submit)
         thread.start()
         try:
-            self.assertFalse(finished.wait(0.05))
+            self.assertTrue(entered.wait(2))
+            self.assertFalse(finished.is_set())
         finally:
-            self.receiver._write_lock.release()
-        thread.join()
+            lock.release()
+            thread.join()
         self.assertEqual(errors, [])
 
     def test_concurrent_duplicate_reports_allow_one_success(self) -> None:
@@ -585,22 +599,30 @@ class StatusReceiverTests(unittest.TestCase):
         server = status_receiver.create_server("127.0.0.1", 0, self.receiver)
         self.addCleanup(server.server_close)
         self.assertEqual((server.max_requests, server.request_timeout), (32, 15))
-        for _ in range(server.max_requests):
-            self.assertTrue(server._slots.acquire(blocking=False))
-        self.assertFalse(server._slots.acquire(blocking=False))
-        for _ in range(server.max_requests):
-            server._slots.release()
+        # Hold dispatched requests at the thread boundary until the server is full.
+        requests = [Mock() for _ in range(server.max_requests)]
+        address = ("127.0.0.1", 1)
+        with patch.object(status_receiver.http.server.ThreadingHTTPServer, "process_request") as dispatch, \
+             patch.object(threading, "Timer") as timer, patch.object(server, "finish_request"):
+            for request in requests:
+                server.process_request(request, address)
+            self.assertEqual(dispatch.call_count, server.max_requests)
+            overflow = Mock()
+            server.process_request(overflow, address)
+            overflow.close.assert_called_once_with()
+            self.assertEqual(dispatch.call_count, server.max_requests)
 
-        expired = threading.Event()
-        class SlowRequest:
-            def shutdown(self, how: int) -> None:
-                self.how = how
-                expired.set()
-        request = SlowRequest()
-        timer = threading.Timer(0.01, server._expire_request, (request,))
-        timer.start()
-        self.assertTrue(expired.wait(1))
-        self.assertEqual(request.how, status_receiver.socket.SHUT_RDWR)
+            interval, expire, args = timer.call_args.args
+            self.assertEqual(interval, server.request_timeout)
+            timer.return_value.start.assert_called()
+            expire(*args)
+            requests[-1].shutdown.assert_called_once_with(status_receiver.socket.SHUT_RDWR)
+            for request in reversed(requests):
+                server.process_request_thread(request, address)
+            self.assertEqual(timer.return_value.cancel.call_count, server.max_requests)
+            server.process_request(overflow, address)
+            dispatch.assert_called_with(overflow, address)
+            server.process_request_thread(overflow, address)
 
         if status_receiver.socket.has_ipv6:
             ipv6 = status_receiver.create_server("::1", 0, self.receiver)

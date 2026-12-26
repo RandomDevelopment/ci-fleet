@@ -262,11 +262,11 @@ class SnapshotTests(unittest.TestCase):
 
     def test_publisher_preserves_incumbent_during_clock_rollback(self):
         previous = self.build()
-        with patch.object(snapshot, 'publication_lock'), \
+        with tempfile.TemporaryDirectory() as root, patch.object(snapshot, 'publication_lock'), \
              patch.object(snapshot, 'read_endpoint', return_value=previous), \
              patch.object(snapshot, 'collect_documents', return_value=(documents(), {})), \
              patch.object(snapshot, 'publish_endpoint') as publish:
-            self.assert_snapshot_error(lambda: snapshot.publish(CONTROLLER, observer_gid=1, now=NOW - 5),
+            self.assert_snapshot_error(lambda: snapshot.publish(CONTROLLER, root=Path(root), observer_gid=1, now=NOW - 5),
                                        'clock_uncertain')
             publish.assert_not_called()
         value = self.build(previous=previous, now=NOW + 1)

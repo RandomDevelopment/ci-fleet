@@ -415,7 +415,7 @@ class HealthTests(unittest.TestCase):
     def test_status_report_publishes_all_measured_network_states_without_addresses(self) -> None:
         for state in ("healthy", "warning", "critical"):
             with self.subTest(state=state):
-                snapshot = {**healthy_snapshot(), "docker_network_headroom": {"configured": 16, "used": 2, "free": 14, "reserve": 1, "legacy": 1, "state": state}}
+                snapshot = {**healthy_snapshot(), "docker_network_headroom": {"configured": 16, "used": 2, "free": 14, "reserve": 1, "legacy": 1, "state": state, "subnet": "198.51.100.0/28"}}
                 report = health.build_status_report(snapshot, health.evaluate(snapshot, health.Thresholds()), generated_at=1_000)
                 self.assertEqual(report["docker"]["network"], {"configured": 16, "used": 2, "free": 14, "legacy": 1})
                 self.assertNotIn("198.51.100", json.dumps(report))
