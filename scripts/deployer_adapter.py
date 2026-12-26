@@ -11,7 +11,6 @@ import errno
 import grp
 import hashlib
 import http.client
-import http.server
 import json
 import os
 import pwd
@@ -824,6 +823,8 @@ def executor_peer(connection: socket.socket, unit: str | None) -> bool:
 
 
 def handler(policy: Policy):
+    import http.server
+
     class Handler(http.server.BaseHTTPRequestHandler):
         def log_message(self, *_args):
             pass

@@ -4,6 +4,7 @@ import base64
 import copy
 import errno
 import hashlib
+import http.server
 import json
 import os
 from pathlib import Path
@@ -1594,7 +1595,7 @@ class RollbackExclusiveStop(unittest.TestCase):
 
             # Serve over a real local Unix socket for full end-to-end HTTP verification.
             sock_path = str(root / 'docker.sock')
-            class DockerHandler(adapter.http.server.BaseHTTPRequestHandler):
+            class DockerHandler(http.server.BaseHTTPRequestHandler):
                 def log_message(self, *_):
                     pass
                 def do_GET(self):
