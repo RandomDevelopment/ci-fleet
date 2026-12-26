@@ -62,6 +62,37 @@ sync_observer() {{ :; }}
             result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=os.environ | {"PYTHONDONTWRITEBYTECODE": "1"})
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
+    def test_failed_inventory_cannot_prove_absence_or_authorize_removal(self):
+        self.shell(("controller_status", "try_drain_current", "managed_runner_count",
+                    "remove_inactive_managed_runners"), r"""
+controller_id=fixture
+docker() {
+  case $1 in
+    inspect) return 17 ;;
+    ps)
+      if [[ $* == *name=* ]]; then
+        case $inventory in
+          failed) return 17 ;;
+          present) echo controller ;;
+          absent) return 0 ;;
+        esac
+      elif [[ $* == *--all* ]]; then
+        echo partial
+        return 17
+      fi ;;
+    rm) touch "$temporary/removed" ;;
+  esac
+}
+for inventory in failed present; do
+  if try_drain_current; then exit 1; fi
+  [[ $drain_error == *'controller status'* ]]
+done
+inventory=absent
+try_drain_current
+if remove_inactive_managed_runners; then exit 1; fi
+[[ ! -e "$temporary/removed" ]]
+""")
+
     def test_runtime_capability_helpers_fail_closed(self):
         self.shell(("release_tree_digest", "runtime_release_complete"), r"""
 mkdir -p "$release_dir/"{deploy,scripts,controller,runner}
@@ -507,7 +538,7 @@ if grep -q CHECKPOINT_CREATED "$temporary/output"; then exit 1; fi
 """), portable=portable)
 
     def test_hydration_precedes_exact_drift_comparisons(self):
-        self.shell(("drift_count",), """
+        self.shell(("drift_count", "managed_runner_total_count"), """
 testing=0
 target_state=active
 hydrate_candidate_images() { printf 'hydrated\n' >"$candidate_env"; cp "$candidate_env" "$rendered_env"; chmod 600 "$rendered_env"; }
@@ -519,6 +550,13 @@ systemd_matches() { :; }
 docker_network_policy_matches() { :; }
 drift_count
 [[ $DRIFT_COUNT == 0 ]]
+target_state=drained
+controller_id=fixture
+docker() { return 17; }
+die() { exit 7; }
+status=0
+( drift_count ) || status=$?
+[[ $status == 7 ]]
 """)
 
     def test_runtime_fields_are_rendered_only(self):
@@ -1029,7 +1067,7 @@ ln -s "$releases_dir/missing/runtime" "$current_link"
 ln -s "$manager_releases/missing" "$manager_current"
 fail() { printf 'FAIL %s\n' "$*" >&2; exit 1; }
 die() { printf '%s\n' "$*" >&2; exit 7; }
-docker() { [[ $1 == inspect && -f $FAKE_DOCKER_STATE ]] && printf running; }
+docker() { [[ $1 == ps ]] || { [[ $1 == inspect && -f $FAKE_DOCKER_STATE ]] && printf running; }; }
 model_installer() (
   temporary=$(mktemp -d "$tmp/admission.XXXXXX")
   captured_current_state=''
@@ -1165,7 +1203,7 @@ docker() {
       elif [[ $3 == '{{.State.Paused}}' ]]; then printf false
       else printf '%s' "$engine_ref"; fi ;;
     'ps --all') [[ ! -f $FAKE_ALL_RUNNER_STATE ]] || printf 'managed-runner\n' ;;
-    'ps -q') ;;
+    'ps -q'|'ps -aq') ;;
     'rm managed-runner')
       if [[ -f $FAKE_FAIL_CONTAINER_RM_ONCE ]]; then rm "$FAKE_FAIL_CONTAINER_RM_ONCE"; return 43; fi
       rm -f "$FAKE_ALL_RUNNER_STATE" ;;

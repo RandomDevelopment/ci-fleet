@@ -626,7 +626,14 @@ build_managed_images() {
 }
 
 controller_status() {
-  docker inspect --format '{{.State.Status}}' "$controller_container" 2>/dev/null || true
+  local status ids
+  if status=$(docker inspect --format '{{.State.Status}}' "$controller_container" 2>/dev/null); then
+    [[ -n "$status" ]] || return 1
+    printf '%s' "$status"
+    return 0
+  fi
+  ids=$(docker ps -aq --filter "name=^/${controller_container}$") || return 1
+  [[ -z "$ids" ]]
 }
 
 current_runtime_release() {
@@ -682,11 +689,14 @@ managed_runner_total_count() {
 
 remove_inactive_managed_runners() {
   local -a containers=()
-  mapfile -t containers < <(docker ps --all -q \
+  local ids
+  ids=$(docker ps --all -q \
     --filter label=io.randomdevelopment.ci-fleet.managed=true \
     --filter label=io.randomdevelopment.ci-fleet.kind=runner \
-    --filter "label=io.randomdevelopment.ci-fleet.instance=$controller_id")
-  ((${#containers[@]} == 0)) || docker rm "${containers[@]}" >/dev/null
+    --filter "label=io.randomdevelopment.ci-fleet.instance=$controller_id") || return 1
+  [[ -n "$ids" ]] || return 0
+  mapfile -t containers <<<"$ids" || return 1
+  docker rm "${containers[@]}" >/dev/null
 }
 
 controller_environment_matches() {
@@ -727,7 +737,7 @@ controller_environment_matches() {
 
 runtime_matches() {
   local expected=$1 expected_image expected_image_ref live_image provenance status mount
-  status=$(controller_status)
+  status=$(controller_status) || return 1
   if [[ "$expected" == active ]]; then
     [[ "$status" == running ]] || return 1
     expected_image_ref=$(awk -F= '$1 == "CI_FLEET_CONTROLLER_IMAGE" {print substr($0, index($0, "=") + 1)}' "$candidate_env")
@@ -1318,7 +1328,11 @@ drift_count() {
   release_matches || { note 'DRIFT engine_release'; count=$((count + 1)); }
   state_matches || { note 'DRIFT install_state'; count=$((count + 1)); }
   runtime_matches "$target_state" || { note 'DRIFT controller_runtime'; count=$((count + 1)); }
-  if [[ "$target_state" != active && $(managed_runner_total_count) != 0 ]]; then
+  local runner_total=0
+  if [[ "$target_state" != active ]]; then
+    runner_total=$(managed_runner_total_count) || die 'could not verify managed runner inventory'
+  fi
+  if [[ "$runner_total" != 0 ]]; then
     note 'DRIFT managed_runners'
     count=$((count + 1))
   fi
@@ -1740,7 +1754,7 @@ make_checkpoint() {
   local timestamp target unit timer final_checkpoint staged_checkpoint expected_owner=0 runner_id controller_id controller_live_id='' fallback_release=${1:-} fallback_ref fallback_candidate status manager_target='' manager_ref
   capture_current_pointer
   [[ "$testing" != 1 ]] || expected_owner=$(id -u)
-  status=$(controller_status)
+  status=$(controller_status) || die 'could not verify controller status'
   if [[ -L "$manager_current" ]]; then
     if [[ "$mode" == uninstall && -z "$status" ]]; then
       manager_target=$(manager_release_from_raw_pointer || true)
@@ -1872,7 +1886,7 @@ try_drain_current() {
   local deadline remaining count old_release='' status identity container_id stopped paused=false pause_retried=false stop_retried=false force_nonterminal=${1:-false}
   local drain_env=${2:-$rendered_env} fallback_release=${3:-} shutdown_timeout=${CI_FLEET_DRAIN_TIMEOUT_SECONDS:-300}
   drain_error=
-  status=$(controller_status)
+  status=$(controller_status) || { drain_error='could not verify controller status'; return 1; }
   if [[ -n "$status" ]]; then
     old_release=$(runtime_release_for_environment "$drain_env" "$fallback_release") || {
       drain_error='cannot drain without a trusted complete source matching the incumbent engine revision'
@@ -2940,7 +2954,7 @@ perform_converge() {
   if ! docker_network_policy_matches && ! docker_daemon_config_trusted; then
     die 'failed to stage Docker network policy'
   fi
-  existing_status=$(controller_status)
+  existing_status=$(controller_status) || die 'could not verify controller status'
   if [[ "$mode" == adopt && ! -f "$rendered_env" && ! -f "$state_file" && -z "$existing_status" ]]; then
     die '--adopt requires an existing controller or configuration; use --install for a fresh host'
   fi
@@ -3154,7 +3168,7 @@ PYTHON
 perform_uninstall() {
   local candidate current_candidate='' manager_candidate='' old_release='' old_ref='' status
   load_installed_controller_identity
-  status=$(controller_status)
+  status=$(controller_status) || die 'could not verify controller status'
   if [[ -L "$current_link" ]] && raw_pointer_target_exists "$current_link"; then
     current_candidate=$(canonical_release_target_from_raw_pointer "$current_link" "$releases_dir" || true)
     [[ -n "$current_candidate" ]] || die 'current pointer is invalid; operator recovery or reinstall required'
