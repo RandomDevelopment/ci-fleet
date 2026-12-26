@@ -92,9 +92,9 @@ if [[ $1 == show ]]; then
   printf 'FragmentPath=%s/%s\nDropInPaths=%s\nNeedDaemonReload=%s\n' "${FAKE_TESTER_FRAGMENT_ROOT:-${CI_FLEET_ROOT_PREFIX:?}/etc/systemd/system}" "${*: -1}" "${FAKE_TESTER_UNIT_DROPINS:-}" "$reload"
 fi
 [[ $1 != daemon-reload || -z ${FAKE_TESTER_LOADED_POLICY_DRIFT:-} ]] || rm -f "$FAKE_TESTER_LOADED_POLICY_DRIFT"
-if [[ -n ${FAKE_TESTER_SYSTEMCTL_WAIT_READY:-} && $1 == start && " $* " != *' --no-block '* ]]; then
-  touch "$FAKE_TESTER_SYSTEMCTL_WAIT_READY"
-  while [[ ! -e ${FAKE_TESTER_SYSTEMCTL_WAIT_RELEASE:?} ]]; do sleep 0.05; done
+if [[ ${FAKE_TESTER_SYSTEMCTL_WAIT:-} == 1 && $1 == start && " $* " != *' --no-block '* ]]; then
+  printf 'ready\n' >&3
+  if ! IFS= read -r release <&4 || [[ $release != release ]]; then exit 1; fi
 fi
 if [[ $1 == daemon-reload && -n ${FAKE_TESTER_ACTIVATION_SIGNAL:-} ]]; then
   kill -s "$FAKE_TESTER_ACTIVATION_SIGNAL" "$PPID"
@@ -920,14 +920,16 @@ enable_line=$(grep -n '^systemctl enable --now ' "$tmp/events.log" | tail -1 | c
 
 validation_case tester.maintenance-probes
 # Maintenance probes release the runtime lock but retain lifecycle serialization.
-probe_ready=$tmp/probe-ready
-probe_release=$tmp/probe-release
 # Force the repair path so this test reaches the maintenance probes.
 printf '# fixture drift\n' >>"$root/etc/systemd/system/ci-fleet-tester-health.service"
-FAKE_TESTER_SYSTEMCTL_WAIT_READY=$probe_ready FAKE_TESTER_SYSTEMCTL_WAIT_RELEASE=$probe_release \
-  "$upgrade_repo/scripts/install-tester.sh" --upgrade --config /etc/ci-fleet-tester/tester.env --ref "$valid_ref" >/dev/null & probe_pid=$!
+# Keep the handshake separate from the installer's redirected standard streams.
+coproc PROBE {
+  FAKE_TESTER_SYSTEMCTL_WAIT=1 "$upgrade_repo/scripts/install-tester.sh" --upgrade \
+    --config /etc/ci-fleet-tester/tester.env --ref "$valid_ref" 3>&1 4<&0 >/dev/null
+}
+probe_pid=$!
 validation_case tester.probe-readiness-wait
-while [[ ! -e $probe_ready ]]; do kill -0 "$probe_pid" 2>/dev/null || fail 'maintenance probe fixture exited early'; done
+if ! IFS= read -r ready <&"${PROBE[0]}" || [[ $ready != ready ]]; then fail 'maintenance probe fixture exited early'; fi
 validation_case tester.probe-ready
 [[ -f $root/var/lib/ci-fleet-tester/activation-pending ]] || fail 'maintenance probes lost the activation journal'
 if "$root/opt/ci-fleet-tester/tester-runtime" --reset --environment preview-a >"$tmp/probe-reset.out" 2>&1; then fail 'direct reset bypassed an active probe journal'; fi
@@ -937,7 +939,7 @@ set +e
 timeout 2 "$installer" --check --config /etc/ci-fleet-tester/tester.env >/dev/null 2>&1
 probe_lock_rc=$?
 set -e
-touch "$probe_release"
+printf 'release\n' >&"${PROBE[1]}"
 validation_case tester.probe-completion-wait
 wait "$probe_pid"
 [[ $probe_lock_rc == 124 ]] || fail 'maintenance probe allowed another lifecycle action'
@@ -980,27 +982,26 @@ FAKE_TESTER_ROUTE_PORT=18086 "$runtime" --remove --environment rollback-env >/de
 
 validation_case tester.lifecycle-lock
 lock_file=$root/run/lock/ci-fleet-tester/runtime.lock
-lock_ready=$tmp/lock-ready
-flock "$lock_file" -c "touch '$lock_ready'; sleep 1" & lock_pid=$!
 validation_case tester.lock-readiness-wait
-while [[ ! -e $lock_ready ]]; do kill -0 "$lock_pid" 2>/dev/null || fail 'could not acquire fixture lifecycle lock'; done
+exec 6>"$lock_file"
+flock -x 6
 set +e
-timeout 0.2 "$installer" --install --config /etc/ci-fleet-tester/tester.env --ref "$ref" >/dev/null 2>&1
+timeout 0.2 "$installer" --install --config /etc/ci-fleet-tester/tester.env --ref "$ref" 6>&- >/dev/null 2>&1
 lock_rc=$?
 set -e
 [[ $lock_rc == 124 ]] || fail 'installer lifecycle mutation ignored the shared lock'
 set +e
-timeout 0.2 "$installer" --reset --environment absent >/dev/null 2>&1
+timeout 0.2 "$installer" --reset --environment absent 6>&- >/dev/null 2>&1
 reset_lock_rc=$?
 set -e
 [[ $reset_lock_rc == 124 ]] || fail 'reset resolved the active release before acquiring the lifecycle lock'
 set +e
-timeout 0.2 "$root/opt/ci-fleet-tester/tester-runtime" --inspect --environment absent >/dev/null 2>&1
+timeout 0.2 "$root/opt/ci-fleet-tester/tester-runtime" --inspect --environment absent 6>&- >/dev/null 2>&1
 launcher_lock_rc=$?
 set -e
 [[ $launcher_lock_rc == 124 ]] || fail 'stable launcher resolved the active release before acquiring the lifecycle lock'
 validation_case tester.lock-completion-wait
-wait "$lock_pid"
+exec 6>&-
 : >"$tmp/docker.log"
 validation_case tester.uninstall-guards
 if DOCKER_HOST=tcp://example.invalid:2375 "$installer" --uninstall --config /etc/ci-fleet-tester/tester.env >/dev/null 2>&1; then fail 'uninstall accepted a remote Docker selector'; fi
