@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import copy
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -1551,6 +1552,31 @@ class PolicyTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("scripts/scan_committed_secrets.py:1", result.stderr)
         self.assertIn("scripts/validate.sh:1", result.stderr)
+
+    def test_scanner_batches_blob_reads_without_losing_paths(self) -> None:
+        scanner = ROOT / "scripts" / "scan_committed_secrets.py"
+        with tempfile.TemporaryDirectory() as directory:
+            repository = Path(directory)
+            subprocess.run(["git", "init", "-q", str(repository)], check=True)
+            names = ["first", "second", "tab\tand\nnewline"]
+            for name in names:
+                (repository / name).write_bytes(b"binary\x00\n" + b"ghp_" + b"x" * 20)
+            subprocess.run(["git", "-C", str(repository), "add", "."], check=True)
+            for name in names:
+                (repository / name).unlink()
+            trace = repository / "trace"
+            result = subprocess.run([sys.executable, str(scanner), "--repository", str(repository)],
+                                    capture_output=True, text=True, env={**os.environ, "GIT_TRACE": str(trace)})
+            self.assertEqual(result.returncode, 1, result.stderr)
+            for name in names:
+                self.assertIn(f"{name}:2", result.stderr)
+            self.assertEqual(trace.read_text().count("git cat-file"), 1)
+            subprocess.run(["git", "-C", str(repository), "update-index", "--add", "--cacheinfo",
+                            "100644", "f" * 40, "missing"], check=True)
+            result = subprocess.run([sys.executable, str(scanner), "--repository", str(repository)],
+                                    capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("missing or invalid Git blob", result.stderr)
 
     def test_committed_secret_scanner_reads_symlink_blobs(self) -> None:
         scanner = ROOT / "scripts" / "scan_committed_secrets.py"

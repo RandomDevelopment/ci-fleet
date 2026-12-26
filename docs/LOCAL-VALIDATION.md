@@ -155,6 +155,10 @@ the index and config. Changing either checkout or a seed fails the stage, even
 if a Git index flag would hide the edit from `git status`. Generated regular
 Python caches are allowed within a stage and discarded before the next one.
 The commit validator, secret scanner and check plan come from the pinned policy.
+The scanner checks every path in each proposed tree and always includes the
+selected head, even for an empty range. It reads Git blobs through one batch
+process per range and reuses matching line numbers for identical blob IDs.
+It discards those results after each invocation.
 Failure diagnostics identify up to three changed relative paths and whether their
 type, mode or contents changed. They never include file contents or symlink targets.
 
