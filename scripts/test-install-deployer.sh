@@ -1140,8 +1140,11 @@ rm -rf "$retained_release"
 compgen -G "$root/var/lib/ci-fleet-deployer/.policy-check.*" >/dev/null && fail 'policy-check snapshot leaked before drifted-health regression'
 export FAKE_ADAPTER_FAIL=$tmp/fail-adapter-health
 printf 'health\n' >"$FAKE_ADAPTER_FAIL"
-expect_failure 'active deployer health check failed' "$installer" --check --config "$config" >/dev/null
-expect_failure 'active deployer health check failed' "$installer" --check --config "$config" >/dev/null
+for attempt in 1 2; do
+  snapshot_log=$tmp/health-policy-$attempt
+  FAKE_ADAPTER_RECORD_CONFIG=$snapshot_log expect_failure 'active deployer health check failed' "$installer" --repair --config "$config" >/dev/null
+  [[ $(<"$snapshot_log") == "$root/var/lib/ci-fleet-deployer/.policy-check."* ]] || fail 'health did not receive a policy snapshot'
+done
 unset FAKE_ADAPTER_FAIL; rm "$tmp/fail-adapter-health"
 compgen -G "$root/var/lib/ci-fleet-deployer/.policy-check.*" >/dev/null && fail 'failed health validation leaked policy-check snapshots'
 expect_success "$installer" --check --config "$config" >/dev/null
@@ -1599,13 +1602,17 @@ printf '%s\n' "$(readlink "$root/opt/ci-fleet-deployer/current")" >"$recovery_tr
 printf 'rollback\n' >"$recovery_transaction/kind"; chmod 0600 "$recovery_transaction/kind"
 install -m 0600 /dev/null "$recovery_transaction/application-rollback-committed"
 cp "$adapter" "$tmp/adapter.saved"
+cp "$config" "$tmp/candidate.saved"
 printf '# drifted\n' >>"$adapter"
+# Keep the candidate valid while the committed policy still pins the original adapter.
+sed -i "s/^ADAPTER_SHA256=.*/ADAPTER_SHA256=$(sha256sum "$adapter" | cut -d' ' -f1)/" "$config"
 if [[ -f "$root/var/lib/ci-fleet-deployer/last-known-good.json" ]]; then lkg_before_finalize=$(sha256sum "$root/var/lib/ci-fleet-deployer/last-known-good.json"); else lkg_before_finalize=absent; fi
-expect_failure 'adapter digest does not match the protected regular file' "$installer" --repair --config "$config" >/dev/null
+expect_failure 'could not finalize committed rollback' "$installer" --repair --config "$config" >/dev/null
 [[ -d "$recovery_transaction" ]] || fail 'failed finalize discarded its recovery transaction'
 lkg_after_finalize=absent; [[ ! -f "$root/var/lib/ci-fleet-deployer/last-known-good.json" ]] || lkg_after_finalize=$(sha256sum "$root/var/lib/ci-fleet-deployer/last-known-good.json")
 [[ $lkg_before_finalize == "$lkg_after_finalize" ]] || fail 'failed finalize deleted the retained rollback pair'
 cat "$tmp/adapter.saved" >"$adapter"
+cat "$tmp/candidate.saved" >"$config"
 expect_success "$installer" --repair --config "$config" >/dev/null
 expect_success "$installer" --repair --config "$config" >/dev/null
 expect_success "$installer" --check --config "$config" >/dev/null
@@ -1746,6 +1753,7 @@ grep -Fq 'rollback_available=no' <<<"$available_check" || fail 'drifted retained
 chmod 0600 "$root/var/lib/ci-fleet-deployer/last-known-good.json"
 available_check=$(expect_success "$installer" --check --config "$config")
 grep -Fq 'rollback_available=yes' <<<"$available_check" || fail 'valid retained pair was not reported rollback_available=yes'
+cp "$root/var/lib/ci-fleet-deployer/last-known-good-policy.conf" "$tmp/lkg-policy-release.saved"
 python3 - "$root/var/lib/ci-fleet-deployer/last-known-good-policy.conf" <<'PY'
 from pathlib import Path
 import sys
@@ -1753,10 +1761,11 @@ p=Path(sys.argv[1]); p.write_text(p.read_text().replace('ADAPTER_SHA256=', 'ADAP
 PY
 available_check=$(expect_success "$installer" --check --config "$config")
 grep -Fq 'rollback_available=no' <<<"$available_check" || fail 'digest-mismatched retained adapter still reported rollback_available=yes'
-install -m 0600 "$tmp/lkg-policy.saved" "$root/var/lib/ci-fleet-deployer/last-known-good-policy.conf" 2>/dev/null || true
+install -m 0600 "$tmp/lkg-policy-release.saved" "$root/var/lib/ci-fleet-deployer/last-known-good-policy.conf"
+available_check=$(expect_success "$installer" --check --config "$config")
+grep -Fq 'rollback_available=yes' <<<"$available_check" || fail 'retained adapter digest was not restored'
 # A retained pair whose release is missing must report rollback_available=no.
 missing_core=cccccccccccccccccccccccccccccccccccccccc
-cp "$root/var/lib/ci-fleet-deployer/last-known-good-policy.conf" "$tmp/lkg-policy-release.saved"
 cp "$root/var/lib/ci-fleet-deployer/last-known-good.json" "$tmp/lkg-state-release.saved"
 python3 - "$root/var/lib/ci-fleet-deployer/last-known-good-policy.conf" "$root/var/lib/ci-fleet-deployer/last-known-good.json" "$missing_core" <<'PY'
 from pathlib import Path
@@ -2377,7 +2386,7 @@ unset FAKE_ADAPTER_SIGNAL_PPID
 [[ $(find "$root/var/lib/ci-fleet-deployer/deployed" -mindepth 1 -maxdepth 1 -name '.snapshot.*' -type d | wc -l) == 1 ]] || fail 'interrupted deployment leaked an unreachable prepared snapshot'
 [[ -e "$deployed_current" ]] || fail 'interrupted deployment dangled the deployed pointer'
 [[ ! -e "$active" ]] || fail 'interrupted deployment left the active operation marker'
-grep -Fq 'approval=signal-mid-adapter-attempt' "$root/var/log/ci-fleet-deployer/audit.log" || fail 'interrupted deployment was not audited as failed'
+grep -Eq 'approval=signal-mid-adapter-attempt .*result=failed phase=pre-adapter status=[1-9][0-9]*$' "$root/var/log/ci-fleet-deployer/audit.log" || fail 'interrupted deployment was not audited as failed'
 rm -f "$root/var/lib/ci-fleet-deployer/last-request.conf"
 rm -rf "$root/var/log/ci-fleet-deployer/consumed-requests"
 write_evidence staging example-staging
@@ -2404,7 +2413,7 @@ cp "$approval" "$request"; chmod 0600 "$request"
 export FAKE_ADAPTER_MUTATE_AUDIT_PATH=$root/var/log/ci-fleet-deployer/audit.log FAKE_ADAPTER_MUTATE_AUDIT_MODE=unlink
 expect_failure 'deployer audit log changed during deployment' "$runtime" deploy >/dev/null
 unset FAKE_ADAPTER_MUTATE_AUDIT_PATH FAKE_ADAPTER_MUTATE_AUDIT_MODE
-grep -Fq 'approval=audit-unlink-attempt' "$root/var/log/ci-fleet-deployer/audit.log" || fail 'adapter audit replacement lost the deployment audit record'
+grep -Eq 'approval=audit-unlink-attempt .*result=failed phase=post-adapter status=[1-9][0-9]*$' "$root/var/log/ci-fleet-deployer/audit.log" || fail 'adapter audit replacement lost the deployment audit record'
 [[ $(<"$root/var/log/ci-fleet-deployer/audit.log") != *adapter-replacement* ]] || fail 'adapter replacement content entered the trusted audit log'
 rm "$root/var/log/ci-fleet-deployer/audit.log"
 
@@ -2416,14 +2425,15 @@ import sys
 p=Path(sys.argv[1]); p.write_text(p.read_text().replace('APPROVAL_ID=approval-20260808-1', 'APPROVAL_ID=marker-delete-attempt').replace('APPROVED_AT=2026-08-08T20:00:00Z', 'APPROVED_AT=2026-08-08T20:05:45Z'))
 PY
 cp "$approval" "$request"; chmod 0600 "$request"
-printf 'deploy\n' >"$tmp/fail-deploy-marker"; export FAKE_ADAPTER_FAIL=$tmp/fail-deploy-marker
+printf 'deploy\n' >"$tmp/fail-deploy-marker"; export FAKE_ADAPTER_FAIL_AFTER_MUTATION=$tmp/fail-deploy-marker
 prior_marker=approval-$(printf prior-request | sha256sum | cut -d' ' -f1)
 install -d -m 0700 "$root/var/log/ci-fleet-deployer/consumed-requests"
 install -m 0600 /dev/null "$root/var/log/ci-fleet-deployer/consumed-requests/$prior_marker"
 export FAKE_ADAPTER_DELETE_CONSUMED_GLOB="$root/var/log/ci-fleet-deployer/consumed-requests/*"
 expect_failure 'deployment adapter failed after approval consumption' "$runtime" deploy >/dev/null
-unset FAKE_ADAPTER_FAIL FAKE_ADAPTER_DELETE_CONSUMED_GLOB; rm "$tmp/fail-deploy-marker"
-if ! compgen -G "$root/var/log/ci-fleet-deployer/consumed-requests/*" >/dev/null; then fail 'adapter-deleted consumption marker was not restored'; fi
+unset FAKE_ADAPTER_FAIL_AFTER_MUTATION FAKE_ADAPTER_DELETE_CONSUMED_GLOB; rm "$tmp/fail-deploy-marker"
+restored_marker=approval-$(printf %s marker-delete-attempt | sha256sum | cut -d' ' -f1)
+[[ -f "$root/var/log/ci-fleet-deployer/consumed-requests/$restored_marker" ]] || fail 'approval marker lost after marker deletion'
 [[ -f $root/var/log/ci-fleet-deployer/consumed-requests/$prior_marker ]] || fail 'older consumed request marker was lost during recovery'
 deploy_calls_before=$(grep -Fxc deploy "$FAKE_ADAPTER_LOG" || true)
 sed -i -e 's/APPROVED_AT=.*/APPROVED_AT=2026-08-08T20:05:46Z/' -e 's/APPROVAL_IDENTITY=.*/APPROVAL_IDENTITY=other-reviewer/' "$approval"
@@ -2442,11 +2452,12 @@ import sys
 p=Path(sys.argv[1]); p.write_text(p.read_text().replace('APPROVAL_ID=approval-20260808-1', 'APPROVAL_ID=dir-delete-attempt').replace('APPROVED_AT=2026-08-08T20:00:00Z', 'APPROVED_AT=2026-08-08T20:05:50Z'))
 PY
 cp "$approval" "$request"; chmod 0600 "$request"
-printf 'deploy\n' >"$tmp/fail-deploy-dir"; export FAKE_ADAPTER_FAIL=$tmp/fail-deploy-dir
+printf 'deploy\n' >"$tmp/fail-deploy-dir"; export FAKE_ADAPTER_FAIL_AFTER_MUTATION=$tmp/fail-deploy-dir
 export FAKE_ADAPTER_DELETE_CONSUMED_GLOB="$root/var/log/ci-fleet-deployer/consumed-requests"
 expect_failure 'deployment adapter failed after approval consumption' "$runtime" deploy >/dev/null
-unset FAKE_ADAPTER_FAIL FAKE_ADAPTER_DELETE_CONSUMED_GLOB; rm "$tmp/fail-deploy-dir"
-if ! compgen -G "$root/var/log/ci-fleet-deployer/consumed-requests/*" >/dev/null; then fail 'adapter-deleted consumption directory was not restored with its marker'; fi
+unset FAKE_ADAPTER_FAIL_AFTER_MUTATION FAKE_ADAPTER_DELETE_CONSUMED_GLOB; rm "$tmp/fail-deploy-dir"
+restored_marker=approval-$(printf %s dir-delete-attempt | sha256sum | cut -d' ' -f1)
+[[ -f "$root/var/log/ci-fleet-deployer/consumed-requests/$restored_marker" ]] || fail 'approval marker lost after dir deletion'
 cp "$approval" "$request"; chmod 0600 "$request"
 expect_failure 'deployment request was already consumed' "$runtime" deploy >/dev/null
 rm -rf "$root/var/log/ci-fleet-deployer/consumed-requests"
@@ -2467,7 +2478,7 @@ FAKE_ADAPTER_FAIL_AFTER_MUTATION=$tmp/fail-after-consumed-mode \
   expect_failure 'deployment adapter failed after approval consumption' "$runtime" deploy >/dev/null
 [[ ! -e "$active" ]] || fail 'consumption-directory drift skipped active marker cleanup'
 [[ $(stat -c %a "$root/var/log/ci-fleet-deployer/consumed-requests") == 700 ]] || fail 'consumption-directory drift was not repaired'
-grep -Fq 'approval=consumed-mode-attempt' "$root/var/log/ci-fleet-deployer/audit.log" || fail 'consumption-directory drift skipped terminal audit'
+grep -Eq 'approval=consumed-mode-attempt .*result=failed phase=adapter status=42$' "$root/var/log/ci-fleet-deployer/audit.log" || fail 'consumption-directory drift skipped terminal audit'
 rm -rf "$root/var/log/ci-fleet-deployer/consumed-requests"
 
 # A failing adapter cannot leave the audit directory metadata unsafe.
@@ -2482,7 +2493,7 @@ printf 'deploy\n' >"$tmp/fail-after-audit-dir-mode"
 FAKE_ADAPTER_CHMOD_DURING=$root/var/log/ci-fleet-deployer FAKE_ADAPTER_FAIL_AFTER_MUTATION=$tmp/fail-after-audit-dir-mode \
   expect_failure 'deployment adapter failed after approval consumption' "$runtime" deploy >/dev/null
 [[ $(stat -c '%u:%a' "$root/var/log/ci-fleet-deployer") == "$(id -u):700" ]] || fail 'adapter-drifted audit-directory metadata was not repaired'
-grep -Fq 'approval=audit-dir-mode-attempt' "$root/var/log/ci-fleet-deployer/audit.log" || fail 'audit-directory drift skipped terminal audit'
+grep -Eq 'approval=audit-dir-mode-attempt .*result=failed phase=adapter status=42$' "$root/var/log/ci-fleet-deployer/audit.log" || fail 'audit-directory drift skipped terminal audit'
 expect_success "$runtime" health >/dev/null
 rm -rf "$root/var/log/ci-fleet-deployer/consumed-requests"
 
@@ -2767,13 +2778,18 @@ release_before=$(sha256sum "$root/opt/ci-fleet-deployer/releases/$core_ref/scrip
 printf '# substituted-live-bytes\n' >>"$runtime"
 expect_failure 'differs from the reviewed commit' "$installer" --repair --config "$config" >/dev/null
 [[ $release_before == "$(sha256sum "$root/opt/ci-fleet-deployer/releases/$core_ref/scripts/deployer-runtime.sh")" ]] || fail 'mutated live checkout bytes entered the trusted release'
-replacement=$(git -C "$repo_root" commit-tree 'HEAD^{tree}' -m replace-fixture 2>/dev/null || true)
-if [[ -n $replacement ]]; then
-  git -C "$repo_root" replace "$core_ref" "$replacement"
-  expect_failure 'differs from the reviewed commit' "$installer" --repair --config "$config" >/dev/null
-  [[ $release_before == "$(sha256sum "$root/opt/ci-fleet-deployer/releases/$core_ref/scripts/deployer-runtime.sh")" ]] || fail 'replacement ref bytes entered the trusted release'
-  git -C "$repo_root" replace -d "$core_ref"
-fi
+replacement_tree=$(
+  export GIT_INDEX_FILE=$tmp/replacement-index
+  git -C "$repo_root" read-tree "$core_ref"
+  git -C "$repo_root" add scripts/deployer-runtime.sh
+  git -C "$repo_root" write-tree
+)
+replacement=$(git -C "$repo_root" -c user.name=fixture -c user.email=fixture@example.invalid commit-tree "$replacement_tree" -m replace-fixture)
+git -C "$repo_root" replace "$core_ref" "$replacement"
+env -u GIT_NO_REPLACE_OBJECTS git -C "$repo_root" show "$core_ref:scripts/deployer-runtime.sh" | cmp -s - "$runtime" || fail 'replacement ref did not expose substituted bytes'
+expect_failure 'differs from the reviewed commit' env -u GIT_NO_REPLACE_OBJECTS "$installer" --repair --config "$config" >/dev/null
+[[ $release_before == "$(sha256sum "$root/opt/ci-fleet-deployer/releases/$core_ref/scripts/deployer-runtime.sh")" ]] || fail 'replacement ref bytes entered the trusted release'
+git -C "$repo_root" replace -d "$core_ref"
 cat "$tmp/runtime.saved" >"$runtime"
 git -C "$repo_root" show "HEAD:scripts/deployer-runtime.sh" | cmp -s - "$runtime" || fail 'live checkout restoration diverged from HEAD'
 rm -f "$root/var/lib/ci-fleet-deployer/drained"
