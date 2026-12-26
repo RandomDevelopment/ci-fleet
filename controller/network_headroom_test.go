@@ -204,7 +204,8 @@ func TestLowDockerNetworkHeadroomStopsRunnerCreation(t *testing.T) {
 				"IPAM": map[string]any{"Config": []map[string]any{{"Subnet": "198.51.100.0/29"}}},
 			}})
 		default:
-			t.Fatalf("runner creation reached unexpected Docker API path %s", r.URL.Path)
+			t.Errorf("runner creation reached unexpected Docker API path %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
 	defer server.Close()
@@ -252,9 +253,10 @@ func TestOverlappingDockerAddressPoolsAreRejected(t *testing.T) {
 				},
 			})
 		case strings.HasSuffix(r.URL.Path, "/networks"):
-			_ = json.NewEncoder(w).Encode([]map[string]any{})
+			_ = json.NewEncoder(w).Encode([]map[string]any{{"Name": "host", "Id": "host-id", "Driver": "host"}})
 		default:
-			t.Fatalf("unexpected Docker API path %s", r.URL.Path)
+			t.Errorf("unexpected Docker API path %s", r.URL.Path)
+			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
 	defer server.Close()
@@ -268,8 +270,8 @@ func TestOverlappingDockerAddressPoolsAreRejected(t *testing.T) {
 		t.Fatal(err)
 	}
 	scaler := &Scaler{dockerClient: docker, config: Config{MaxRunners: 3, DockerNetworksPerRunner: 1}}
-	if _, err := scaler.availableNetworkRunnerSlots(context.Background()); err == nil {
-		t.Fatal("overlapping Docker address pools must fail closed")
+	if _, err := scaler.availableNetworkRunnerSlots(context.Background()); err == nil || !strings.Contains(err.Error(), "overlapping default address pools") {
+		t.Fatalf("expected pool overlap error, got %v", err)
 	}
 }
 
@@ -348,7 +350,8 @@ func TestAddresslessAndIPv6OnlyDockerNetworksAreAccepted(t *testing.T) {
 				case strings.HasSuffix(r.URL.Path, "/networks"):
 					_, _ = w.Write([]byte(payload))
 				default:
-					t.Fatalf("unexpected Docker API path %s", r.URL.Path)
+					t.Errorf("unexpected Docker API path %s", r.URL.Path)
+					w.WriteHeader(http.StatusNotFound)
 				}
 			}))
 			defer server.Close()

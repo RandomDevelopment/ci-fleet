@@ -22,7 +22,6 @@ func TestDiskJSONRejectsAmbiguousMalformedAndTrailingData(t *testing.T) {
 		strings.Replace(string(data), `"available_bytes":`, `"Available_Bytes":0,"available_bytes":`, 1),
 		strings.Replace(string(data), `"schema_version":1`, `"unexpected":true,"schema_version":1`, 1),
 		strings.Replace(string(data), `"schema_version":1`, `"schema_version":1.5`, 1),
-		strings.Repeat("[", 18) + "0" + strings.Repeat("]", 18),
 	} {
 		if _, err := decodeDiskMeasurement([]byte(text)); !errors.Is(err, invalidDiskJSON) {
 			t.Errorf("accepted invalid JSON: %q (%v)", text, err)
@@ -76,6 +75,15 @@ func TestDiskColdMissingEvidenceAndExactFreshnessBoundary(t *testing.T) {
 		}
 		if got := d.check(); got != (age == 75) {
 			t.Fatalf("age %d admitted=%v", age, got)
+		}
+	}
+}
+
+func TestDiskJSONDepthLimit(t *testing.T) {
+	for _, depth := range []int{16, 17} {
+		input := strings.Repeat("[", depth) + "0" + strings.Repeat("]", depth)
+		if uniqueDiskJSON(json.NewDecoder(strings.NewReader(input)), 0) != (depth == 16) {
+			t.Fatalf("unexpected JSON depth decision at %d", depth)
 		}
 	}
 }

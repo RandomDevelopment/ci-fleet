@@ -543,7 +543,9 @@ func TestDockerSocketProxyUploadIsCompleteBeforeDispatch(t *testing.T) {
 		t.Run(route, func(t *testing.T) {
 			contextBody := bytes.Repeat([]byte("tar context"), 4096)
 			received := make(chan []byte, 1)
+			var dispatched atomic.Int32
 			fixture := newSocketProxyTest(t, http.HandlerFunc(func(w http.ResponseWriter, request *http.Request) {
+				dispatched.Add(1)
 				if request.URL.RequestURI() != route {
 					t.Errorf("upload route = %q, want %q", request.URL.RequestURI(), route)
 				}
@@ -551,6 +553,26 @@ func TestDockerSocketProxyUploadIsCompleteBeforeDispatch(t *testing.T) {
 				received <- body
 				io.WriteString(w, `{"stream":"built"}`)
 			}))
+			// A valid first chunk followed by a broken terminator must never reach Docker.
+			conn, err := net.DialTimeout("unix", fixture.socket, 2*time.Second)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			if err := conn.SetDeadline(time.Now().Add(2 * time.Second)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := io.WriteString(conn, "POST "+route+" HTTP/1.1\r\nHost: docker\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n4\r\ndata\r\ninvalid\r\n"); err != nil {
+				t.Fatal(err)
+			}
+			rejected, err := http.ReadResponse(bufio.NewReader(conn), nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			rejected.Body.Close()
+			if rejected.StatusCode != http.StatusBadRequest || dispatched.Load() != 0 {
+				t.Fatalf("incomplete upload: status %s, backend calls %d", rejected.Status, dispatched.Load())
+			}
 			response, err := fixture.client.Post("http://docker"+route, "application/x-tar", bytes.NewReader(contextBody))
 			if err != nil {
 				t.Fatal(err)
