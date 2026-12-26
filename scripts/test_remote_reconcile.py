@@ -208,7 +208,7 @@ class TestGitHubAppToken(unittest.TestCase):
             )
             combined = (result.stdout + result.stderr).lower()
             # The fake key material itself must not appear in stderr or stdout
-            self.assertNotIn("fakekeymate", combined)
+            self.assertNotIn("zmfrzwtlew1hdgvyawfszmfrzwtlew1hdgvyawfscg==", combined)
             self.assertNotIn("begin rsa", combined)
 
 
@@ -274,13 +274,26 @@ class TestRemoteReconcile(unittest.TestCase):
 
     def test_token_env_prefers_host_env(self):
         """Uses host.env when available for token generation."""
-        # Should try to generate token and fail because key doesn't exist
+        Path(self.env["CI_FLEET_RENDERED_ENV"]).write_text(
+            self.host_env.read_text().replace("key.pem", "rendered.pem")
+        )
         result = subprocess.run(
             [str(RECONCILE_SCRIPT), "--check-only"],
             capture_output=True, text=True, env=self.env,
         )
         self.assertIn(result.returncode, (1, 2), f"expected 1 or 2, got {result.returncode}")
-        self.assertIn("token", result.stderr.lower())
+        self.assertIn("/nonexistent/key.pem", result.stdout)
+        self.assertNotIn("rendered.pem", result.stdout)
+
+    def test_no_op_token_failure_leaves_no_state(self):
+        result = subprocess.run(
+            [str(RECONCILE_SCRIPT), "--no-op"],
+            capture_output=True, text=True, env=self.env,
+        )
+        self.assertFalse(Path(self.env["CI_FLEET_RECONCILE_STATE_DIR"]).exists())
+        self.assertIn(result.returncode, (1, 2), f"expected 1 or 2, got {result.returncode}")
+        # Verify it got past arg parsing
+        self.assertIn("GENERATING_TOKEN", result.stderr + result.stdout)
 
     def test_help_exits_0(self):
         """--help prints usage and exits 0."""
@@ -318,7 +331,8 @@ class TestRemoteReconcile(unittest.TestCase):
         state_file = self.env["CI_FLEET_RECONCILE_STATE_DIR"]
         state_path = Path(state_file) / "state.json"
         # Should exist even on failure
-        self.assertTrue(state_path.exists() or result.returncode != 0)
+        self.assertEqual(result.returncode, 2)
+        self.assertEqual(json.loads(state_path.read_text())["status"], "failed")
 
     def test_reconcile_failure_preserves_last_success_timestamp(self):
         state_path = Path(self.env["CI_FLEET_RECONCILE_STATE_DIR"]) / "state.json"
@@ -328,8 +342,12 @@ class TestRemoteReconcile(unittest.TestCase):
             "health": "healthy", "message": "ok", "checked_at": 777, "last_success_at": 777,
         }))
         state_path.chmod(0o600)
-        subprocess.run([str(RECONCILE_SCRIPT)], capture_output=True, text=True, env=self.env)
-        self.assertEqual(json.loads(state_path.read_text())["last_success_at"], 777)
+        result = subprocess.run([str(RECONCILE_SCRIPT)], capture_output=True, text=True, env=self.env)
+        self.assertEqual(result.returncode, 2)
+        state = json.loads(state_path.read_text())
+        self.assertEqual(state["status"], "failed")
+        self.assertNotEqual(state["checked_at"], 777)
+        self.assertEqual(state["last_success_at"], 777)
 
     def test_non_object_reconcile_state_is_recovered(self):
         state_path = Path(self.env["CI_FLEET_RECONCILE_STATE_DIR"]) / "state.json"
@@ -346,26 +364,15 @@ class TestRemoteReconcile(unittest.TestCase):
         probe = content.split("run_health_check()", 1)[1].split("}", 1)[0]
         self.assertIn("export CI_FLEET_HEALTH_SUPPRESS_DELIVERY=1", probe)
 
-    def test_no_op_does_not_advance_last_success_timestamp(self):
-        content = RECONCILE_SCRIPT.read_text()
-        no_op = content.split('if [[ "$no_op" == true ]]; then', 2)[2].split("exit 0", 1)[0]
-        self.assertNotIn("'no change, converged' true", no_op)
-        self.assertIn('if sys.argv[7] == "true":', content)
-        self.assertEqual(content.count("'no change, converged' true"), 1)
-        self.assertEqual(content.count('"reconciled to ${desired_commit}" true'), 1)
-
     def test_validate_schema_output_no_secrets(self):
-        """Sanitized log output must not contain actual key material or token values."""
-        result = subprocess.run(
-            [str(RECONCILE_SCRIPT)],
-            capture_output=True, text=True, env=self.env,
-        )
-        combined = (result.stdout + result.stderr)
-        # Must not contain actual key file content or raw AIA value
-        self.assertNotIn("MIIEpAIBAAKCAQEAFAKEKEYMATE", combined)
-        # Must not contain raw host.env values
-        self.assertNotIn("installation_id=456", combined.lower())
-        self.assertNotIn("client_id=123", combined.lower())
+        key = self.td / "key.pem"
+        key.write_text("synthetic-private-material")
+        self.host_env.write_text(self.host_env.read_text().replace("/nonexistent/key.pem", str(key)))
+        result = subprocess.run([str(RECONCILE_SCRIPT)], capture_output=True, text=True, env=self.env)
+        self.assertEqual(result.returncode, 2)
+        combined = result.stdout + result.stderr
+        for secret in (key.read_text(), "CLIENT_ID=123", "INSTALLATION_ID=456"):
+            self.assertNotIn(secret, combined)
 
 
 class TestRemoteReconcileTransaction(unittest.TestCase):
@@ -1044,6 +1051,36 @@ exec {shlex.quote(sys.executable)} "$@"
         self.assertIn("ROLLBACK_UNVERIFIED outcome=unknown", result.stdout)
         self.assertEqual(self._reconcile_state()["health"], "unknown")
         self.assertNotEqual(self._reconcile_state().get("transaction_phase"), "pre_transaction")
+
+    def test_no_op_preserves_operational_state(self):
+        path = Path(self.env["CI_FLEET_RECONCILE_STATE_DIR"]) / "state.json"
+        path.parent.mkdir()
+        original = b'{"status":"failed","checked_at":123,"last_success_at":42}'
+        path.write_bytes(original)
+        path.chmod(0o600)
+        for installed in (self.prior_ref, self.desired_ref):
+            with self.subTest(installed=installed):
+                self._write_installed_ref(installed)
+                result = self._run("healthy", arguments=("--no-op",))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertIn("NO_OP", result.stdout)
+                self.assertEqual(path.read_bytes(), original)
+                self.assertFalse(self.installer_log.exists())
+
+    def test_installer_rollback_requires_terminal_readback(self):
+        real_python = shutil.which("python3")
+        assert real_python is not None
+        self._write_executable(self.td / "bin/python3", f"""#!/usr/bin/env bash
+if [[ ${{1:-}} == - && ${{2:-}} == "$CI_FLEET_RECONCILE_STATE_DIR/state.json" && ${{3:-}} == rolled_back ]]; then
+  exit 0
+fi
+exec {shlex.quote(real_python)} "$@"
+""")
+        record = json.dumps({"schema_version": 1, "outcome": "rollback_verified"})
+        result = self._run("healthy", transaction_record=record, transaction_exit="20")
+        self.assertNotIn("ROLLBACK_OK", result.stdout)
+        self.assertEqual(result.returncode, 2, result.stderr)
+        self.assertEqual(self._reconcile_state()["status"], "failed")
 
     def test_rollback_outcomes_keep_existing_recovery_behavior(self):
         for outcome, exit_code in (("rollback_verified", "20"), ("rollback_unverified", "21")):

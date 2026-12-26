@@ -434,7 +434,7 @@ sudo /opt/ci-fleet/manager/current/scripts/remote-reconcile.sh --check-only
 # Full reconcile
 sudo /opt/ci-fleet/manager/current/scripts/remote-reconcile.sh
 
-# No-op — log what would be done
+# Preview the plan without publishing reconciliation state, even on failure
 sudo /opt/ci-fleet/manager/current/scripts/remote-reconcile.sh --no-op
 ```
 
