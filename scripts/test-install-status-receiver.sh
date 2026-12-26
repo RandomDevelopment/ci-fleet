@@ -228,18 +228,16 @@ for version in 3.24.9 3.25.0 3.99.0; do
 done
 
 lock="$root/run/lock/ci-fleet-status"
-ready="$tmp/lock-ready"
-(flock 9; : >"$ready"; sleep 1) 9<"$lock" &
-lock_pid=$!
-for _ in {1..20}; do [[ -e "$ready" ]] && break; sleep 0.05; done
+exec 9<"$lock"
+flock 9
 if CI_FLEET_STATUS_TEST_MODE=1 CI_FLEET_STATUS_ROOT="$root" \
-  timeout 0.1 "$source_tree/scripts/install-status-receiver.sh" --check >/dev/null 2>&1; then
+  timeout 0.1 "$source_tree/scripts/install-status-receiver.sh" --check 9<&- >/dev/null 2>&1; then
   echo "overlapping installer did not wait for lock" >&2
   exit 1
 else
   test "$?" = 124
 fi
-wait "$lock_pid"
+exec 9<&-
 
 printf '\n# upgraded unit\n' >>"$source_tree/deploy/status-receiver/ci-fleet-status-receiver.service"
 git -C "$source_tree" add .
