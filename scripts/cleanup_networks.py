@@ -117,6 +117,10 @@ def remove_network(network_id: str) -> None:
     marker = removal_marker()
     try:
         docker("network", "rm", network_id)
+    except MaintenanceDeferred:
+        marker.unlink()
+        sync_directory(marker.parent)
+        raise
     except subprocess.CalledProcessError as error:
         if "Error response from daemon:" not in (error.stderr or ""):
             raise
