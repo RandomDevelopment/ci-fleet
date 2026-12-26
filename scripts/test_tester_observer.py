@@ -113,7 +113,7 @@ class TesterObserverTests(unittest.TestCase):
             listener.listen()
             self.server = ObserverServer(listener.dup(), web.TesterObserver(self.base, self.gid, BEARER))
         self.addCleanup(self.server.server_close)
-        server = Thread(target=self.server.serve_forever)
+        server = Thread(target=self.server.serve_forever, kwargs={"poll_interval": 0.01})
         server.start()
         self.addCleanup(server.join)
         self.addCleanup(self.server.shutdown)

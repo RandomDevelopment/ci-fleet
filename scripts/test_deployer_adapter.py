@@ -270,7 +270,7 @@ class Containment(unittest.TestCase):
                 self.backend.resources['images', policy.image] = {'RepoDigests': [policy.image]}
                 path = str(Path(directory) / 'broker.sock')
                 with adapter.ProxyServer(path, adapter.handler(policy)) as server:
-                    thread = threading.Thread(target=server.serve_forever)
+                    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
                     thread.start()
                     try:
                         connection = adapter.UnixConnection(path, rootless=False)
@@ -294,7 +294,7 @@ class Containment(unittest.TestCase):
                 self.backend.request = request
                 path = str(Path(directory) / 'broker.sock')
                 with adapter.ProxyServer(path, adapter.handler(policy)) as server:
-                    thread = threading.Thread(target=server.serve_forever)
+                    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
                     thread.start()
                     try:
                         connection = adapter.UnixConnection(path, rootless=False)
@@ -463,7 +463,7 @@ class Containment(unittest.TestCase):
                 {'Id':'foreign', 'RepoDigests':['registry.example.invalid/other@sha256:'+'b'*64]}]).encode())
             path = str(Path(directory) / 'broker.sock')
             with adapter.ProxyServer(path, adapter.handler(policy)) as server:
-                thread = threading.Thread(target=server.serve_forever)
+                thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
                 thread.start()
                 try:
                     connection = adapter.UnixConnection(path, rootless=False)
@@ -663,7 +663,7 @@ acquire_lock
                         raise OSError('commit publication failed')
                     durable(path, body)
                 with adapter.ProxyServer(str(root / 'broker.sock'), adapter.handler(policy)) as server:
-                    thread = threading.Thread(target=server.serve_forever)
+                    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
                     thread.start()
                     try:
                         with patch.object(adapter, 'durable_file', side_effect=failing_publication), \
@@ -776,7 +776,7 @@ acquire_lock
                     "print(r.status); r.read(); c.close()"
             with adapter.ProxyServer(path, adapter.handler(policy)) as server, \
                     patch.object(adapter.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, str(os.getpid()))):
-                thread = threading.Thread(target=server.serve_forever)
+                thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
                 thread.start()
                 try:
                     process = subprocess.Popen([sys.executable, '-c', child, path], stdout=subprocess.PIPE, text=True)
@@ -889,7 +889,7 @@ with patch.object(a.subprocess,'run',side_effect=application):
             self.backend.request = lambda *_args: (_ for _ in ()).throw(OSError('daemon disconnected'))
             path = str(Path(directory) / 'broker.sock')
             with adapter.ProxyServer(path, adapter.handler(policy)) as server:
-                thread = threading.Thread(target=server.serve_forever)
+                thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
                 thread.start()
                 try:
                     connection = adapter.UnixConnection(path, rootless=False)
@@ -984,7 +984,7 @@ with patch.object(a.subprocess,'run',side_effect=application):
         with tempfile.TemporaryDirectory() as directory:
             path = str(Path(directory) / 'broker.sock')
             with adapter.ProxyServer(path, adapter.handler(self.policy)) as server:
-                thread = threading.Thread(target=server.serve_forever)
+                thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
                 thread.start()
                 try:
                     for body in (b'{"Labels":null}', b'{"Labels":[]}'):
@@ -1664,7 +1664,7 @@ class RollbackExclusiveStop(unittest.TestCase):
                 labels = self.labels
 
             with LocalDocker(sock_path, DockerHandler) as docker_srv:
-                dthread = threading.Thread(target=docker_srv.serve_forever, daemon=True)
+                dthread = threading.Thread(target=docker_srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
                 dthread.start()
                 try:
                     with patch.dict(os.environ, {'CI_FLEET_DEPLOYER_TESTING': '1', 'CI_FLEET_DEPLOYER_TEST_DOCKER_SOCKET': '1'}):
@@ -1678,7 +1678,7 @@ class RollbackExclusiveStop(unittest.TestCase):
                         proxy_sock = str(root / 'proxy.sock')
                         with adapter.ProxyServer(proxy_sock, adapter.handler(policy)) as proxy, \
                              patch.object(adapter, 'executor_peer', return_value=True):
-                            pthread = threading.Thread(target=proxy.serve_forever, daemon=True)
+                            pthread = threading.Thread(target=proxy.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
                             pthread.start()
                             try:
                                 # Broker blocks creating/starting replacement while old-sched is still running.
