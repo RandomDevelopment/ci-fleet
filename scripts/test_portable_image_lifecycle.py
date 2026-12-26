@@ -113,6 +113,39 @@ jq() { return 127; }
 if runtime_release_complete "$release_dir" "$engine_ref"; then exit 1; fi
 """)
 
+    def test_manager_checks_capabilities_once_per_release(self):
+        self.shell(("release_tree_digest", "runtime_release_complete", "engine_has_capacity_telemetry",
+                    "manager_release_complete"), r"""
+cp -R "$repo_root/"{engine-capabilities.json,deploy,scripts,controller,runner,templates,host} "$release_dir/"
+unit_names=()
+refresh() { release_tree_digest "$release_dir" >"$release_dir/.ci-fleet-tree-sha256"; }
+python3() {
+  if [[ ${2:-} == validate-engine-capabilities ]]; then echo probe >>"$temporary/probes"; fi
+  command python3 "$@"
+}
+refresh
+manager_release_complete "$release_dir" "$engine_ref"
+[[ $(<"$temporary/probes") == probe ]]
+rm "$release_dir/scripts/verify_config_approval.py"
+refresh
+if manager_release_complete "$release_dir" "$engine_ref"; then exit 1; fi
+manifest=$release_dir/engine-capabilities.json
+jq '.capabilities.configuration_approval_gate = false | .capabilities["unknown\nconfiguration_approval_gate"] = true' "$manifest" >"$temporary/disabled"
+mv "$temporary/disabled" "$manifest"
+rm "$release_dir/scripts/capacity-sample.sh"
+refresh
+if manager_release_complete "$release_dir" "$engine_ref"; then exit 1; fi
+rm "$release_dir/host/systemd/ci-fleet-capacity."{service,timer}
+refresh
+if manager_release_complete "$release_dir" "$engine_ref"; then exit 1; fi
+rm "$manifest"
+refresh
+manager_release_complete "$release_dir" "$engine_ref"
+touch "$release_dir/host/systemd/ci-fleet-capacity.timer"
+refresh
+if manager_release_complete "$release_dir" "$engine_ref"; then exit 1; fi
+""")
+
     def test_runtime_source_selects_semantics_not_scalar_syntax(self):
         for portable in (False, True):
             self.shell(("portable_managed_images",),
