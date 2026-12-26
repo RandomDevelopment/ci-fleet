@@ -177,7 +177,6 @@ if args[:2] == ["container", "inspect"]:
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             (root / "deploy").mkdir()
-            (root / "deploy/compose.yaml").write_text((ROOT / "deploy/compose.yaml").read_text())
             script = root / "check.sh"
             script.write_text('set -euo pipefail\n' + function + '''
 current_runtime_release() { touch "$APT_TEST_ROOT/lookup"; printf '%s\\n' "$APT_TEST_ROOT"; }

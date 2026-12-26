@@ -199,7 +199,6 @@ for state in activating active reloading deactivating; do
   reset_fixture
   modeled_service_state=$state
   rm "$checkpoint_dir/systemd/$reconcile_unit"
-  cp "$systemd_dir/$reconcile_unit" "$expected_dir/$reconcile_unit"
   restore_systemd_snapshot || fail "older checkpoint removed the executing unit: $state"
   complete_deferred || fail "unit absent from the checkpoint was not removed after execution: $state"
 done

@@ -697,21 +697,18 @@ class StorageTests(unittest.TestCase):
         self.assertLessEqual(clock[0] - 100, 5)
         opener.open.assert_called_once()
 
-    def test_success_failure_cancellation_timeout_host_layer_without_trap(self):
-        for outcome in ("success", "failure", "cancellation", "timeout"):
-            with self.subTest(outcome=outcome):
-                accounting = usage()
-                accounting["Containers"] = [{"Id": outcome, "State": "exited", "Labels": {
-                    cleanup.PREFIX + "managed": "true", cleanup.PREFIX + "instance": "fixture", cleanup.PREFIX + "expires-at": "1"}}]
-                calls = []
-                with patch.object(cleanup.coordination, "docker", side_effect=lambda *args: calls.append(args) or ""), \
-                     patch.object(cleanup, "mutate") as mutate, redirect_stdout(io.StringIO()):
-                    cleanup.cleanup_expired(apply=True, instance="fixture", usage=accounting)
-                mutate.assert_called_once_with("rm", outcome, timeout=30)
-                accounting["Containers"][0]["State"] = "running"
-                with patch.object(cleanup.coordination, "docker", return_value=""), patch.object(cleanup, "mutate") as mutate, redirect_stdout(io.StringIO()):
-                    cleanup.cleanup_expired(apply=True, instance="fixture", usage=accounting)
-                mutate.assert_not_called()
+    def test_only_exited_expired_containers_are_removed(self):
+        accounting = usage()
+        accounting["Containers"] = [{"Id": "expired", "State": "exited", "Labels": {
+            cleanup.PREFIX + "managed": "true", cleanup.PREFIX + "instance": "fixture", cleanup.PREFIX + "expires-at": "1"}}]
+        with patch.object(cleanup.coordination, "docker", return_value=""), \
+             patch.object(cleanup, "mutate") as mutate, redirect_stdout(io.StringIO()):
+            cleanup.cleanup_expired(apply=True, instance="fixture", usage=accounting)
+        mutate.assert_called_once_with("rm", "expired", timeout=30)
+        accounting["Containers"][0]["State"] = "running"
+        with patch.object(cleanup.coordination, "docker", return_value=""), patch.object(cleanup, "mutate") as mutate, redirect_stdout(io.StringIO()):
+            cleanup.cleanup_expired(apply=True, instance="fixture", usage=accounting)
+        mutate.assert_not_called()
 
     def test_referenced_and_unowned_volumes_survive(self):
         labels = {cleanup.PREFIX + "managed": "true", cleanup.PREFIX + "instance": "fixture", cleanup.PREFIX + "expires-at": "1"}

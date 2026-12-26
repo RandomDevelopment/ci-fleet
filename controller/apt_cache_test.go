@@ -20,10 +20,6 @@ import (
 func TestAPTCacheSharedValidationCases(t *testing.T) {
 	data, err := os.ReadFile("../scripts/fixtures/apt-cache.json")
 	if err != nil {
-		// Image builds copy controller sources and the shared fixture into /scripts.
-		data, err = os.ReadFile("/scripts/fixtures/apt-cache.json")
-	}
-	if err != nil {
 		t.Fatal(err)
 	}
 	var cases struct{ Valid, Invalid [][2]string }

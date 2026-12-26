@@ -36,10 +36,6 @@ elif endpoint.endswith("/app/installations"):
 elif endpoint.endswith("/access_tokens"):
     kind = "installation-token"
     response = {"token": "fixture-installation-token-value", "permissions": {"contents": "read", "metadata": "read", "organization_self_hosted_runners": "write"}}
-elif "/repos/acme-org/example-repo" in url:
-    kind = "repository"
-    response = {"id": 101, "full_name": "acme-org/example-repo", "private": True, "archived": False,
-                "owner": {"login": "acme-org"}}
 elif "/installation/repositories" in url:
     kind = "installation-repositories"
     response = {"total_count": 1, "repositories": [{"id": 201, "full_name": "acme-org/config", "private": True, "archived": False, "default_branch": "main"}]}
@@ -135,7 +131,7 @@ if kind == "manifest-conversion" and os.environ.get("FAKE_BOOTSTRAP_CONVERSION_N
     raise SystemExit(28)
 if kind == "runner-group-delete" and os.environ.get("FAKE_BOOTSTRAP_DELETE_TIMEOUT") == "1":
     raise SystemExit(28)
-output.write_text(json.dumps(response).replace("acme-org", os.environ.get("FAKE_BOOTSTRAP_ORGANIZATION", "acme-org")))
+output.write_text(json.dumps(response))
 if kind == "runner-group-create":
     if os.environ.get("FAKE_BOOTSTRAP_CREATE_TIMEOUT") == "1":
         output.unlink()

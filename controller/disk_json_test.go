@@ -63,7 +63,6 @@ func TestDiskJSONRejectsNullMalformedRolesAndState(t *testing.T) {
 
 func TestDiskColdMissingEvidenceAndExactFreshnessBoundary(t *testing.T) {
 	d := admittedDisk()
-	d.ready = false
 	d.read = func() (diskMeasurement, error) { return diskMeasurement{}, errors.New("missing") }
 	if d.check() || d.snapshot().Reason != "measurement_unavailable" || d.snapshot().ObservedAt != nil {
 		t.Fatal("cold missing sample admitted")

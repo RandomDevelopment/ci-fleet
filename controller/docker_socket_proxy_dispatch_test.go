@@ -38,17 +38,7 @@ func TestDockerSocketProxyDefiniteDialFailureDoesNotLeaveMarker(t *testing.T) {
 			defer transport.CloseIdleConnections()
 			frontend := httptest.NewServer(handler)
 			defer frontend.Close()
-			post := func() int {
-				t.Helper()
-				response, err := frontend.Client().Post(frontend.URL+"/containers/create", "application/json", strings.NewReader(`{}`))
-				if err != nil {
-					t.Fatal(err)
-				}
-				io.Copy(io.Discard, response.Body)
-				response.Body.Close()
-				return response.StatusCode
-			}
-			if got := post(); got != http.StatusServiceUnavailable {
+			if got := postContainerCreate(t, frontend); got != http.StatusServiceUnavailable {
 				t.Fatalf("unavailable daemon status = %d", got)
 			}
 			fixture := &socketProxyTest{directory: directory}
@@ -68,7 +58,7 @@ func TestDockerSocketProxyDefiniteDialFailureDoesNotLeaveMarker(t *testing.T) {
 			})}
 			go backend.Serve(listener)
 			defer backend.Close()
-			if got := post(); got != http.StatusOK {
+			if got := postContainerCreate(t, frontend); got != http.StatusOK {
 				t.Fatalf("recovered daemon status = %d", got)
 			}
 			waitForProxyMarkerCleanup(t, fixture)
@@ -103,24 +93,14 @@ func TestDockerSocketProxyDialFailurePreservesDispatchedMarker(t *testing.T) {
 	defer transport.CloseIdleConnections()
 	frontend := httptest.NewServer(handler)
 	defer frontend.Close()
-	post := func() int {
-		t.Helper()
-		response, err := frontend.Client().Post(frontend.URL+"/containers/create", "application/json", strings.NewReader(`{}`))
-		if err != nil {
-			t.Fatal(err)
-		}
-		io.Copy(io.Discard, response.Body)
-		response.Body.Close()
-		return response.StatusCode
-	}
 	fixture := &socketProxyTest{directory: directory}
-	if got := post(); got != http.StatusServiceUnavailable || proxyMarkerCount(t, fixture) != 1 {
+	if got := postContainerCreate(t, frontend); got != http.StatusServiceUnavailable || proxyMarkerCount(t, fixture) != 1 {
 		t.Fatalf("uncertain dispatched operation lost its marker: status=%d markers=%d", got, proxyMarkerCount(t, fixture))
 	}
 	if err := backend.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if got := post(); got != http.StatusServiceUnavailable {
+	if got := postContainerCreate(t, frontend); got != http.StatusServiceUnavailable {
 		t.Fatalf("refused daemon status = %d", got)
 	}
 	if count := proxyMarkerCount(t, fixture); count != 1 {
@@ -183,4 +163,15 @@ func TestDockerSocketProxyRetryDialFailureRetainsAdmittedMarker(t *testing.T) {
 	if count := proxyMarkerCount(t, &socketProxyTest{directory: directory}); count != 1 {
 		t.Fatalf("retry's failed dial erased earlier admitted work: markers=%d", count)
 	}
+}
+
+func postContainerCreate(t *testing.T, frontend *httptest.Server) int {
+	t.Helper()
+	response, err := frontend.Client().Post(frontend.URL+"/containers/create", "application/json", strings.NewReader(`{}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	io.Copy(io.Discard, response.Body)
+	response.Body.Close()
+	return response.StatusCode
 }

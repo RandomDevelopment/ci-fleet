@@ -328,8 +328,6 @@ def render_docker_daemon_config(rendered: dict[str, str]) -> dict[str, Any]:
     if count > MAX_DOCKER_ADDRESS_POOLS:
         raise ValueError(f"CI_FLEET_DOCKER_DEFAULT_ADDRESS_POOL_COUNT: must not exceed {MAX_DOCKER_ADDRESS_POOLS}")
     actual_pool_fields = {name for name in rendered if name.startswith(pool_prefix) and name != f"{pool_prefix}COUNT"}
-    if len(actual_pool_fields) != count * 2:
-        raise ValueError("rendered Docker address-pool indexed fields must match the declared count")
     expected_pool_fields = {
         f"{pool_prefix}{index}_{field}"
         for index in range(count)

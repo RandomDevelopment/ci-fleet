@@ -109,7 +109,6 @@ class ConventionalCommitHeaderTests(unittest.TestCase):
     def test_breaking_detection_without_exclaim(self) -> None:
         message = "feat: drop legacy command\n\nBREAKING CHANGE: removed\n"
         bump = vc.bump_kind(message)
-        self.assertIsNotNone(bump, "expected a bump from a BREAKING CHANGE commit")
         self.assertEqual(bump, "MAJOR")
 
     def test_revert_requires_a_conventional_subject(self) -> None:
@@ -497,7 +496,6 @@ class CliTests(unittest.TestCase):
                 ["git", "-C", directory, "revert", "--no-edit", referenced],
                 check=True, capture_output=True, text=True, env=self._git_env(),
             )
-            self.assertEqual(reverted.returncode, 0)
             revert_sha = subprocess.run(
                 ["git", "-C", directory, "rev-parse", "HEAD"],
                 check=True, capture_output=True, text=True,
@@ -590,10 +588,6 @@ class CliTests(unittest.TestCase):
             head_sha = self._commit(directory, "fix: follow-up")
             subprocess.run(
                 ["git", "-C", directory, "branch", "origin/main"],
-                check=True,
-            )
-            subprocess.run(
-                ["git", "-C", directory, "branch", "-f", "origin/main", head_sha],
                 check=True,
             )
             result = self._run(

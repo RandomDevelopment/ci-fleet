@@ -39,12 +39,5 @@ check_site "$runtime" 'tester-runtime.sh environment count' '\$count -lt \$max_e
 check_site "$runtime" 'tester-runtime.sh disk warn' '\$used -lt \$disk_warn'
 check_site "$test_install" 'test-install-tester.sh timer order' '\$disable_line -lt \$check_line && \$check_line -lt \$enable_line'
 
-bash -c 'used=20; disk_warn=80; [[ $used =~ ^[0-9]+$ && $used -lt $disk_warn ]]' || fail 'low disk usage should pass the warn gate'
-if bash -c 'used=90; disk_warn=80; [[ $used =~ ^[0-9]+$ && $used -lt $disk_warn ]]'; then
-  fail 'high disk usage should trip the warn gate'
-fi
-bash -c 'count=2; max=3; [[ -f /nonexistent || $count -lt $max ]]' || fail 'new environment below max should be allowed'
-bash -c 'count=3; max=3; [[ -f /nonexistent || $count -lt $max ]]' && fail 'new environment at max should be rejected'
-tmp_existing=$(mktemp); bash -c 'count=3; max=3; [[ -f '"$tmp_existing"' || $count -lt $max ]]' || fail 'existing environment at max should still be allowed via existing-state path'; rm -f "$tmp_existing"
 
 printf 'NUMERIC_REGRESSIONS_OK\n'

@@ -409,9 +409,7 @@ if [[ $own_realpath == */releases/* ]]; then
     selected=$install_prefix/releases/${cfg[CORE_REF]}/scripts/deployer-runtime.sh
     [[ -x $selected && ! -L $selected ]] || die 'active policy revision runtime is unavailable'
     [[ -z ${CI_FLEET_DEPLOYER_REEXEC:-} ]] || die 'runtime re-exec did not select the active revision'
-    # exec replaces this process without running the EXIT trap; the policy
-    # snapshot is passed by content to the new process via the environment, so
-    # remove the unmanaged copy before re-exec.
+    # Remove the snapshot before exec skips the EXIT trap.
     rm -f "$policy_snapshot"
     policy_snapshot=
     export CI_FLEET_DEPLOYER_REEXEC=1
@@ -583,7 +581,6 @@ except (OSError, ValueError): raise SystemExit(1)
 keys = ('core_ref', 'environment', 'target', 'deployer_identity', 'source_commit', 'artifact')
 raise SystemExit(0 if all(value.get(k) == v for k, v in zip(keys, sys.argv[2:])) else 1)
 PY
-    [[ ${cfg[CORE_REF]} =~ ^[0-9a-f]{40}$ ]] || die 'configuration is missing a valid core revision'
     if [[ -e "$deployed_root" || -L "$deployed_root" ]]; then secure_directory "$deployed_root" 'deployed snapshot directory'; else install -d -m 0700 "$deployed_root"; fi
     [[ -e "$deployed_current" || -L "$deployed_current" ]] || die 'deployed rollback snapshot is missing'
     # The rollback path consumes the retained last-known-good pair, not the

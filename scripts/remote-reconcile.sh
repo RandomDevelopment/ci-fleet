@@ -306,13 +306,8 @@ fetch_remote_config() {
   # Use auth_url with embedded token for authenticated fetch
   local auth_url="https://x-access-token:${token}@github.com/${repo}.git"
   GIT_TERMINAL_PROMPT=0 git -C "$fetch_dir" fetch -q --filter=blob:none --depth=2 origin "$ref" 2>"$temp_dir/fetch_err" || {
-    local err
     # Retry with auth_url if plain fetch failed (private repo needs auth)
     GIT_TERMINAL_PROMPT=0 git -C "$fetch_dir" fetch -q --filter=blob:none --depth=2 "$auth_url" "$ref" 2>"$temp_dir/fetch_err" || {
-      local err
-      err=$(<"$temp_dir/fetch_err")
-      [[ -n "$err" ]] || err="fetch failed"
-      printf '%s' "$err" >"$temp_dir/last_fetch_err"
       return 1
     }
   }
@@ -331,9 +326,6 @@ validate_config() {
   # Validate using the installer's validation chain
   # Also run the template validator with --strict + --tree-paths (like installer does)
   python3 "$repo_root/scripts/desired_state.py" validate --config "$temp_dir/fleet.json" 2>"$temp_dir/validate_err" || {
-    local err
-    err=$(<"$temp_dir/validate_err")
-    [[ -n "$err" ]] || err="validation failed"
     log_json "ERROR" "validation" "config validation failed"
     return 1
   }
@@ -357,9 +349,6 @@ validate_config() {
     fi
   fi
   python3 "$repo_root/templates/config-repository/scripts/validate.py" "${args[@]}" 2>"$temp_dir/strict_err" || {
-    local err
-    err=$(<"$temp_dir/strict_err")
-    [[ -n "$err" ]] || err="strict validation failed"
     log_json "ERROR" "validation" "strict validation rejected"
     return 1
   }
@@ -367,9 +356,6 @@ validate_config() {
   # Secret scan
   python3 "$repo_root/scripts/scan_committed_secrets.py" \
     --repository "$checkout_dir" --commit "$commit" 2>"$temp_dir/scan_err" || {
-    local err
-    err=$(<"$temp_dir/scan_err")
-    [[ -n "$err" ]] || err="secret scan failed"
     log_json "ERROR" "secrets" "secret scan rejected"
     return 1
   }

@@ -211,9 +211,8 @@ Path(own + '.done').touch()
 
     def test_worker_limit_is_detected_for_each_execution(self):
         selected = [self.task('one', 'pass')]
-        with patch('validation_tasks.run_task', wraps=tasks.run_task):
-            self.assertEqual(self.execute(selected, 'small', workers=1), 0)
-            self.assertEqual(self.execute(selected, 'large', workers=8), 0)
+        self.assertEqual(self.execute(selected, 'small', workers=1), 0)
+        self.assertEqual(self.execute(selected, 'large', workers=8), 0)
         self.assertEqual(json.loads((self.root / 'small/result.json').read_text())['resource_budget']['workers'], 1)
         self.assertEqual(json.loads((self.root / 'large/result.json').read_text())['resource_budget']['workers'], 8)
 

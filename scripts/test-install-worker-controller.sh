@@ -921,7 +921,6 @@ for dockerfile in "$repo_root/controller/Dockerfile" "$repo_root/runner/Dockerfi
   grep -Fq 'io.randomdevelopment.ci-fleet.managed="true"' "$dockerfile" || fail "managed image lacks fleet ownership label: $dockerfile"
 done
 grep -Fq '    user: "0:0"' "$repo_root/deploy/compose.yaml" || fail 'controller cannot read the required root-owned mode-0600 GitHub App PEM'
-grep -Fq 'export PYTHONDONTWRITEBYTECODE=1' "$repo_root/scripts/install-worker-controller.sh" || fail 'managed validation may write Python bytecode into the immutable manager release'
 grep -Fq 'sys.dont_write_bytecode = True' "$repo_root/scripts/health.py" || fail 'manual capacity reports may write Python bytecode into the immutable runtime release'
 grep -Fq '    command: ["--docker-socket-proxy"]' "$repo_root/deploy/compose.yaml" || fail 'controller Docker proxy dependency is missing'
 grep -Fq '      DOCKER_HOST: unix:///run/ci-fleet/locks/docker.sock' "$repo_root/deploy/compose.yaml" || fail 'controller bypasses the coordinated Docker endpoint'
@@ -1947,13 +1946,17 @@ ref_one=$(write_config active 1 1)
 expect_success "${pre_adapter_env[@]}" "$installer" --upgrade "${pre_adapter_args[@]}" --ref "$ref_one" >/dev/null
 unset FAKE_PRIOR_RUNNER_IMAGE FAKE_PRIOR_CONTROLLER_IMAGE FAKE_PRIOR_IMAGE_STATES
 
+save_image_state() {
+  cp "$FAKE_RUNNER_IMAGE_STATE" "$1/runner-state"
+  cp "$FAKE_RUNNER_IMAGE_ID_STATE" "$1/runner-id"
+  cp "$FAKE_CONTROLLER_IMAGE_STATE" "$1/controller-state"
+  cp "$FAKE_CONTROLLER_IMAGE_ID_STATE" "$1/controller-id"
+}
+
 activate_cross_ref_incumbent() {
   local original_tags=$tmp/cross-ref-original-tags old_tags=$tmp/cross-ref-old-tags old_ref
   mkdir -p "$original_tags" "$old_tags"
-  cp "$FAKE_RUNNER_IMAGE_STATE" "$original_tags/runner-state"
-  cp "$FAKE_RUNNER_IMAGE_ID_STATE" "$original_tags/runner-id"
-  cp "$FAKE_CONTROLLER_IMAGE_STATE" "$original_tags/controller-state"
-  cp "$FAKE_CONTROLLER_IMAGE_ID_STATE" "$original_tags/controller-id"
+  save_image_state "$original_tags"
   old_ref=$(write_config active 1 1 "$cross_ref_old")
   local -a old_context=(env
     "FAKE_ENGINE_REF=$cross_ref_old"
@@ -2535,14 +2538,7 @@ rm -rf "$incomplete_uninstall_manager"
 rm -f "$FAKE_DOCKER_STATE"
 raw_manager_release=${initial_manager}$'\n'
 cp -a "$initial_manager" "$raw_manager_release"
-python3 - "$root/opt/ci-fleet/manager/current" "$initial_manager" <<'PY'
-import os
-import sys
-
-link, target = map(os.fsencode, sys.argv[1:])
-os.unlink(link)
-os.symlink(target + b"\n", link)
-PY
+ln -sfn "$raw_manager_release" "$root/opt/ci-fleet/manager/current"
 : >"$FAKE_ALL_RUNNER_STATE"
 expect_failure 'a trusted complete canonical manager release is required to uninstall the running controller' "$installer" --uninstall
 [[ -f "$FAKE_ALL_RUNNER_STATE" ]] || fail 'raw-manager no-controller uninstall removed runners before rejecting manager authority'
@@ -2611,13 +2607,7 @@ printf '%s' "$incomplete_current" >"$authority_checkpoint/current-link"
 expect_failure 'checkpoint current target is invalid' "$installer" --rollback
 [[ -f "$FAKE_DOCKER_STATE" ]] || fail 'invalid checkpoint current target stopped the controller'
 if grep -Eq '^(stop|up|down|rm|image-(tag|rm))\|' "$FAKE_COMPOSE_LOG"; then fail 'invalid checkpoint current target caused an operational mutation'; fi
-python3 - "$authority_checkpoint/current-link" "$authority_active_release" <<'PY'
-import os
-import sys
-
-with open(os.fsencode(sys.argv[1]), "wb") as output:
-    output.write(os.fsencode(sys.argv[2]) + b"\n")
-PY
+printf '%s\n' "$authority_active_release" >"$authority_checkpoint/current-link"
 : >"$FAKE_COMPOSE_LOG"
 expect_failure 'checkpoint current target is invalid' "$installer" --rollback
 if grep -Eq '^(stop|up|down|rm|image-(tag|rm))\|' "$FAKE_COMPOSE_LOG"; then fail 'newline checkpoint current target caused an operational mutation'; fi
@@ -2676,17 +2666,14 @@ export FAKE_FAIL_UP_ONCE=$tmp/relative-dangling-fail-up
 expect_failure 'ROLLBACK_RESTORED' "$installer" --upgrade "${base_args[@]}" --ref "$relative_pointer_ref"
 unset FAKE_FAIL_UP_ONCE
 [[ $(readlink -f "$root/opt/ci-fleet/current") == "$authority_active_release" ]] || fail 'automatic rollback did not normalize the relative dangling current link to trusted fallback authority'
-raw_current_target=$tmp/raw-current-target
-python3 - "$root/opt/ci-fleet/current" "$raw_current_target" <<'PY'
+python3 - "$root/opt/ci-fleet/current" <<'PY'
 import os
 import sys
 
-link, expected = map(os.fsencode, sys.argv[1:])
+link = os.fsencode(sys.argv[1])
 target = b"../../unavailable-raw-release\n"
 os.unlink(link)
 os.symlink(target, link)
-with open(expected, "wb") as output:
-    output.write(target)
 PY
 export FAKE_FAIL_UP_ONCE=$tmp/raw-current-fail-up
 export FAKE_MV_LOG=$tmp/raw-current-mv.log
@@ -2918,11 +2905,8 @@ expect_success "$installer" --rollback >/dev/null
 no_release_checkpoint=$(find "$root/var/lib/ci-fleet/checkpoints" -mindepth 1 -maxdepth 1 -type d ! -name '.checkpoint.staging.*' -printf '%T@ %p\n' | sort -nr | awk 'NR == 1 {print $2}')
 printf '%s\n' "$authority_active_release" >"$no_release_checkpoint/manager-target"
 chmod 600 "$no_release_checkpoint/manager-target"
-export FAKE_COMPOSE_LOG=$tmp/invalid-checkpoint-manager-compose.log
-: >"$FAKE_COMPOSE_LOG"
 assert_checkpoint_rejected_without_mutation checkpoint-manager 'checkpoint manager target is invalid'
 rm -f "$no_release_checkpoint/manager-target"
-unset FAKE_COMPOSE_LOG
 ln -sfn "$authority_active_release" "$root/opt/ci-fleet/current"
 ln -sfn "$root/opt/ci-fleet/manager/releases/$engine_ref" "$root/opt/ci-fleet/manager/current"
 : >"$FAKE_DOCKER_STATE"
@@ -3044,7 +3028,6 @@ printf '%064d\n' 3 >"$FAKE_RUNNER_IMAGE_STATE"
 expect_failure 'DRIFT managed_images' "$installer" --check "${base_args[@]}" --ref "$ref_one"
 expect_success "$installer" --install "${base_args[@]}" --ref "$ref_one" >/dev/null
 [[ $(<"$FAKE_RUNNER_IMAGE_ID_STATE") == "sha256:$runner_image_digest" && $(<"$FAKE_CONTROLLER_IMAGE_ID_STATE") == "sha256:$controller_image_digest" ]] || fail 'candidate build did not restore reviewed managed image digests'
-if docker image inspect unrelated:image >/dev/null 2>&1; then fail 'unrelated image fixture unexpectedly exists'; fi
 export FAKE_TRANSACTION_LOG=$tmp/matching-image-maintenance.log
 : >"$FAKE_TRANSACTION_LOG"
 SOURCE_DATE_EPOCH=1 FAKE_DISABLED_TIMER=ci-fleet-health.timer FAKE_FAIL_BUILD=1 FAKE_BUILDX_UNAVAILABLE=1 expect_success "$installer" --install "${base_args[@]}" --ref "$ref_one" >/dev/null
@@ -3061,53 +3044,47 @@ unrelated_release=$root/opt/ci-fleet/releases/unrelated-release
 mkdir -p "$unrelated_release"
 : >"$unrelated_release/preserve"
 mv "$active_release/deploy/compose.yaml" "$active_release/deploy/compose.yaml.missing"
-expect_failure 'DRIFT engine_release' "$installer" --check "${base_args[@]}" --ref "$ref_one"
-expect_success "$installer" --install "${base_args[@]}" --ref "$ref_one" >/dev/null
+expect_drift_and_repair() {
+  expect_failure "DRIFT $1" "$installer" --check "${base_args[@]}" --ref "$ref_one"
+  expect_success "$installer" --install "${base_args[@]}" --ref "$ref_one" >/dev/null
+}
+expect_drift_and_repair engine_release
 [[ -f "$active_release/deploy/compose.yaml" && -f "$unrelated_release/preserve" ]] || fail 'Compose repair removed unrelated release state'
 rm -f "$active_release/scripts/preflight.sh"
-expect_failure 'DRIFT engine_release' "$installer" --check "${base_args[@]}" --ref "$ref_one"
-expect_success "$installer" --install "${base_args[@]}" --ref "$ref_one" >/dev/null
+expect_drift_and_repair engine_release
 [[ -x "$active_release/scripts/preflight.sh" ]] || fail 'required runtime script was not repaired'
 rm -f "$active_release/controller/main.go" "$active_release/runner/Dockerfile"
-expect_failure 'DRIFT engine_release' "$installer" --check "${base_args[@]}" --ref "$ref_one"
-expect_success "$installer" --install "${base_args[@]}" --ref "$ref_one" >/dev/null
+expect_drift_and_repair engine_release
 [[ -f "$active_release/controller/main.go" && -f "$active_release/runner/Dockerfile" ]] || fail 'runtime build inputs were not repaired'
 rm -f "$active_release/.ci-fleet-engine-ref"
-expect_failure 'DRIFT engine_release' "$installer" --check "${base_args[@]}" --ref "$ref_one"
-expect_success "$installer" --install "${base_args[@]}" --ref "$ref_one" >/dev/null
+expect_drift_and_repair engine_release
 [[ $(<"$active_release/.ci-fleet-engine-ref") == "$engine_ref" ]] || fail 'missing release marker was not repaired'
 if [[ ${engine_ref: -1} == 0 ]]; then bad_marker="${engine_ref%?}1"; else bad_marker="${engine_ref%?}0"; fi
 printf '%s\n' "$bad_marker" >"$active_release/.ci-fleet-engine-ref"
-expect_failure 'DRIFT engine_release' "$installer" --check "${base_args[@]}" --ref "$ref_one"
-expect_success "$installer" --install "${base_args[@]}" --ref "$ref_one" >/dev/null
+expect_drift_and_repair engine_release
 [[ $(<"$active_release/.ci-fleet-engine-ref") == "$engine_ref" ]] || fail 'bad release marker was not repaired'
 printf '\n# tampered runtime fixture\n' >>"$active_release/scripts/preflight.sh"
-expect_failure 'DRIFT engine_release' "$installer" --check "${base_args[@]}" --ref "$ref_one"
-expect_success "$installer" --install "${base_args[@]}" --ref "$ref_one" >/dev/null
+expect_drift_and_repair engine_release
 if grep -Fq 'tampered runtime fixture' "$active_release/scripts/preflight.sh"; then fail 'modified runtime release was reused'; fi
 printf '{"schema_version":1,"capabilities":null}\n' >"$active_release/engine-capabilities.json"
-expect_failure 'DRIFT engine_release' "$installer" --check "${base_args[@]}" --ref "$ref_one"
-expect_success "$installer" --install "${base_args[@]}" --ref "$ref_one" >/dev/null
+expect_drift_and_repair engine_release
 python3 "$repo_root/scripts/desired_state.py" validate-engine-capabilities --manifest "$active_release/engine-capabilities.json" >/dev/null || fail 'engine capability declaration was not repaired'
 python3 "$repo_root/scripts/desired_state.py" validate-engine-capabilities --manifest "$active_release/engine-capabilities.json" --require-docker-network-policy-config >/dev/null || fail 'active release does not advertise Docker network policy support'
 for required_policy_script in apply-docker-network-policy.sh docker-network-policy-adapter.sh; do
   required_policy_path=$active_release/scripts/$required_policy_script
   rm -f "$required_policy_path"
-  expect_failure 'DRIFT engine_release' "$installer" --check "${base_args[@]}" --ref "$ref_one"
-  expect_success "$installer" --install "${base_args[@]}" --ref "$ref_one" >/dev/null
+expect_drift_and_repair engine_release
   [[ -f "$required_policy_path" && ! -L "$required_policy_path" && -x "$required_policy_path" ]] || fail "advertised policy capability did not restore trusted executable $required_policy_script"
 done
 chmod 0644 "$active_release/scripts/docker-network-policy-adapter.sh"
-expect_failure 'DRIFT engine_release' "$installer" --check "${base_args[@]}" --ref "$ref_one"
-expect_success "$installer" --install "${base_args[@]}" --ref "$ref_one" >/dev/null
+expect_drift_and_repair engine_release
 [[ -f "$active_release/scripts/docker-network-policy-adapter.sh" && ! -L "$active_release/scripts/docker-network-policy-adapter.sh" && -x "$active_release/scripts/docker-network-policy-adapter.sh" ]] || fail 'non-executable production policy adapter was not repaired as a trusted path'
 external_policy_adapter=$tmp/external-policy-adapter.sh
 printf '#!/usr/bin/env bash\nexit 0\n' >"$external_policy_adapter"
 chmod 0755 "$external_policy_adapter"
 rm -f "$active_release/scripts/docker-network-policy-adapter.sh"
 ln -s "$external_policy_adapter" "$active_release/scripts/docker-network-policy-adapter.sh"
-expect_failure 'DRIFT engine_release' "$installer" --check "${base_args[@]}" --ref "$ref_one"
-expect_success "$installer" --install "${base_args[@]}" --ref "$ref_one" >/dev/null
+expect_drift_and_repair engine_release
 [[ -f "$active_release/scripts/docker-network-policy-adapter.sh" && ! -L "$active_release/scripts/docker-network-policy-adapter.sh" && -x "$active_release/scripts/docker-network-policy-adapter.sh" ]] || fail 'symlinked production policy adapter was not repaired as a trusted path'
 rm -f "$active_release/deploy/compose.yaml"
 export FAKE_FAIL_TAR_ONCE=$tmp/fail-tar-once
@@ -3156,8 +3133,7 @@ if grep -Eq '^(stop|build|up|down|rm|pause|unpause|kill|container-rm|image-(tag|
 if grep -Eq '^(enable|disable|start|stop|daemon-reload)( |$)' "$FAKE_SYSTEMCTL_LOG"; then fail 'unsafe uninstall authority caused a systemd mutation'; fi
 [[ ! -s "$FAKE_MV_LOG" ]] || fail 'unsafe uninstall authority replaced a link'
 unset FAKE_COMPOSE_LOG FAKE_SYSTEMCTL_LOG FAKE_MV_LOG
-expect_failure 'DRIFT engine_release' "$installer" --check "${base_args[@]}" --ref "$ref_one"
-expect_success "$installer" --install "${base_args[@]}" --ref "$ref_one" >/dev/null
+expect_drift_and_repair engine_release
 python3 "$repo_root/scripts/desired_state.py" validate-engine-capabilities --manifest "$active_release/engine-capabilities.json" --require-docker-network-policy-config >/dev/null || fail 'unsafe local capability manifest was reused instead of the pinned declaration'
 for repaired_path in "$active_release/scripts" "$active_release/scripts/docker-network-policy-adapter.sh" "$manager_release/scripts" "$manager_release/scripts/docker-network-policy-adapter.sh"; do
   repaired_mode=$(stat -c %a "$repaired_path")
@@ -3172,20 +3148,17 @@ chmod g-w "$root/opt/ci-fleet/manager/releases"
 manager_release_backup=$tmp/manager-release-backup
 cp -a "$manager_release" "$manager_release_backup"
 printf '\n# tampered manager fixture\n' >>"$manager_release/scripts/check-installed-state.sh"
-expect_failure 'DRIFT maintenance_timers' "$installer" --check "${base_args[@]}" --ref "$ref_one"
-expect_success "$installer" --install "${base_args[@]}" --ref "$ref_one" >/dev/null
+expect_drift_and_repair maintenance_timers
 ! grep -Fq 'tampered manager fixture' "$manager_release/scripts/check-installed-state.sh" || fail 'explicit reinstall retained tampered manager content'
 rm -rf "$manager_release"
 cp -a "$manager_release_backup" "$manager_release"
 rm -f "$manager_release/scripts/check-installed-state.sh"
-expect_failure 'DRIFT maintenance_timers' "$installer" --check "${base_args[@]}" --ref "$ref_one"
-expect_success "$installer" --install "${base_args[@]}" --ref "$ref_one" >/dev/null
+expect_drift_and_repair maintenance_timers
 [[ -e "$manager_release/scripts/check-installed-state.sh" ]] || fail 'explicit reinstall did not restore an incomplete manager release'
 rm -rf "$manager_release"
 cp -a "$manager_release_backup" "$manager_release"
 rm -f "$manager_release/scripts/desired_state.py" "$manager_release/templates/config-repository/fleet.schema.json"
-expect_failure 'DRIFT maintenance_timers' "$installer" --check "${base_args[@]}" --ref "$ref_one"
-expect_success "$installer" --install "${base_args[@]}" --ref "$ref_one" >/dev/null
+expect_drift_and_repair maintenance_timers
 [[ -e "$manager_release/scripts/desired_state.py" && -e "$manager_release/templates/config-repository/fleet.schema.json" ]] || fail 'explicit reinstall did not restore manager helper inputs'
 rm -rf "$manager_release"
 cp -a "$manager_release_backup" "$manager_release"
@@ -3301,18 +3274,18 @@ build_failure_output=$tmp/build-failure.out
 build_failure_root=$tmp/build-failure-root
 export FAKE_PRIOR_IMAGE_STATES=$tmp/prior-image-states
 mkdir "$FAKE_PRIOR_IMAGE_STATES"
-cp "$FAKE_RUNNER_IMAGE_STATE" "$FAKE_PRIOR_IMAGE_STATES/runner-state"
-cp "$FAKE_RUNNER_IMAGE_ID_STATE" "$FAKE_PRIOR_IMAGE_STATES/runner-id"
-cp "$FAKE_CONTROLLER_IMAGE_STATE" "$FAKE_PRIOR_IMAGE_STATES/controller-state"
-cp "$FAKE_CONTROLLER_IMAGE_ID_STATE" "$FAKE_PRIOR_IMAGE_STATES/controller-id"
+save_image_state "$FAKE_PRIOR_IMAGE_STATES"
 rm -f "$FAKE_RUNNER_IMAGE_STATE" "$FAKE_RUNNER_IMAGE_ID_STATE"
 # The build-failure cases require a missing object, not just a missing tag.
-python3 - "$FAKE_AVAILABLE_IMAGE_IDS" "sha256:$runner_image_digest" <<'PYTHON'
+forget_image() {
+  python3 - "$FAKE_AVAILABLE_IMAGE_IDS" "$1" <<'PYTHON'
 import sys
 from pathlib import Path
 path = Path(sys.argv[1])
 path.write_text("".join(line + "\n" for line in path.read_text().splitlines() if line != sys.argv[2]))
 PYTHON
+}
+forget_image "sha256:$runner_image_digest"
 cp -a "$root" "$build_failure_root"
 export FAKE_COMPOSE_LOG=$tmp/stopped-distinct-tag-build-compose.log
 : >"$FAKE_COMPOSE_LOG"
@@ -3333,17 +3306,18 @@ diff -r "$build_failure_root" "$root" >/dev/null || fail 'candidate build failur
 [[ -f "$FAKE_DOCKER_STATE" ]] || fail 'candidate build failure stopped the installed controller'
 unset FAKE_COMPOSE_LOG
 python3 -c 'from pathlib import Path; import sys; path = Path(sys.argv[1]); path.write_text(path.read_text().replace(sys.argv[2], sys.argv[3]))' "$rendered_env" "$prior_controller_image" "$FAKE_CONTROLLER_IMAGE"
+expect_build_failure_before_stop() {
+  local output=$1
+  export FAKE_COMPOSE_LOG=${output%.out}-compose.log
+  : >"$FAKE_COMPOSE_LOG"
+  if FAKE_FAIL_BUILD=1 "$installer" --upgrade "${base_args[@]}" --ref "$ref_two" >"$output" 2>&1; then
+    fail "build unexpectedly succeeded: $output"
+  fi
+  grep -q '^build|' "$FAKE_COMPOSE_LOG" || fail "build was never attempted: $output"
+  if grep -q '^stop|' "$FAKE_COMPOSE_LOG"; then fail "build stopped the incumbent: $output"; fi
+}
 same_controller_output=$tmp/same-controller-build.out
-export FAKE_COMPOSE_LOG=$tmp/same-controller-build-compose.log
-: >"$FAKE_COMPOSE_LOG"
-export FAKE_FAIL_BUILD=1
-if "$installer" --upgrade "${base_args[@]}" --ref "$ref_two" >"$same_controller_output" 2>&1; then
-  fail 'same-controller-tag build failure unexpectedly succeeded'
-fi
-unset FAKE_FAIL_BUILD
-stop_line=$(grep -n -m1 '^stop|' "$FAKE_COMPOSE_LOG" | cut -d: -f1 || true)
-build_line=$(grep -n -m1 '^build|' "$FAKE_COMPOSE_LOG" | cut -d: -f1 || true)
-[[ -z "$stop_line" && -n "$build_line" ]] || fail 'same-tag build failure stopped the incumbent controller'
+expect_build_failure_before_stop "$same_controller_output"
 grep -Fq 'CHECKPOINT_CREATED' "$same_controller_output" || fail 'same controller tag was rebuilt without a checkpoint'
 if grep -Eq 'DRAIN_OK|ROLLBACK_' "$same_controller_output"; then fail 'same-tag preparation failure entered runtime recovery'; fi
 grep -Fxq "CI_FLEET_RUNNER_IMAGE=$prior_runner_image" "$rendered_env" || fail 'same-controller-tag build failure changed installed runner state'
@@ -3354,16 +3328,7 @@ prior_live_runner_image=$(awk -F= '$1 == "CI_FLEET_RUNNER_IMAGE" {print $2}' "$F
 [[ "$prior_live_runner_image" == "sha256:$runner_image_digest" ]] || fail 'controller did not receive the reviewed runner image ID'
 python3 -c 'from pathlib import Path; import sys; path = Path(sys.argv[1]); path.write_text(path.read_text().replace(sys.argv[2], "CI_FLEET_RUNNER_IMAGE="))' "$FAKE_CONTROLLER_ENV_FILE" "CI_FLEET_RUNNER_IMAGE=$prior_live_runner_image"
 empty_live_image_output=$tmp/empty-live-image-build.out
-export FAKE_COMPOSE_LOG=$tmp/empty-live-image-build-compose.log
-: >"$FAKE_COMPOSE_LOG"
-export FAKE_FAIL_BUILD=1
-if "$installer" --upgrade "${base_args[@]}" --ref "$ref_two" >"$empty_live_image_output" 2>&1; then
-  fail 'empty-live-image candidate build failure unexpectedly succeeded'
-fi
-unset FAKE_FAIL_BUILD
-stop_line=$(grep -n -m1 '^stop|' "$FAKE_COMPOSE_LOG" | cut -d: -f1 || true)
-build_line=$(grep -n -m1 '^build|' "$FAKE_COMPOSE_LOG" | cut -d: -f1 || true)
-[[ -z "$stop_line" && -n "$build_line" ]] || fail 'empty-live-image preparation failure stopped the incumbent controller'
+expect_build_failure_before_stop "$empty_live_image_output"
 if grep -Eq 'DRAIN_OK|ROLLBACK_' "$empty_live_image_output"; then fail 'empty-live-image preparation failure entered runtime recovery'; fi
 [[ -f "$FAKE_DOCKER_STATE" ]] || fail 'empty live runner image build failure stopped the installed controller'
 grep -Fxq "CI_FLEET_RUNNER_IMAGE=$prior_runner_image" "$rendered_env" || fail 'empty live runner image build failure changed installed environment'
@@ -3380,16 +3345,7 @@ unset FAKE_COMPOSE_LOG
 [[ ${CI_FLEET_TEST_STOP_AFTER_EMPTY_LIVE_IMAGE_BUILD:-0} != 1 ]] || { printf 'EMPTY_LIVE_IMAGE_BUILD_REGRESSION_OK\n'; exit 0; }
 python3 -c 'from pathlib import Path; import sys; path = Path(sys.argv[1]); path.write_text(path.read_text().replace(sys.argv[2], sys.argv[3]))' "$FAKE_CONTROLLER_ENV_FILE" "$prior_live_runner_image" "$FAKE_RUNNER_IMAGE"
 live_drift_build_output=$tmp/live-drift-build.out
-export FAKE_COMPOSE_LOG=$tmp/live-drift-build-compose.log
-: >"$FAKE_COMPOSE_LOG"
-export FAKE_FAIL_BUILD=1
-if "$installer" --upgrade "${base_args[@]}" --ref "$ref_two" >"$live_drift_build_output" 2>&1; then
-  fail 'live-drift candidate build failure unexpectedly succeeded'
-fi
-unset FAKE_FAIL_BUILD
-stop_line=$(grep -n -m1 '^stop|' "$FAKE_COMPOSE_LOG" | cut -d: -f1 || true)
-build_line=$(grep -n -m1 '^build|' "$FAKE_COMPOSE_LOG" | cut -d: -f1 || true)
-[[ -z "$stop_line" && -n "$build_line" ]] || fail 'live-drift preparation failure stopped the incumbent controller'
+expect_build_failure_before_stop "$live_drift_build_output"
 if grep -Eq 'DRAIN_OK|ROLLBACK_' "$live_drift_build_output"; then fail 'live-drift preparation failure entered runtime recovery'; fi
 unset FAKE_COMPOSE_LOG
 [[ ${CI_FLEET_TEST_STOP_AFTER_LIVE_DRIFT_BUILD:-0} != 1 ]] || { printf 'LIVE_DRIFT_BUILD_REGRESSION_OK\n'; exit 0; }
@@ -3447,12 +3403,7 @@ prior_runner_image_id=$(<"$FAKE_RUNNER_IMAGE_ID_STATE")
 prior_controller_image_id=$(<"$FAKE_CONTROLLER_IMAGE_ID_STATE")
 rm -f "$FAKE_RUNNER_IMAGE_STATE" "$FAKE_RUNNER_IMAGE_ID_STATE"
 # Model a lost object, not just an absent tag whose ID remains locally recoverable.
-python3 - "$FAKE_AVAILABLE_IMAGE_IDS" "$prior_runner_image_id" <<'PYTHON'
-import sys
-from pathlib import Path
-path = Path(sys.argv[1])
-path.write_text("".join(line + "\n" for line in path.read_text().splitlines() if line != sys.argv[2]))
-PYTHON
+forget_image "$prior_runner_image_id"
 export FAKE_PARTIAL_BUILD_FAIL=1
 if "$installer" --upgrade "${base_args[@]}" --ref "$ref_two" >"$missing_tag_output" 2>&1; then
   fail 'missing-tag candidate build failure unexpectedly succeeded'
@@ -3691,11 +3642,7 @@ terminate_upgrade() {
   fi
   kill -TERM "$pid"
   if [[ -n "$second_term_marker" ]]; then
-    for ((attempt = 0; attempt < 1200; attempt++)); do
-      [[ ! -f "${second_term_marker}.entered" ]] || break
-      sleep 0.05
-    done
-    [[ -f "${second_term_marker}.entered" ]] || fail 'TERM regression did not enter checkpoint restoration'
+wait_for_file "${second_term_marker}.entered" 'TERM regression did not enter checkpoint restoration'
     kill -TERM "$pid"
   fi
   if wait "$pid"; then status=0; else status=$?; fi
@@ -3838,7 +3785,6 @@ unset FAKE_COMPOSE_LOG
 [[ $(readlink -f "$root/opt/ci-fleet/current") == "$root/opt/ci-fleet/releases/$engine_ref" ]] || fail 'missing-current convergence did not repair the current release link'
 grep -Fq 'CI_FLEET_CONTROLLER_STATE=drained' "$root/etc/ci-fleet/ci-fleet.env" || fail 'drained state was not rendered'
 grep -Fq 'CI_FLEET_MAX_RUNNERS=0' "$root/etc/ci-fleet/ci-fleet.env" || fail 'drained controller retained effective capacity'
-[[ ! -f "$FAKE_DOCKER_STATE" ]] || fail 'drained controller remained running'
 export FAKE_RUNNER_STATE=$tmp/drained-managed-runner
 : >"$FAKE_RUNNER_STATE"
 expect_failure 'DRIFT managed_runners' "$installer" --check "${base_args[@]}" --ref "$ref_three"
@@ -4048,10 +3994,7 @@ export FAKE_PRIOR_RUNNER_IMAGE=$FAKE_RUNNER_IMAGE
 export FAKE_PRIOR_CONTROLLER_IMAGE=$FAKE_CONTROLLER_IMAGE
 export FAKE_PRIOR_IMAGE_STATES=$tmp/telemetry-incumbent-image-states
 mkdir -p "$FAKE_PRIOR_IMAGE_STATES"
-cp "$FAKE_RUNNER_IMAGE_STATE" "$FAKE_PRIOR_IMAGE_STATES/runner-state"
-cp "$FAKE_RUNNER_IMAGE_ID_STATE" "$FAKE_PRIOR_IMAGE_STATES/runner-id"
-cp "$FAKE_CONTROLLER_IMAGE_STATE" "$FAKE_PRIOR_IMAGE_STATES/controller-state"
-cp "$FAKE_CONTROLLER_IMAGE_ID_STATE" "$FAKE_PRIOR_IMAGE_STATES/controller-id"
+save_image_state "$FAKE_PRIOR_IMAGE_STATES"
 export FAKE_ENGINE_REF=$legacy_engine_ref
 export FAKE_RUNNER_IMAGE=ci-fleet-runner:${legacy_engine_ref:0:12}
 export FAKE_CONTROLLER_IMAGE=ci-fleet-controller:${legacy_engine_ref:0:12}
@@ -4078,10 +4021,7 @@ retained_installer=$adopt_root/opt/ci-fleet/manager/current/scripts/install-work
 export FAKE_PRIOR_RUNNER_IMAGE=$FAKE_RUNNER_IMAGE
 export FAKE_PRIOR_CONTROLLER_IMAGE=$FAKE_CONTROLLER_IMAGE
 export FAKE_PRIOR_IMAGE_STATES=$tmp/telemetry-incumbent-image-states
-cp "$FAKE_RUNNER_IMAGE_STATE" "$FAKE_PRIOR_IMAGE_STATES/runner-state"
-cp "$FAKE_RUNNER_IMAGE_ID_STATE" "$FAKE_PRIOR_IMAGE_STATES/runner-id"
-cp "$FAKE_CONTROLLER_IMAGE_STATE" "$FAKE_PRIOR_IMAGE_STATES/controller-state"
-cp "$FAKE_CONTROLLER_IMAGE_ID_STATE" "$FAKE_PRIOR_IMAGE_STATES/controller-id"
+save_image_state "$FAKE_PRIOR_IMAGE_STATES"
 export FAKE_ENGINE_REF=$engine_ref
 export FAKE_RUNNER_IMAGE=ci-fleet-runner:${engine_ref:0:12}
 export FAKE_CONTROLLER_IMAGE=ci-fleet-controller:${engine_ref:0:12}

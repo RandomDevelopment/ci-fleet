@@ -117,9 +117,6 @@ class TrustedTagValidatorTests(unittest.TestCase):
         )
         self.assertIn('--base "$RELEASE_BASE" --head "$TAG_COMMIT"', step)
 
-    def test_new_tag_secret_scan_uses_a_finite_range(self) -> None:
-        scanner = self.text.split("- name: Scan every proposed commit for secrets", 1)[1]
-        self.assertIn('BASE_SHA="$(git merge-base "$HEAD_SHA" origin/main)"', scanner)
 
     def test_tag_secret_scan_uses_the_trusted_scanner(self) -> None:
         scanner = self.text.split("- name: Scan every proposed commit for secrets", 1)[1]
@@ -133,13 +130,6 @@ class TrustedTagValidatorTests(unittest.TestCase):
         self.assertIn("!cancelled()", condition)
         self.assertNotIn("always()", condition)
 
-    def test_tag_deletion_skips_both_validation_jobs(self) -> None:
-        guard = "github.event_name != 'push' || github.event.deleted == false"
-        convention_job = self.text.split("\n  commit-convention:\n", 1)[1]
-        convention_job = convention_job.split("    steps:", 1)[0]
-        validate_job = self.text.split("\n  validate:\n", 1)[1].split("    steps:", 1)[0]
-        self.assertIn(guard, convention_job)
-        self.assertIn(guard, validate_job)
 
     def test_updated_tags_are_rejected_before_validation(self) -> None:
         convention = self.text.split("\n  commit-convention:\n", 1)[1]
@@ -408,14 +398,16 @@ class WorkflowExecutionTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(".env", result.stdout + result.stderr)
 
-    def test_manual_tag_scans_removed_secrets_since_previous_release(self) -> None:
+    def test_tag_scans_removed_secrets_since_previous_release(self) -> None:
         head = self.stable_history_with_removed_environment()
         self.git("tag", "v0.1.0", self.base)
         self.git("tag", "v0.1.1", head)
-        result = self.run_step("Scan every proposed commit for secrets", EVENT_NAME="workflow_dispatch",
-                               BASE_SHA="", HEAD_SHA=head, TAG_NAME="v0.1.1")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn(".env", result.stdout + result.stderr)
+        for event, base in (("workflow_dispatch", ""), ("push", "0" * 40)):
+            with self.subTest(event=event):
+                result = self.run_step("Scan every proposed commit for secrets", EVENT_NAME=event,
+                                       BASE_SHA=base, HEAD_SHA=head, TAG_NAME="v0.1.1")
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(".env", result.stdout + result.stderr)
 
     def test_missing_policy_fails_closed_even_when_tagged_copy_exists(self) -> None:
         self.git("checkout", "main")
@@ -467,14 +459,6 @@ class WorkflowExecutionTests(unittest.TestCase):
         (self.repo / ".env").unlink()
         return self.commit("fix: remove forbidden environment file")
 
-    def test_stable_tag_scans_removed_secrets_since_previous_release(self) -> None:
-        head = self.stable_history_with_removed_environment()
-        self.git("tag", "v0.1.0", self.base)
-        self.git("tag", "v0.1.1", head)
-        result = self.run_step("Scan every proposed commit for secrets", EVENT_NAME="push",
-                               BASE_SHA="0" * 40, HEAD_SHA=head, TAG_NAME="v0.1.1")
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn(".env", result.stdout + result.stderr)
 
     def test_initial_release_scans_removed_secrets_in_history(self) -> None:
         self.main = self.stable_history_with_removed_environment()

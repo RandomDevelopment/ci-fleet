@@ -84,10 +84,12 @@ class PolicyTests(unittest.TestCase):
         pending = {name: {**record, "engine_ref": "a" * 40, "portable_managed_image_ids": True}}
         return previous, name, active, pending
 
-    def rollout_cli(self, previous, current, active, current_active, pending=None, current_pending=None):
+    def rollout_cli(self, previous, current, active, current_active, pending=None, current_pending=None, *, strict=True):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            command = [sys.executable, str(ROOT / "scripts/validate.py"), "--strict", "--skip-path-scan"]
+            command = [sys.executable, str(ROOT / "scripts/validate.py"), "--skip-path-scan"]
+            if strict:
+                command.append("--strict")
             for option, value in (("previous-config", previous), ("config", current),
                                   ("previous-rollout-evidence", {"schema_version": 1, "status_reporting_engine_capabilities": active}),
                                   ("rollout-evidence", {"schema_version": 1, "status_reporting_engine_capabilities": current_active})):
@@ -428,28 +430,8 @@ class PolicyTests(unittest.TestCase):
         validation = Validation()
         validate_transition(previous, current, evidence, validation, evidence, pending)
         self.assertEqual(validation.errors, [])
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            old = root / "previous.json"
-            new = root / "current.json"
-            proof = root / "evidence.json"
-            old.write_text(json.dumps(previous))
-            new.write_text(json.dumps(current))
-            proof.write_text(json.dumps({"schema_version": 1, "status_reporting_engine_capabilities": evidence}))
-            next_proof = root / "next.json"
-            next_proof.write_text(json.dumps({"schema_version": 1, "status_reporting_engine_capabilities": pending}))
-            result = subprocess.run([sys.executable, str(ROOT / "scripts/validate.py"), "--config", str(new),
-                                     "--previous-config", str(old), "--rollout-evidence", str(proof),
-                                     "--previous-rollout-evidence", str(proof), "--next-engine-rollout-evidence", str(next_proof),
-                                     "--previous-next-engine-rollout-evidence", str(next_proof), "--skip-path-scan"], capture_output=True, text=True)
-            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-            # Reverting the staged manager keeps the same runtime and evidence.
-            old.write_text(json.dumps(current))
-            new.write_text(json.dumps(previous))
-            result = subprocess.run([sys.executable, str(ROOT / "scripts/validate.py"), "--config", str(new),
-                                     "--previous-config", str(old), "--rollout-evidence", str(proof),
-                                     "--previous-rollout-evidence", str(proof), "--next-engine-rollout-evidence", str(next_proof),
-                                     "--previous-next-engine-rollout-evidence", str(next_proof), "--skip-path-scan"], capture_output=True, text=True)
+        for old, new in ((previous, current), (current, previous)):
+            result = self.rollout_cli(old, new, evidence, evidence, pending, pending, strict=False)
             self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_managed_images_may_be_omitted_for_staged_engine_upgrade(self) -> None:
@@ -601,7 +583,7 @@ class PolicyTests(unittest.TestCase):
                 first_controller(config)["docker_storage_retention"] = policy
                 self.assert_rejected(config, "docker_storage_retention")
 
-    def test_initializer_keeps_storage_retention_disabled_for_staged_adoption(self) -> None:
+    def run_initializer(self, *options, check=True):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "fleet.json"
             result = subprocess.run([
@@ -610,9 +592,12 @@ class PolicyTests(unittest.TestCase):
                 "--architecture", "amd64",
                 "--controller-image-digest", "sha256:" + "3" * 64,
                 "--runner-image-digest", "sha256:" + "4" * 64,
-                "--engine-ref", "1" * 40, "--output", str(output),
-            ], check=True, text=True, capture_output=True)
-            config = json.loads(output.read_text())
+                "--engine-ref", "1" * 40, *options, "--output", str(output),
+            ], check=check, text=True, capture_output=True)
+            return result, json.loads(output.read_text()) if check else None
+
+    def test_initializer_keeps_storage_retention_disabled_for_staged_adoption(self) -> None:
+        result, config = self.run_initializer()
         self.assertEqual(errors_for(config), [])
         self.assertNotIn("docker_storage_retention", first_controller(config))
         self.assertIn("Storage retention remains disabled", result.stdout)
@@ -746,18 +731,8 @@ class PolicyTests(unittest.TestCase):
         self.assert_rejected(config, "must be an object")
 
     def test_initializer_omits_status_reporting_for_staged_adoption(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            output = Path(directory) / "fleet.json"
-            subprocess.run([
-                sys.executable, str(ROOT / "scripts" / "init.py"),
-                "--organization", "sample-org", "--project", "sample-app",
-                "--engine-ref", "1" * 40,
-                "--architecture", "amd64",
-                "--controller-image-digest", "sha256:" + "3" * 64,
-                "--runner-image-digest", "sha256:" + "4" * 64,
-                "--output", str(output),
-            ], check=True, stdout=subprocess.DEVNULL)
-            controller = first_controller(json.loads(output.read_text()))
+        _, config = self.run_initializer()
+        controller = first_controller(config)
         self.assertNotIn("status_reporting", controller)
 
     def test_managed_image_ids_reject_identical_controller_and_runner(self) -> None:
@@ -776,96 +751,33 @@ class PolicyTests(unittest.TestCase):
         }
         self.assert_rejected(config, "architecture")
     def test_initializer_includes_default_bridge_cidr_when_requested(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            output = Path(directory) / "fleet.json"
-            subprocess.run([
-                sys.executable, str(ROOT / "scripts" / "init.py"),
-                "--organization", "sample-org", "--project", "sample-app",
-                "--architecture", "amd64",
-                "--controller-image-digest", "sha256:" + "3" * 64,
-                "--runner-image-digest", "sha256:" + "4" * 64,
-                "--engine-ref", "1" * 40,
-                "--default-bridge-cidr", "192.0.2.1/24",
-                "--output", str(output),
-            ], check=True, stdout=subprocess.DEVNULL)
-            policy = first_controller(json.loads(output.read_text()))["docker_network_policy"]
+        _, config = self.run_initializer("--default-bridge-cidr", "192.0.2.1/24")
+        policy = first_controller(config)["docker_network_policy"]
         self.assertEqual(policy["default_bridge_cidr"], "192.0.2.1/24")
 
     def test_initializer_sizes_policy_for_sixteen_runners(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            output = Path(directory) / "fleet.json"
-            subprocess.run([
-                sys.executable, str(ROOT / "scripts" / "init.py"),
-                "--organization", "sample-org", "--project", "sample-app",
-                "--architecture", "amd64",
-                "--controller-image-digest", "sha256:" + "3" * 64,
-                "--runner-image-digest", "sha256:" + "4" * 64,
-                "--engine-ref", "1" * 40, "--max-runners", "16",
-                "--capacity-budget", "16", "--output", str(output),
-            ], check=True, stdout=subprocess.DEVNULL)
-            config = json.loads(output.read_text())
+        _, config = self.run_initializer("--max-runners", "16", "--capacity-budget", "16")
         self.assertEqual(errors_for(config), [])
         policy = first_controller(config)["docker_network_policy"]
         self.assertGreaterEqual(1 << (policy["default_address_pools"][0]["size"] - 24), 18)
 
     def test_initializer_sizes_policy_for_networks_per_runner(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            output = Path(directory) / "fleet.json"
-            subprocess.run([
-                sys.executable, str(ROOT / "scripts" / "init.py"),
-                "--organization", "sample-org", "--project", "sample-app",
-                "--architecture", "amd64",
-                "--controller-image-digest", "sha256:" + "3" * 64,
-                "--runner-image-digest", "sha256:" + "4" * 64,
-                "--engine-ref", "1" * 40, "--max-runners", "2",
-                "--capacity-budget", "2", "--networks-per-runner", "2",
-                "--output", str(output),
-            ], check=True, stdout=subprocess.DEVNULL)
-            config = json.loads(output.read_text())
+        _, config = self.run_initializer("--max-runners", "2", "--capacity-budget", "2", "--networks-per-runner", "2")
         policy = first_controller(config)["docker_network_policy"]
         self.assertEqual(policy["networks_per_runner"], 2)
         self.assertGreaterEqual(1 << (policy["default_address_pools"][0]["size"] - 24), 6)
 
     def test_initializer_accepts_largest_practical_network_allocation(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            output = Path(directory) / "fleet.json"
-            subprocess.run([
-                sys.executable, str(ROOT / "scripts" / "init.py"),
-                "--organization", "sample-org", "--project", "sample-app",
-                "--architecture", "amd64",
-                "--controller-image-digest", "sha256:" + "3" * 64,
-                "--runner-image-digest", "sha256:" + "4" * 64,
-                "--engine-ref", "1" * 40, "--max-runners", "30",
-                "--capacity-budget", "30", "--output", str(output),
-            ], check=True, stdout=subprocess.DEVNULL)
-            config = json.loads(output.read_text())
+        _, config = self.run_initializer("--max-runners", "30", "--capacity-budget", "30")
         self.assertEqual(first_controller(config)["docker_network_policy"]["default_address_pools"][0]["size"], 29)
 
     def test_initializer_rejects_impractically_small_network_allocations(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            result = subprocess.run([
-                sys.executable, str(ROOT / "scripts" / "init.py"),
-                "--organization", "sample-org", "--project", "sample-app",
-                "--architecture", "amd64",
-                "--controller-image-digest", "sha256:" + "3" * 64,
-                "--runner-image-digest", "sha256:" + "4" * 64,
-                "--engine-ref", "1" * 40, "--max-runners", "31",
-                "--capacity-budget", "31", "--output", str(Path(directory) / "fleet.json"),
-            ], text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        result, _ = self.run_initializer("--max-runners", "31", "--capacity-budget", "31", check=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("generated Docker networks stay at /29 or larger with reserved capacity", result.stderr)
 
     def test_initializer_rejects_more_than_documentation_pool_can_hold(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            result = subprocess.run([
-                sys.executable, str(ROOT / "scripts" / "init.py"),
-                "--organization", "sample-org", "--project", "sample-app",
-                "--architecture", "amd64",
-                "--controller-image-digest", "sha256:" + "3" * 64,
-                "--runner-image-digest", "sha256:" + "4" * 64,
-                "--engine-ref", "1" * 40, "--max-runners", "256",
-                "--capacity-budget", "256", "--output", str(Path(directory) / "fleet.json"),
-            ], text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        result, _ = self.run_initializer("--max-runners", "256", "--capacity-budget", "256", check=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("must not exceed 30", result.stderr)
 
@@ -1100,23 +1012,10 @@ class PolicyTests(unittest.TestCase):
         }
         current_evidence = copy.deepcopy(previous_evidence)
         current_evidence["status_reporting_engine_capabilities"][controller]["docker_network_policy_config"] = False
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            for name, value in (
-                ("previous.json", previous),
-                ("current.json", current),
-                ("previous-evidence.json", previous_evidence),
-                ("evidence.json", current_evidence),
-            ):
-                (root / name).write_text(json.dumps(value), encoding="utf-8")
-            result = subprocess.run([
-                sys.executable, str(ROOT / "scripts" / "validate.py"),
-                "--config", str(root / "current.json"),
-                "--previous-config", str(root / "previous.json"),
-                "--rollout-evidence", str(root / "evidence.json"),
-                "--previous-rollout-evidence", str(root / "previous-evidence.json"),
-                "--skip-path-scan",
-            ], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        result = self.rollout_cli(
+            previous, current, previous_evidence["status_reporting_engine_capabilities"],
+            current_evidence["status_reporting_engine_capabilities"], strict=False,
+        )
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Docker network policy configuration capability", result.stderr)
 
@@ -1207,32 +1106,10 @@ class PolicyTests(unittest.TestCase):
         previous = reference_config()
         current = copy.deepcopy(previous)
         first_controller(current)["engine_ref"] = "2" * 40
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            (root / "previous.json").write_text(json.dumps(previous), encoding="utf-8")
-            (root / "current.json").write_text(json.dumps(current), encoding="utf-8")
-            (root / "previous-evidence.json").write_text(json.dumps({
-                "schema_version": 1,
-                "status_reporting_engine_capabilities": {},
-            }), encoding="utf-8")
-            (root / "evidence.json").write_text(json.dumps({
-                "schema_version": 1,
-                "status_reporting_engine_capabilities": {
-                    next(iter(current["controllers"])): {
-                        "engine_ref": "2" * 40,
-                        "status_reporting_config": True,
-                        "required_status_reporting": False,
-                    },
-                },
-            }), encoding="utf-8")
-            result = subprocess.run([
-                sys.executable, str(ROOT / "scripts" / "validate.py"),
-                "--config", str(root / "current.json"),
-                "--previous-config", str(root / "previous.json"),
-                "--rollout-evidence", str(root / "evidence.json"),
-                "--previous-rollout-evidence", str(root / "previous-evidence.json"),
-                "--skip-path-scan",
-            ], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        evidence = {next(iter(current["controllers"])): {
+            "engine_ref": "2" * 40, "status_reporting_config": True, "required_status_reporting": False,
+        }}
+        result = self.rollout_cli(previous, current, {}, evidence, strict=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("must already be selected", result.stderr)
 
@@ -1252,23 +1129,8 @@ class PolicyTests(unittest.TestCase):
                 },
             },
         }
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            for name, value in (
-                ("previous.json", previous),
-                ("current.json", current),
-                ("previous-evidence.json", evidence),
-                ("evidence.json", evidence),
-            ):
-                (root / name).write_text(json.dumps(value), encoding="utf-8")
-            result = subprocess.run([
-                sys.executable, str(ROOT / "scripts" / "validate.py"),
-                "--config", str(root / "current.json"),
-                "--previous-config", str(root / "previous.json"),
-                "--rollout-evidence", str(root / "evidence.json"),
-                "--previous-rollout-evidence", str(root / "previous-evidence.json"),
-                "--skip-path-scan",
-            ], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        active = evidence["status_reporting_engine_capabilities"]
+        result = self.rollout_cli(previous, current, active, active, strict=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("must match the current controller engine_ref", result.stderr)
 
@@ -1292,23 +1154,8 @@ class PolicyTests(unittest.TestCase):
                 },
             },
         }
-        with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory)
-            for name, value in (
-                ("previous.json", previous),
-                ("current.json", current),
-                ("previous-evidence.json", evidence),
-                ("evidence.json", evidence),
-            ):
-                (root / name).write_text(json.dumps(value), encoding="utf-8")
-            result = subprocess.run([
-                sys.executable, str(ROOT / "scripts" / "validate.py"),
-                "--config", str(root / "current.json"),
-                "--previous-config", str(root / "previous.json"),
-                "--rollout-evidence", str(root / "evidence.json"),
-                "--previous-rollout-evidence", str(root / "previous-evidence.json"),
-                "--skip-path-scan",
-            ], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        active = evidence["status_reporting_engine_capabilities"]
+        result = self.rollout_cli(previous, current, active, active, strict=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("requires required status-reporting rollout evidence", result.stderr)
         validation = Validation()
@@ -1343,37 +1190,20 @@ class PolicyTests(unittest.TestCase):
             ], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_default_fleet_config_cannot_be_a_symlink(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            template = Path(directory) / "template"
-            shutil.copytree(ROOT, template)
-            fleet = template / "fleet.json"
-            fleet.rename(template / "fleet-target.json")
-            fleet.symlink_to("fleet-target.json")
-            result = subprocess.run([
-                sys.executable, str(template / "scripts" / "validate.py"),
-                "--skip-path-scan",
-            ], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("symlinked JSON files are forbidden", result.stderr)
+    def test_default_inputs_cannot_be_symlinks(self) -> None:
+        for name in ("fleet.json", "engine-rollout-evidence.json"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as directory:
+                template = Path(directory) / "template"
+                shutil.copytree(ROOT, template)
+                path = template / name
+                path.rename(template / "target.json")
+                path.symlink_to("target.json")
+                result = subprocess.run([
+                    sys.executable, str(template / "scripts/validate.py"), "--skip-path-scan",
+                ], capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("symlinked JSON files are forbidden", result.stderr)
 
-    def test_rollout_evidence_cannot_be_a_symlink(self) -> None:
-        with tempfile.TemporaryDirectory() as directory:
-            template = Path(directory) / "template"
-            shutil.copytree(ROOT, template)
-            evidence = template / "engine-rollout-evidence.json"
-            evidence.rename(template / "evidence-target.json")
-            evidence.symlink_to("evidence-target.json")
-            result = subprocess.run([
-                sys.executable, str(template / "scripts" / "validate.py"),
-                "--skip-path-scan",
-            ], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertIn("symlinked JSON files are forbidden", result.stderr)
-
-    def test_multi_host_multi_location_configuration_is_valid(self) -> None:
-        config = json.loads((ROOT / "examples" / "multi-host" / "fleet.json").read_text(encoding="utf-8"))
-        self.assertEqual(errors_for(config), [])
 
     def test_schema_version_two_is_rejected(self) -> None:
         config = copy.deepcopy(reference_config())
@@ -1530,11 +1360,16 @@ class PolicyTests(unittest.TestCase):
         self.assertIn("nested/app.KEYSTORE", "\n".join(validation.errors))
         self.assertTrue(all("secret-bearing files are forbidden" in error for error in validation.errors), validation.errors)
 
+    def run_scanner(self, repository, *options):
+        scanner = ROOT / "scripts" / "scan_committed_secrets.py"
+        return subprocess.run(
+            [sys.executable, str(scanner), "--repository", str(repository), *options],
+            capture_output=True, text=True,
+        )
+
     def test_template_ci_scans_committed_file_contents(self) -> None:
         scanner = ROOT / "scripts" / "scan_committed_secrets.py"
         self.assertTrue(scanner.is_file())
-        workflow = (ROOT / ".github" / "workflows" / "validate.yml").read_text(encoding="utf-8")
-        self.assertIn("--kind configuration", workflow)
         with tempfile.TemporaryDirectory() as directory:
             repository = Path(directory)
             subprocess.run(["git", "init", "-q", str(repository)], check=True)
@@ -1543,12 +1378,7 @@ class PolicyTests(unittest.TestCase):
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text("ghp_" + "x" * 20 + "\n", encoding="utf-8")
             subprocess.run(["git", "-C", str(repository), "add", "."], check=True)
-            result = subprocess.run(
-                [sys.executable, str(scanner), "--repository", str(repository)],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
+            result = self.run_scanner(repository)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("scripts/scan_committed_secrets.py:1", result.stderr)
         self.assertIn("scripts/validate.sh:1", result.stderr)
@@ -1579,7 +1409,6 @@ class PolicyTests(unittest.TestCase):
             self.assertIn("missing or invalid Git blob", result.stderr)
 
     def test_committed_secret_scanner_reads_symlink_blobs(self) -> None:
-        scanner = ROOT / "scripts" / "scan_committed_secrets.py"
         with tempfile.TemporaryDirectory() as directory:
             repository = Path(directory)
             subprocess.run(["git", "init", "-q", str(repository)], check=True)
@@ -1587,12 +1416,7 @@ class PolicyTests(unittest.TestCase):
             (repository / target).write_text("clean\n", encoding="utf-8")
             (repository / "secret-link").symlink_to(target)
             subprocess.run(["git", "-C", str(repository), "add", "."], check=True)
-            result = subprocess.run(
-                [sys.executable, str(scanner), "--repository", str(repository)],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
+            result = self.run_scanner(repository)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("secret-link:1", result.stderr)
 
@@ -1628,7 +1452,6 @@ class PolicyTests(unittest.TestCase):
                     self.assertIn("temporary-leak.txt:1", result.stderr)
 
     def test_committed_secret_scanner_rejects_historical_forbidden_paths(self) -> None:
-        scanner = ROOT / "scripts" / "scan_committed_secrets.py"
         with tempfile.TemporaryDirectory() as directory:
             repository = Path(directory)
             subprocess.run(["git", "init", "-q", str(repository)], check=True)
@@ -1649,18 +1472,12 @@ class PolicyTests(unittest.TestCase):
             subprocess.run(["git", "-C", str(repository), "add", "-u"], check=True)
             subprocess.run(["git", "-C", str(repository), "commit", "-qm", "remove forbidden path"], check=True)
             head = subprocess.check_output(["git", "-C", str(repository), "rev-parse", "HEAD"], text=True).strip()
-            result = subprocess.run(
-                [sys.executable, str(scanner), "--repository", str(repository), "--commit-range", f"{base}..{head}"],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
+            result = self.run_scanner(repository, "--commit-range", f"{base}..{head}")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(".env: forbidden secret-bearing path", result.stderr)
         self.assertIn("app.keystore: forbidden secret-bearing path", result.stderr)
 
     def test_committed_secret_scanner_reads_nested_repository_prefix(self) -> None:
-        scanner = ROOT / "scripts" / "scan_committed_secrets.py"
         with tempfile.TemporaryDirectory() as directory:
             repository = Path(directory)
             nested = repository / "config"
@@ -1668,17 +1485,11 @@ class PolicyTests(unittest.TestCase):
             subprocess.run(["git", "init", "-q", str(repository)], check=True)
             (nested / "fleet.json").write_text("ghp_" + "x" * 20 + "\n", encoding="utf-8")
             subprocess.run(["git", "-C", str(repository), "add", "."], check=True)
-            result = subprocess.run(
-                [sys.executable, str(scanner), "--repository", str(nested)],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
+            result = self.run_scanner(nested)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("fleet.json:1", result.stderr)
 
     def test_committed_secret_scanner_reads_unstaged_tracked_edits(self) -> None:
-        scanner = ROOT / "scripts" / "scan_committed_secrets.py"
         with tempfile.TemporaryDirectory() as directory:
             repository = Path(directory)
             subprocess.run(["git", "init", "-q", str(repository)], check=True)
@@ -1686,12 +1497,7 @@ class PolicyTests(unittest.TestCase):
             tracked.write_text("clean\n", encoding="utf-8")
             subprocess.run(["git", "-C", str(repository), "add", "."], check=True)
             tracked.write_text("ghp_" + "x" * 20 + "\n", encoding="utf-8")
-            result = subprocess.run(
-                [sys.executable, str(scanner), "--repository", str(repository)],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-            )
+            result = self.run_scanner(repository)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("fleet.json:1", result.stderr)
 

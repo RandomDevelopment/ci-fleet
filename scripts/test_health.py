@@ -1,20 +1,15 @@
 #!/usr/bin/env python3
 import copy
-import importlib.util
 import json
 import os
-import sys
 import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+import health
+
 ROOT = Path(__file__).resolve().parents[1]
-SPEC = importlib.util.spec_from_file_location("health", ROOT / "scripts" / "health.py")
-health = importlib.util.module_from_spec(SPEC)
-assert SPEC.loader
-sys.modules[SPEC.name] = health
-SPEC.loader.exec_module(health)
 
 
 def healthy_snapshot():
@@ -243,13 +238,19 @@ class HealthTests(unittest.TestCase):
         external = health.build_status_report({**healthy_snapshot(), "docker_network_headroom": snapshot["docker_network_headroom"]}, report, generated_at=1_000)
         self.assertEqual(external["docker"]["network"], {"configured": 16, "used": 1, "free": 15, "legacy": 1})
 
-    def test_builtin_addressless_networks_are_ignored_but_custom_ones_are_legacy(self) -> None:
-        networks = {name: [{"IPAM": {"Config": []}}] for name in ("host", "none", "custom")}
+    def network_headroom(self, networks, values=None):
         def run(args):
             if args[:3] == ["docker", "network", "ls"]:
-                return health.subprocess.CompletedProcess(args, 0, "host\nnone\ncustom\n", "")
-            return health.subprocess.CompletedProcess(args, 0, json.dumps(networks[args[-1]]), "")
-        result = health._docker_network_headroom(run, network_policy_values(), docker_ok=True)
+                output = "\n".join(networks) + "\n"
+            else:
+                output = json.dumps(networks[args[-1]])
+            return health.subprocess.CompletedProcess(args, 0, output, "")
+
+        return health._docker_network_headroom(run, values or network_policy_values(), docker_ok=True)
+
+    def test_builtin_addressless_networks_are_ignored_but_custom_ones_are_legacy(self) -> None:
+        networks = {name: [{"IPAM": {"Config": []}}] for name in ("host", "none", "custom")}
+        result = self.network_headroom(networks)
         self.assertEqual(result["legacy"], 1)
 
     def test_builtin_null_ipam_keeps_transactional_health_below_failure(self) -> None:
@@ -260,12 +261,7 @@ class HealthTests(unittest.TestCase):
             "none": [{"IPAM": {"Config": None}}],
         }
 
-        def run(args):
-            if args[:3] == ["docker", "network", "ls"]:
-                return health.subprocess.CompletedProcess(args, 0, "bridge\nci-fleet_default\nhost\nnone\n", "")
-            return health.subprocess.CompletedProcess(args, 0, json.dumps(networks[args[-1]]), "")
-
-        network = health._docker_network_headroom(run, network_policy_values(), docker_ok=True)
+        network = self.network_headroom(networks)
         self.assertEqual(
             network,
             {"configured": 16, "used": 1, "free": 15, "reserve": 1, "legacy": 1, "state": "warning"},
@@ -275,26 +271,10 @@ class HealthTests(unittest.TestCase):
         self.assertNotIn("docker_network_inspection", {check["id"] for check in report["checks"]})
 
     def test_custom_null_ipam_still_fails_closed(self) -> None:
-        def run(args):
-            if args[:3] == ["docker", "network", "ls"]:
-                return health.subprocess.CompletedProcess(args, 0, "custom\n", "")
-            return health.subprocess.CompletedProcess(
-                args,
-                0,
-                json.dumps([{"IPAM": {"Config": None}}]),
-                "",
-            )
-
-        self.assert_unavailable_network(
-            health._docker_network_headroom(run, network_policy_values(), docker_ok=True)
-        )
+        self.assert_unavailable_network(self.network_headroom({"custom": [{"IPAM": {"Config": None}}]}))
 
     def test_overlapping_builtin_bridge_consumes_allocation_without_legacy_warning(self) -> None:
-        def run(args):
-            if args[:3] == ["docker", "network", "ls"]:
-                return health.subprocess.CompletedProcess(args, 0, "bridge\n", "")
-            return health.subprocess.CompletedProcess(args, 0, json.dumps([{"IPAM": {"Config": [{"Subnet": "198.51.100.0/28"}]}}]), "")
-        result = health._docker_network_headroom(run, network_policy_values(), docker_ok=True)
+        result = self.network_headroom({"bridge": [{"IPAM": {"Config": [{"Subnet": "198.51.100.0/28"}]}}]})
         self.assertEqual((result["used"], result["free"], result["legacy"], result["state"]), (1, 15, 0, "healthy"))
 
     def test_overlapping_builtin_bridge_warns_when_it_breaks_reviewed_capacity(self) -> None:
@@ -306,11 +286,7 @@ class HealthTests(unittest.TestCase):
             "CI_FLEET_DOCKER_DEFAULT_ADDRESS_POOL_0_SIZE": "29",
             "CI_FLEET_DOCKER_NETWORKS_PER_RUNNER": "2",
         })
-        def run(args):
-            if args[:3] == ["docker", "network", "ls"]:
-                return health.subprocess.CompletedProcess(args, 0, "bridge\n", "")
-            return health.subprocess.CompletedProcess(args, 0, json.dumps([{"IPAM": {"Config": [{"Subnet": "198.51.100.0/29"}]}}]), "")
-        result = health._docker_network_headroom(run, values, docker_ok=True)
+        result = self.network_headroom({"bridge": [{"IPAM": {"Config": [{"Subnet": "198.51.100.0/29"}]}}]}, values)
         self.assertEqual((result["configured"], result["used"], result["free"], result["legacy"], result["state"]), (4, 1, 3, 0, "warning"))
 
     def test_non_overlapping_builtin_bridge_is_not_legacy(self) -> None:
@@ -325,27 +301,15 @@ class HealthTests(unittest.TestCase):
         self.assertEqual(inspected, ["bridge"])
 
     def test_similar_user_network_is_legacy(self) -> None:
-        def run(args):
-            if args[:3] == ["docker", "network", "ls"]:
-                return health.subprocess.CompletedProcess(args, 0, "bridge-copy\n", "")
-            return health.subprocess.CompletedProcess(args, 0, json.dumps([{"IPAM": {"Config": [{"Subnet": "172.17.0.0/16"}]}}]), "")
-        result = health._docker_network_headroom(run, network_policy_values(), docker_ok=True)
+        result = self.network_headroom({"bridge-copy": [{"IPAM": {"Config": [{"Subnet": "172.17.0.0/16"}]}}]})
         self.assertEqual((result["used"], result["legacy"], result["state"]), (0, 1, "warning"))
 
     def test_broader_network_consumes_all_allocation_slots(self) -> None:
-        def run(args):
-            if args[:3] == ["docker", "network", "ls"]:
-                return health.subprocess.CompletedProcess(args, 0, "broad\n", "")
-            return health.subprocess.CompletedProcess(args, 0, json.dumps([{"IPAM": {"Config": [{"Subnet": "198.51.100.0/24"}]}}]), "")
-        result = health._docker_network_headroom(run, network_policy_values(), docker_ok=True)
+        result = self.network_headroom({"broad": [{"IPAM": {"Config": [{"Subnet": "198.51.100.0/24"}]}}]})
         self.assertEqual((result["used"], result["free"], result["state"]), (16, 0, "critical"))
 
     def test_network_containing_pool_consumes_all_intersecting_slots(self) -> None:
-        def run(args):
-            if args[:3] == ["docker", "network", "ls"]:
-                return health.subprocess.CompletedProcess(args, 0, "inverse\n", "")
-            return health.subprocess.CompletedProcess(args, 0, json.dumps([{"IPAM": {"Config": [{"Subnet": "198.51.100.0/23"}]}}]), "")
-        result = health._docker_network_headroom(run, network_policy_values(), docker_ok=True)
+        result = self.network_headroom({"inverse": [{"IPAM": {"Config": [{"Subnet": "198.51.100.0/23"}]}}]})
         self.assertEqual((result["used"], result["free"], result["state"]), (16, 0, "critical"))
 
     def test_large_pool_gap_counts_overlaps_without_materializing_slots(self) -> None:
@@ -359,11 +323,7 @@ class HealthTests(unittest.TestCase):
             "broad": [{"IPAM": {"Config": [{"Subnet": "240.0.0.0/8"}]}}],
             "duplicate": [{"IPAM": {"Config": [{"Subnet": "240.0.0.0/9"}]}}],
         }
-        def run(args):
-            if args[:3] == ["docker", "network", "ls"]:
-                return health.subprocess.CompletedProcess(args, 0, "broad\nduplicate\n", "")
-            return health.subprocess.CompletedProcess(args, 0, json.dumps(networks[args[-1]]), "")
-        result = health._docker_network_headroom(run, values, docker_ok=True)
+        result = self.network_headroom(networks, values)
         self.assertEqual((result["configured"], result["used"], result["free"]), (1 << 21, 1 << 21, 0))
 
     def test_network_removed_during_inspection_is_skipped_after_refresh(self) -> None:
@@ -398,19 +358,11 @@ class HealthTests(unittest.TestCase):
             "dual": [{"IPAM": {"Config": [{"Subnet": "2001:db8::/64"}, {"Subnet": "198.51.100.0/28"}]}}],
             "v6-only": [{"IPAM": {"Config": [{"Subnet": "2001:db8:1::/64"}]}}],
         }
-        def run(args):
-            if args[:3] == ["docker", "network", "ls"]:
-                return health.subprocess.CompletedProcess(args, 0, "dual\nv6-only\n", "")
-            return health.subprocess.CompletedProcess(args, 0, json.dumps(networks[args[-1]]), "")
-        result = health._docker_network_headroom(run, network_policy_values(), docker_ok=True)
+        result = self.network_headroom(networks)
         self.assertEqual((result["used"], result["legacy"], result["state"]), (1, 0, "healthy"))
 
     def test_malformed_ipv4_ipam_fails_inspection(self) -> None:
-        def run(args):
-            if args[:3] == ["docker", "network", "ls"]:
-                return health.subprocess.CompletedProcess(args, 0, "broken\n", "")
-            return health.subprocess.CompletedProcess(args, 0, json.dumps([{"IPAM": {"Config": [{"Subnet": "198.51.100.999/28"}]}}]), "")
-        self.assert_unavailable_network(health._docker_network_headroom(run, network_policy_values(), docker_ok=True))
+        self.assert_unavailable_network(self.network_headroom({"broken": [{"IPAM": {"Config": [{"Subnet": "198.51.100.999/28"}]}}]}))
 
     def test_status_report_publishes_all_measured_network_states_without_addresses(self) -> None:
         for state in ("healthy", "warning", "critical"):
@@ -509,9 +461,7 @@ class HealthTests(unittest.TestCase):
                 output = "a" * 12 + "\n" if args[:3] == ["docker", "ps", "-q"] else f"{runner_cpu.pop(0)}%\t256MiB / 2GiB\n"
                 return health.subprocess.CompletedProcess(args, 0, output, "")
 
-            previous_testing = os.environ.get("CI_FLEET_TESTING")
-            os.environ["CI_FLEET_TESTING"] = "1"
-            try:
+            with patch.dict(os.environ, CI_FLEET_TESTING="1"):
                 history.parent.mkdir(mode=0o700)
                 history.write_text('{"timestamp":999999}\n' * health.CAPACITY_MAX_SAMPLES)
                 history.chmod(0o600)
@@ -537,11 +487,6 @@ class HealthTests(unittest.TestCase):
                 runner_cpu.append(25.0)
                 self.assertTrue(health.record_capacity(history, snapshot, run=run, now=1_000_930))
                 self.assertEqual(json.loads(history.read_text().splitlines()[-1])["host"]["cpu_percent"], 80.0)
-            finally:
-                if previous_testing is None:
-                    os.environ.pop("CI_FLEET_TESTING", None)
-                else:
-                    os.environ["CI_FLEET_TESTING"] = previous_testing
 
     def test_failed_cpu_probe_preserves_capacity_baseline_and_history(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -550,9 +495,7 @@ class HealthTests(unittest.TestCase):
             history = root / "capacity" / "samples.jsonl"
             snapshot = healthy_snapshot()
             snapshot["runners"] = {"current": 0}
-            previous_testing = os.environ.get("CI_FLEET_TESTING")
-            os.environ["CI_FLEET_TESTING"] = "1"
-            try:
+            with patch.dict(os.environ, CI_FLEET_TESTING="1"):
                 (root / "proc/stat").write_text("cpu  100 0 50 800 50 0 0 0\n")
                 snapshot["cpu"] = health._cpu(root)
                 health.record_capacity(history, snapshot, now=1_000_000)
@@ -574,11 +517,6 @@ class HealthTests(unittest.TestCase):
                 prior = health._update_cpu_baseline(history, 1_000_060, cpu)
                 self.assertEqual(prior["total_ticks"], 1000)
                 self.assertEqual(cpu["total_ticks"], 1100)
-            finally:
-                if previous_testing is None:
-                    os.environ.pop("CI_FLEET_TESTING", None)
-                else:
-                    os.environ["CI_FLEET_TESTING"] = previous_testing
 
     def test_capacity_prunes_inactive_history_and_ignores_incomplete_samples(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -595,9 +533,7 @@ class HealthTests(unittest.TestCase):
             }
             history.write_text(json.dumps({**valid, "timestamp": 1}) + "\n" + json.dumps(valid) + "\n")
             history.chmod(0o600)
-            previous_testing = os.environ.get("CI_FLEET_TESTING")
-            os.environ["CI_FLEET_TESTING"] = "1"
-            try:
+            with patch.dict(os.environ, CI_FLEET_TESTING="1"):
                 self.assertFalse(health.record_capacity(history, {"runners": {"current": 0}, "cpu": {"total_ticks": 20, "idle_ticks": 10}}, now=1_000_000))
                 self.assertEqual(len(history.read_text().splitlines()), 1)
                 incomplete = {**valid, "timestamp": 999_998, "host": dict(valid["host"])}
@@ -622,11 +558,6 @@ class HealthTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "history must be root-owned"):
                     health.record_capacity(dangling, {"runners": {"current": 0}}, now=1_000_000)
                 self.assertFalse(dangling_target.exists())
-            finally:
-                if previous_testing is None:
-                    os.environ.pop("CI_FLEET_TESTING", None)
-                else:
-                    os.environ["CI_FLEET_TESTING"] = previous_testing
 
     def test_capacity_skips_successful_empty_runner_recheck(self) -> None:
         with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, {"CI_FLEET_TESTING": "1"}):
@@ -791,16 +722,9 @@ class HealthTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             history = Path(directory) / "capacity" / "samples.jsonl"
             history.parent.mkdir(mode=0o700)
-            previous_testing = os.environ.get("CI_FLEET_TESTING")
-            os.environ["CI_FLEET_TESTING"] = "1"
-            try:
+            with patch.dict(os.environ, CI_FLEET_TESTING="1"):
                 with self.assertRaisesRegex(ValueError, "stat collection failed"):
                     health.record_capacity(history, snapshot, run=run, now=1_000_000)
-            finally:
-                if previous_testing is None:
-                    os.environ.pop("CI_FLEET_TESTING", None)
-                else:
-                    os.environ["CI_FLEET_TESTING"] = previous_testing
 
     def test_external_heartbeats_detect_missing_and_stale_active_hosts(self) -> None:
         controllers = {
@@ -1069,22 +993,17 @@ class HealthTests(unittest.TestCase):
     def test_legacy_configuration_failure_remains_critical(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "health.json"
-            old_collect, old_send = getattr(health, "collect_snapshot"), getattr(health, "_send_heartbeat")
-            old_status_url = os.environ.pop("CI_FLEET_HEALTH_STATUS_URL", None)
-            setattr(health, "collect_snapshot", lambda _values: healthy_snapshot())
-            setattr(health, "_send_heartbeat", lambda _values, _report: 2)
-            try:
+            with (
+                patch.dict(os.environ, clear=True),
+                patch.object(health, "collect_snapshot", return_value=healthy_snapshot()),
+                patch.object(health, "_send_heartbeat", return_value=2),
+            ):
                 result = health._local(health.argparse.Namespace(
                     monitoring_config=Path(directory) / "missing.env", output=output, json=True,
                 ))
                 report = json.loads(output.read_text())
                 self.assertEqual((result, report["status"]), (2, "unhealthy"))
                 self.assertEqual(report["checks"][-1], {"id": "status_delivery", "status": "critical"})
-            finally:
-                setattr(health, "collect_snapshot", old_collect)
-                setattr(health, "_send_heartbeat", old_send)
-                if old_status_url is not None:
-                    os.environ["CI_FLEET_HEALTH_STATUS_URL"] = old_status_url
 
     def test_status_delivery_is_signed_and_outage_is_non_disruptive(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -1107,9 +1026,7 @@ class HealthTests(unittest.TestCase):
                 captured.update(url=request.full_url, headers=dict(request.header_items()), body=request.data, timeout=timeout)
                 return Response()
 
-            old = os.environ.get("CI_FLEET_TESTING")
-            os.environ["CI_FLEET_TESTING"] = "1"
-            try:
+            with patch.dict(os.environ, CI_FLEET_TESTING="1"):
                 self.assertEqual(health._send_status(values, report, now=1_000, nonce="a" * 32, opener=opener), 0)
                 self.assertIn("CI-Fleet-HMAC-SHA256", captured["headers"]["Authorization"])
                 expected = health.sign_headers("example-ci-01", captured["body"], key.read_bytes(), timestamp=1_000, nonce="a" * 32)
@@ -1137,11 +1054,6 @@ class HealthTests(unittest.TestCase):
                 self.assertEqual(local["status_reporting"]["state"], "delivered")
                 self.assertEqual(local["status_reporting"]["config_commit"], "a" * 40)
                 self.assertGreaterEqual(local["status_reporting"]["observed_at"], local["timestamp"])
-            finally:
-                if old is None:
-                    os.environ.pop("CI_FLEET_TESTING", None)
-                else:
-                    os.environ["CI_FLEET_TESTING"] = old
 
     def test_required_status_reporting_fails_closed_without_host_local_values(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -1149,13 +1061,10 @@ class HealthTests(unittest.TestCase):
             monitoring = Path(directory) / "monitoring.env"
             monitoring.write_text("CI_FLEET_HEALTH_SUPPRESS_DELIVERY=1\n")
             monitoring.chmod(0o600)
-            old_collect = health.collect_snapshot
-            old_required = os.environ.get("CI_FLEET_STATUS_REPORTING_REQUIRED")
-            old_testing = os.environ.get("CI_FLEET_TESTING")
-            os.environ["CI_FLEET_STATUS_REPORTING_REQUIRED"] = "1"
-            os.environ["CI_FLEET_TESTING"] = "1"
-            setattr(health, "collect_snapshot", lambda _values: healthy_snapshot())
-            try:
+            with (
+                patch.dict(os.environ, clear=True, CI_FLEET_STATUS_REPORTING_REQUIRED="1", CI_FLEET_TESTING="1"),
+                patch.object(health, "collect_snapshot", return_value=healthy_snapshot()),
+            ):
                 result = health._local(health.argparse.Namespace(
                     monitoring_config=monitoring, output=output, json=True,
                 ))
@@ -1164,28 +1073,15 @@ class HealthTests(unittest.TestCase):
                 self.assertEqual(report["checks"][-1], {"id": "status_delivery", "status": "warning"})
                 self.assertEqual(report["status_reporting"]["state"], "failed")
                 self.assertGreaterEqual(report["status_reporting"]["observed_at"], report["timestamp"])
-            finally:
-                setattr(health, "collect_snapshot", old_collect)
-                if old_required is None:
-                    os.environ.pop("CI_FLEET_STATUS_REPORTING_REQUIRED", None)
-                else:
-                    os.environ["CI_FLEET_STATUS_REPORTING_REQUIRED"] = old_required
-                if old_testing is None:
-                    os.environ.pop("CI_FLEET_TESTING", None)
-                else:
-                    os.environ["CI_FLEET_TESTING"] = old_testing
 
     def test_required_status_reporting_redacts_invalid_host_local_config(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "health.json"
             monitoring = Path(directory) / "monitoring.env"
-            old_collect = health.collect_snapshot
-            old_required = os.environ.get("CI_FLEET_STATUS_REPORTING_REQUIRED")
-            old_testing = os.environ.get("CI_FLEET_TESTING")
-            os.environ["CI_FLEET_STATUS_REPORTING_REQUIRED"] = "1"
-            os.environ["CI_FLEET_TESTING"] = "1"
-            setattr(health, "collect_snapshot", lambda _values: healthy_snapshot())
-            try:
+            with (
+                patch.dict(os.environ, clear=True, CI_FLEET_STATUS_REPORTING_REQUIRED="1", CI_FLEET_TESTING="1"),
+                patch.object(health, "collect_snapshot", return_value=healthy_snapshot()),
+            ):
                 for contents, mode in (
                     ("not-an-env-line\n", 0o600),
                     ("CI_FLEET_HEALTH_STATUS_URL=https://example.invalid/v1/status\n", 0o644),
@@ -1200,16 +1096,6 @@ class HealthTests(unittest.TestCase):
                     self.assertEqual(result, 1)
                     self.assertEqual(report["checks"][-1], {"id": "status_delivery", "status": "warning"})
                     self.assertNotIn("example.invalid", output.read_text())
-            finally:
-                setattr(health, "collect_snapshot", old_collect)
-                if old_required is None:
-                    os.environ.pop("CI_FLEET_STATUS_REPORTING_REQUIRED", None)
-                else:
-                    os.environ["CI_FLEET_STATUS_REPORTING_REQUIRED"] = old_required
-                if old_testing is None:
-                    os.environ.pop("CI_FLEET_TESTING", None)
-                else:
-                    os.environ["CI_FLEET_TESTING"] = old_testing
 
     def test_expired_active_resources_and_stopped_capacity_are_observable(self) -> None:
         cleanup = "KEEP container runner state=running expired=1 (routine cleanup never removes active containers)\nWOULD_REMOVE volume old expired=1\n"

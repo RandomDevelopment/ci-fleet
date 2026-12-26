@@ -9,7 +9,7 @@ import math
 import re
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 
 TASK_ID = re.compile(r"^[a-z0-9][a-z0-9-]{0,62}$")
@@ -23,7 +23,7 @@ PLAN_KEYS = {
 TASK_KEYS = {"id", "groups", "shards", "estimated_minutes_per_shard"}
 
 
-def fail(message: str) -> None:
+def fail(message: str) -> NoReturn:
     raise ValueError(message)
 
 
@@ -42,12 +42,10 @@ def exact_keys(value: Any, required: set[str], path: str, optional: set[str] | N
 def load_plan(path: Path) -> dict[str, Any]:
     try:
         value = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError as exc:
+    except FileNotFoundError:
         fail(f"{path} was not found")
-        raise AssertionError from exc
     except json.JSONDecodeError as exc:
         fail(f"{path}:{exc.lineno}:{exc.colno} is not valid JSON: {exc.msg}")
-        raise AssertionError from exc
     exact_keys(value, PLAN_KEYS, "$", {"$schema"})
     return value
 
@@ -69,7 +67,7 @@ def validate_and_expand(plan: dict[str, Any], group: str) -> tuple[dict[str, lis
         fail("$.tasks must be a non-empty array")
 
     seen: set[str] = set()
-    coverage = {"fast": 0, "full": 0}
+    has_fast = False
     include: list[dict[str, Any]] = []
     estimated_total = 0
     for index, task in enumerate(tasks):
@@ -91,8 +89,7 @@ def validate_and_expand(plan: dict[str, Any], group: str) -> tuple[dict[str, lis
             fail(f"{path}.groups must be unique")
         if "fast" in groups and "full" not in groups:
             fail(f"{path}.groups must include full whenever it includes fast")
-        for value in groups:
-            coverage[value] += 1
+        has_fast = has_fast or "fast" in groups
 
         shards = task["shards"]
         if type(shards) is not int or shards < 1:
@@ -113,12 +110,10 @@ def validate_and_expand(plan: dict[str, Any], group: str) -> tuple[dict[str, lis
                 )
                 estimated_total += estimate
 
-    if coverage["fast"] == 0 or coverage["full"] == 0:
+    if not has_fast:
         fail("$.tasks must provide both fast and full coverage")
     if len(include) > 256:
         fail(f"expanded {group} matrix has {len(include)} jobs; GitHub permits at most 256")
-    if not include:
-        fail(f"group {group} contains no tasks")
     return {"include": include}, math.ceil(estimated_total)
 
 

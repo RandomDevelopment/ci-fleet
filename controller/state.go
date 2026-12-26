@@ -1,6 +1,7 @@
 package main
 
 import (
+	"maps"
 	"sync"
 
 	"github.com/actions/scaleset"
@@ -79,15 +80,12 @@ func (r *runnerState) contains(name, expectedID string) bool {
 func (r *runnerState) markExited(name, expectedID string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if id, ok := r.busy[name]; ok && id == expectedID {
-		delete(r.busy, name)
-		r.exited[name] = id
-		return true
-	}
-	if id, ok := r.idle[name]; ok && id == expectedID {
-		delete(r.idle, name)
-		r.exited[name] = id
-		return true
+	for _, runners := range []map[string]string{r.busy, r.idle} {
+		if id, ok := runners[name]; ok && id == expectedID {
+			delete(runners, name)
+			r.exited[name] = id
+			return true
+		}
 	}
 	return false
 }
@@ -155,18 +153,10 @@ func (r *runnerState) drain() map[string]string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	all := make(map[string]string, len(r.idle)+len(r.busy)+len(r.exited))
-	for name, id := range r.idle {
-		all[name] = id
+	for _, runners := range []map[string]string{r.idle, r.busy, r.exited} {
+		maps.Copy(all, runners)
+		clear(runners)
 	}
-	for name, id := range r.busy {
-		all[name] = id
-	}
-	for name, id := range r.exited {
-		all[name] = id
-	}
-	clear(r.idle)
-	clear(r.busy)
-	clear(r.exited)
 	clear(r.completing)
 	return all
 }

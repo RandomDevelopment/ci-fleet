@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/json"
@@ -525,27 +526,13 @@ func mergeJobMetadata(dst *jobRecord, src jobRecord) {
 	if dst.DisplayName == "" {
 		dst.DisplayName, dst.DisplayCut = src.DisplayName, src.DisplayCut
 	}
-	if dst.RunID == "" {
-		dst.RunID = src.RunID
-	}
-	if dst.RunnerName == "" {
-		dst.RunnerName = src.RunnerName
-	}
-	if dst.RunnerID == 0 {
-		dst.RunnerID = src.RunnerID
-	}
-	if dst.QueuedAt == 0 {
-		dst.QueuedAt = src.QueuedAt
-	}
-	if dst.SetAssignedAt == 0 {
-		dst.SetAssignedAt = src.SetAssignedAt
-	}
-	if dst.AssignedAt == 0 {
-		dst.AssignedAt = src.AssignedAt
-	}
-	if dst.FinishedAt == 0 {
-		dst.FinishedAt = src.FinishedAt
-	}
+	dst.RunID = cmp.Or(dst.RunID, src.RunID)
+	dst.RunnerName = cmp.Or(dst.RunnerName, src.RunnerName)
+	dst.RunnerID = cmp.Or(dst.RunnerID, src.RunnerID)
+	dst.QueuedAt = cmp.Or(dst.QueuedAt, src.QueuedAt)
+	dst.SetAssignedAt = cmp.Or(dst.SetAssignedAt, src.SetAssignedAt)
+	dst.AssignedAt = cmp.Or(dst.AssignedAt, src.AssignedAt)
+	dst.FinishedAt = cmp.Or(dst.FinishedAt, src.FinishedAt)
 }
 
 func (h *jobHistory) update(now, poll int64, demand *jobDemand, drops uint64, events []jobEvent, stopped, graceful bool) error {

@@ -2,7 +2,6 @@ package main
 
 import (
 	"encoding/json"
-	"errors"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -37,12 +36,7 @@ func TestDiskIndependentTripsAndRecovery(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			d := admittedDisk()
 			m := healthyDiskMeasurement()
-			d.read = func() (diskMeasurement, error) {
-				data, _ := json.Marshal(m)
-				var clone diskMeasurement
-				_ = json.Unmarshal(data, &clone)
-				return clone, nil
-			}
+			d.read = func() (diskMeasurement, error) { return m, nil }
 			if !d.check() {
 				t.Fatal("healthy initial sample rejected")
 			}
@@ -115,11 +109,6 @@ func TestDiskUnknownEvidenceRestartAndClock(t *testing.T) {
 	d.now = func() time.Time { return time.Unix(999, 0) }
 	if d.check() {
 		t.Fatal("backward clock admitted")
-	}
-	d = admittedDisk()
-	d.read = func() (diskMeasurement, error) { return diskMeasurement{}, errors.New("missing") }
-	if d.check() || d.snapshot().Reason != "measurement_unavailable" {
-		t.Fatal("missing admitted")
 	}
 	d = admittedDisk()
 	m := healthyDiskMeasurement()

@@ -400,39 +400,22 @@ done
 [[ $(sha256sum "$proxy_config/config.json") == "$proxy_config_hash" ]] || fail 'runtime changed the inherited Docker client configuration'
 write_environment source-policy 18096
 validation_case tester.yaml-source-rejections
-for source in 'services: {web: {extends: {file: /etc/passwd, service: web}}}' '!!str &external include: [{path: /etc/passwd}]' '!!str &external label_file: /etc/passwd' 'services: {web: {env_file: /etc/passwd}}' 'services: {}\nservices: {}'; do
+for source in 'services: {web: {extends: {file: /etc/passwd, service: web}}}' '!!str &external include: [{path: /etc/passwd}]' '!!str &external label_file: /etc/passwd' 'services: {web: {env_file: /etc/passwd}}' 'services: {}\nservices: {}' \
+  'include:\n  - path: /etc/passwd\nservices: {}' \
+  '"incl\\u0075de": [{path: /etc/passwd}]\nservices: {}' \
+  '? "include":\n  - path: /etc/passwd\nservices: {}' \
+  "? 'include':\n  - path: /etc/passwd\nservices: {}" \
+  '? "incl\\u0075de"\n: [{path: /etc/passwd, env_file: /etc/passwd}]\nservices: {}' \
+  'services:\n  web:\n    label_file: /root/credential.env' \
+  'services:\n  web:\n    !<tag:yaml.org,2002:str> label_file: /root/credential.env' \
+  'x-key: &external-key label_file\nservices:\n  web:\n    *external-key: /root/credential.env' \
+  '{x-key: &external-key include, ? *external-key : [{path: /root/other.yaml, env_file: /root/credential.env}], services: {}}' \
+  '&external include: [{path: /root/other.yaml, env_file: /root/credential.env}]\nservices: {}'; do
   printf '%b\n' "$source" >"$root/etc/ci-fleet-tester/definitions/source-policy.yaml"
   : >"$tmp/docker.log"
   if FAKE_TESTER_ROUTE_PORT=18096 "$runtime" --converge --environment source-policy >/dev/null 2>&1; then fail 'external or ambiguous YAML source was accepted'; fi
   if grep -Fq 'config --format json' "$tmp/docker.log"; then fail 'unsafe YAML reached Compose rendering'; fi
 done
-validation_case tester.include-rejections
-write_environment bad-include 18091
-printf 'include:\n  - path: /etc/passwd\nservices: {}\n' >"$root/etc/ci-fleet-tester/definitions/bad-include.yaml"
-if FAKE_TESTER_ROUTE_PORT=18091 "$runtime" --converge --environment bad-include >/dev/null 2>&1; then fail 'Compose include was accepted before rendering'; fi
-printf '"incl\\u0075de": [{path: /etc/passwd}]\nservices: {}\n' >"$root/etc/ci-fleet-tester/definitions/bad-include.yaml"
-if FAKE_TESTER_ROUTE_PORT=18091 "$runtime" --converge --environment bad-include >/dev/null 2>&1; then fail 'escaped Compose include was accepted'; fi
-printf '? "include":\n  - path: /etc/passwd\nservices: {}\n' >"$root/etc/ci-fleet-tester/definitions/bad-include.yaml"
-if FAKE_TESTER_ROUTE_PORT=18091 "$runtime" --converge --environment bad-include >/dev/null 2>&1; then fail 'explicit-key Compose include was accepted'; fi
-printf "? 'include':\n  - path: /etc/passwd\nservices: {}\n" >"$root/etc/ci-fleet-tester/definitions/bad-include.yaml"
-if FAKE_TESTER_ROUTE_PORT=18091 "$runtime" --converge --environment bad-include >/dev/null 2>&1; then fail 'single-quoted explicit-key Compose include was accepted'; fi
-printf '%s\n' '? "incl\u0075de"' ': [{path: /etc/passwd, env_file: /etc/passwd}]' 'services: {}' >"$root/etc/ci-fleet-tester/definitions/bad-include.yaml"
-if FAKE_TESTER_ROUTE_PORT=18091 "$runtime" --converge --environment bad-include >/dev/null 2>&1; then fail 'escaped explicit-key Compose include was accepted'; fi
-write_environment bad-source-label 18092
-printf 'services:\n  web:\n    label_file: /root/credential.env\n' >"$root/etc/ci-fleet-tester/definitions/bad-source-label.yaml"
-if FAKE_TESTER_ROUTE_PORT=18092 "$runtime" --converge --environment bad-source-label >/dev/null 2>&1; then fail 'source Compose label_file was accepted before rendering'; fi
-write_environment bad-tagged-label 18093
-printf 'services:\n  web:\n    !<tag:yaml.org,2002:str> label_file: /root/credential.env\n' >"$root/etc/ci-fleet-tester/definitions/bad-tagged-label.yaml"
-if FAKE_TESTER_ROUTE_PORT=18093 "$runtime" --converge --environment bad-tagged-label >/dev/null 2>&1; then fail 'verbatim-tagged Compose label_file was accepted before rendering'; fi
-write_environment bad-aliased-label 18094
-printf 'x-key: &external-key label_file\nservices:\n  web:\n    *external-key: /root/credential.env\n' >"$root/etc/ci-fleet-tester/definitions/bad-aliased-label.yaml"
-if FAKE_TESTER_ROUTE_PORT=18094 "$runtime" --converge --environment bad-aliased-label >/dev/null 2>&1; then fail 'aliased Compose label_file was accepted before rendering'; fi
-write_environment bad-flow-explicit-alias 18095
-printf '{x-key: &external-key include, ? *external-key : [{path: /root/other.yaml, env_file: /root/credential.env}], services: {}}\n' >"$root/etc/ci-fleet-tester/definitions/bad-flow-explicit-alias.yaml"
-if FAKE_TESTER_ROUTE_PORT=18095 "$runtime" --converge --environment bad-flow-explicit-alias >/dev/null 2>&1; then fail 'flow-form explicit aliased Compose include was accepted before rendering'; fi
-write_environment bad-anchored-key 18096
-printf '&external include: [{path: /root/other.yaml, env_file: /root/credential.env}]\nservices: {}\n' >"$root/etc/ci-fleet-tester/definitions/bad-anchored-key.yaml"
-if FAKE_TESTER_ROUTE_PORT=18096 "$runtime" --converge --environment bad-anchored-key >/dev/null 2>&1; then fail 'anchored Compose include key was accepted before rendering'; fi
 validation_case tester.interpolation-isolation
 write_environment interpolation 18090
 TOKEN=must-not-render FAKE_TESTER_ROUTE_PORT=18090 FAKE_TESTER_POLICY=interpolation "$runtime" --converge --environment interpolation >/dev/null

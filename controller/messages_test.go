@@ -14,7 +14,6 @@ import (
 
 	"github.com/actions/scaleset"
 	"github.com/actions/scaleset/listener"
-	dockerclient "github.com/docker/docker/client"
 )
 
 func TestMessageAcquisitionPrecedesCallbacksAndAdmittedCleanupSurvivesCancellation(t *testing.T) {
@@ -47,10 +46,7 @@ func TestMessageAcquisitionPrecedesCallbacksAndAdmittedCleanupSurvivesCancellati
 		}
 	}))
 	defer server.Close()
-	docker, err := dockerclient.NewClientWithOpts(dockerclient.WithHost(server.URL), dockerclient.WithHTTPClient(server.Client()), dockerclient.WithVersion("1.48"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	docker := testDockerClient(t, server, server.URL)
 	defer docker.Close()
 	scaler := &Scaler{runners: newRunnerState(), dockerClient: docker, messageClient: client,
 		logger: slog.New(slog.DiscardHandler), config: Config{FleetInstance: "example", MaxRunners: 2, StatusFile: t.TempDir() + "/status.json"}}
@@ -129,10 +125,7 @@ func TestMessageReplayAfterCleanupOrAcknowledgmentFailure(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			docker, err := dockerclient.NewClientWithOpts(dockerclient.WithHost(server.URL), dockerclient.WithHTTPClient(server.Client()), dockerclient.WithVersion("1.48"))
-			if err != nil {
-				t.Fatal(err)
-			}
+			docker := testDockerClient(t, server, server.URL)
 			defer docker.Close()
 			scaler := &Scaler{runners: newRunnerState(), dockerClient: docker, messageClient: client,
 				logger: slog.New(slog.DiscardHandler), config: Config{FleetInstance: "example", MaxRunners: 2, StatusFile: t.TempDir() + "/status.json"}}

@@ -15,7 +15,6 @@ import (
 
 	"github.com/actions/scaleset"
 	"github.com/actions/scaleset/listener"
-	dockerclient "github.com/docker/docker/client"
 )
 
 func TestDiskBlockedPinnedListenerAcknowledgesOfferAndCompletesActiveJob(t *testing.T) {
@@ -42,10 +41,7 @@ func TestDiskBlockedPinnedListenerAcknowledgesOfferAndCompletesActiveJob(t *test
 		}
 	}))
 	defer server.Close()
-	docker, err := dockerclient.NewClientWithOpts(dockerclient.WithHost(server.URL), dockerclient.WithHTTPClient(server.Client()), dockerclient.WithVersion("1.48"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	docker := testDockerClient(t, server, server.URL)
 	defer docker.Close()
 	disk := admittedDisk()
 	disk.read = func() (diskMeasurement, error) {

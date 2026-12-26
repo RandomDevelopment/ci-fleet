@@ -15,7 +15,6 @@ import (
 
 	"github.com/actions/scaleset"
 	"github.com/actions/scaleset/listener"
-	dockerclient "github.com/docker/docker/client"
 )
 
 func unassignedCancellation() scaleset.JobCompleted {
@@ -131,10 +130,7 @@ func TestUnassignedCompletionPreservesTheRestOfTheSDKBatch(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			docker, err := dockerclient.NewClientWithOpts(dockerclient.WithHost("tcp://"+server.Listener.Addr().String()), dockerclient.WithHTTPClient(server.Client()), dockerclient.WithVersion("1.48"))
-			if err != nil {
-				t.Fatal(err)
-			}
+			docker := testDockerClient(t, server, "tcp://"+server.Listener.Addr().String())
 			defer docker.Close()
 			scaler := &Scaler{runners: newRunnerState(), dockerClient: docker, logger: slog.New(slog.DiscardHandler),
 				config: Config{FleetInstance: "example", MaxRunners: 1, StatusFile: t.TempDir() + "/status.json"}}

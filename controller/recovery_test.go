@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"github.com/actions/scaleset"
-	dockerclient "github.com/docker/docker/client"
 )
 
 func TestRecoverRunnersPreservesJobsAndCapacity(t *testing.T) {
@@ -142,10 +141,7 @@ func TestRecoverRunnersPreservesJobsAndCapacity(t *testing.T) {
 			}
 		}
 	}()
-	docker, err := dockerclient.NewClientWithOpts(dockerclient.WithHost("tcp://"+server.Listener.Addr().String()), dockerclient.WithHTTPClient(server.Client()), dockerclient.WithVersion("1.48"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	docker := testDockerClient(t, server, "tcp://"+server.Listener.Addr().String())
 	defer docker.Close()
 	scaler := &Scaler{runners: newRunnerState(), dockerClient: docker, logger: slog.New(slog.DiscardHandler),
 		config: Config{FleetInstance: "example", ScaleSetName: "docker-ci-example", MaxRunners: 3, StatusFile: t.TempDir() + "/status.json"}}
@@ -240,10 +236,7 @@ func TestRecoveryNeverForcesARunnerThatStartsDuringCleanup(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	docker, err := dockerclient.NewClientWithOpts(dockerclient.WithHost("tcp://"+server.Listener.Addr().String()), dockerclient.WithHTTPClient(server.Client()), dockerclient.WithVersion("1.48"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	docker := testDockerClient(t, server, "tcp://"+server.Listener.Addr().String())
 	defer docker.Close()
 	scaler := &Scaler{runners: newRunnerState(), dockerClient: docker, logger: slog.New(slog.DiscardHandler), config: Config{FleetInstance: "example", ScaleSetName: "docker-ci-example"}}
 	if err := scaler.recoverRunners(context.Background()); err == nil {
@@ -304,17 +297,9 @@ func TestRecoveredRunnerSurvivesDockerRestartNotification(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	defer func() {
-		select {
-		case <-stop:
-		default:
-			close(stop)
-		}
-	}()
-	docker, err := dockerclient.NewClientWithOpts(dockerclient.WithHost("tcp://"+server.Listener.Addr().String()), dockerclient.WithHTTPClient(server.Client()), dockerclient.WithVersion("1.48"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	release := sync.OnceFunc(func() { close(stop) })
+	defer release()
+	docker := testDockerClient(t, server, "tcp://"+server.Listener.Addr().String())
 	defer docker.Close()
 	scaler := &Scaler{runners: newRunnerState(), dockerClient: docker, logger: slog.New(slog.DiscardHandler),
 		config: Config{FleetInstance: "example", ScaleSetName: "docker-ci-example", StatusFile: t.TempDir() + "/status.json"}}
@@ -334,7 +319,7 @@ func TestRecoveredRunnerSurvivesDockerRestartNotification(t *testing.T) {
 		t.Fatal("restarting runner removed")
 	default:
 	}
-	close(stop)
+	release()
 	select {
 	case <-deleted:
 	case <-time.After(2 * time.Second):

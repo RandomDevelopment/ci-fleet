@@ -2,7 +2,6 @@
 
 use_local_docker() {
   local socket=${CI_FLEET_DOCKER_SOCKET:-${CI_FLEET_ROOT_PREFIX:-}/var/run/docker.sock}
-  [[ -n "$socket" ]] || socket=/var/run/docker.sock
   [[ -z ${DOCKER_HOST:-} || ${DOCKER_HOST} == "unix://$socket" ]] || {
     printf 'ERROR: alternate Docker endpoints are not supported; use the local Docker socket\n' >&2
     return 1

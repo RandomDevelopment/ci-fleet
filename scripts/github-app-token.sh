@@ -36,7 +36,6 @@ fi
 [[ -n "$app_id" && -n "$install_id" && -n "$key_path" ]] || { echo "ERROR: --app-id, --install-id, and --key-path are required" >&2; exit 2; }
 [[ -f "$key_path" ]] || { echo "ERROR: private key file not found: $key_path" >&2; exit 2; }
 
-# Generate JWT
 now=$(date -u +%s)
 exp=$((now + 540))  # 9 minutes (GitHub max is 10, leave buffer)
 header='{"alg":"RS256","typ":"JWT"}'
@@ -48,7 +47,6 @@ b64payload=$(printf '%s' "$payload" | b64url)
 signature=$(printf '%s.%s' "$b64header" "$b64payload" | openssl dgst -sha256 -sign "$key_path" | b64url)
 jwt="${b64header}.${b64payload}.${signature}"
 
-# Exchange JWT for installation token
 response=$(curl -sS -X POST \
   -H "Authorization: Bearer ${jwt}" \
   -H "Accept: application/vnd.github+json" \

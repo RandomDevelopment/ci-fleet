@@ -17,6 +17,16 @@ def mounts(upper, extra=""):
     return f"10 1 0:10 / / rw - overlay overlay rw,lowerdir=/lower,upperdir={upper},workdir=/work\n" + extra
 
 
+def local_group():
+    original = sample.store._regular
+
+    def local_regular(meta, **kwargs):
+        kwargs["gid"] = os.getgid()
+        return original(meta, **kwargs)
+
+    return patch.object(sample.store, "_regular", side_effect=local_regular)
+
+
 class MappingTests(unittest.TestCase):
     def test_instance_pattern_matches_managed_controller_keys(self):
         schema = json.loads((Path(__file__).resolve().parent.parent / "templates/config-repository/fleet.schema.json").read_text())
@@ -164,11 +174,7 @@ class ExportTests(unittest.TestCase):
         try:
             # Root-group check is the production contract. Unit publication can
             # use the local primary group without requiring chown privileges.
-            original = sample.store._regular
-            def local_regular(meta, **kwargs):
-                kwargs["gid"] = os.getgid()
-                return original(meta, **kwargs)
-            with patch.object(sample.store, "_regular", side_effect=local_regular):
+            with local_group():
                 sample.publish(fd, {"schema_version": 1})
                 self.assertEqual((path / "measurement.json").stat().st_mode & 0o777, 0o600)
                 previous = (path / "measurement.json").read_bytes()
@@ -220,11 +226,7 @@ class ExportTests(unittest.TestCase):
         history = self.root / "capacity"
         history.mkdir()
         (history / "samples.jsonl").write_text("preserve history")
-        original = sample.store._regular
-        def local_regular(meta, **kwargs):
-            kwargs["gid"] = os.getgid()
-            return original(meta, **kwargs)
-        with patch.object(sample.store, "_regular", side_effect=local_regular):
+        with local_group():
             for _ in range(2):
                 with patch("sys.argv", ["sample", "--output", str(path), "--prepare"]):
                     self.assertEqual(sample.main(), 0)
@@ -255,11 +257,7 @@ class ExportTests(unittest.TestCase):
         path = self.root / "export"
         fd = sample.prepare(path)
         late = None
-        original = sample.store._regular
-        def local_regular(meta, **kwargs):
-            kwargs["gid"] = os.getgid()
-            return original(meta, **kwargs)
-        with patch.object(sample.store, "_regular", side_effect=local_regular):
+        with local_group():
             try:
                 sample.publish(fd, {"schema_version": 1})
                 original_bytes = (path / "measurement.json").read_bytes()

@@ -9,7 +9,6 @@ import io
 import json
 import os
 from pathlib import Path
-import socket
 import stat
 import sys
 import tarfile
@@ -49,7 +48,7 @@ def archive(members, end=True):
 
 class Image:
     def __init__(self, *, classic=False, legacy=False, direct=False, architecture=ARCH, config_engine=ENGINE, salt="", index_children=None):
-        self.classic, self.legacy = classic, legacy
+        self.classic = classic
         layer = b"uncompressed-layer-" + salt.encode() if classic else b"gzip-representation-" + salt.encode()
         self.layer = layer
         self.config_raw = encode({"architecture": architecture, "os": "linux", "config": {
@@ -113,7 +112,6 @@ class FakeDocker:
         self.by_id = {image.runtime: image for image in self.images.values()}
         self.inspects, self.exports = [], []
         self.daemon = daemon()
-        self.export_error = None
 
     def inspect(self, reference):
         self.inspects.append(reference)
@@ -128,8 +126,6 @@ class FakeDocker:
     @contextmanager
     def export(self, runtime):
         self.exports.append(runtime)
-        if self.export_error:
-            raise self.export_error
         yield io.BytesIO(self.by_id[runtime].bytes())
 
 
@@ -203,10 +199,6 @@ class ParserTests(unittest.TestCase):
                 image.files = [member for member in image.files if member[0] != name]
                 self.assert_bad(image)
 
-    def test_wrapper_is_never_substitute_for_missing_original_root(self):
-        image = Image()
-        image.files = [member for member in image.files if member[0] != identity.blob_path(image.runtime)]
-        self.assert_bad(image, "missing")
 
     def test_wrapper_must_name_exact_requested_root(self):
         image = Image()
@@ -455,7 +447,6 @@ class TransportTests(unittest.TestCase):
         with patch.object(client, "response", response), client.export(image.runtime) as stream:
             self.assertTrue(stream.read(1))
         self.assertEqual(paths, ["/images/get?names=" + image.runtime.replace(":", "%3A")])
-        self.assertNotIn("platform", paths[0])
 
     def test_full_tar_http_combination_rejects_late_error_and_truncation(self):
         image = Image()

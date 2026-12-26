@@ -25,8 +25,7 @@ usage() { printf 'Usage: tester-runtime.sh {--check|--converge|--reset|--remove|
 action=; environment=
 while (($#)); do
   case $1 in
-    --check|--cleanup|--health) [[ -z $action ]] || die 'choose one action'; action=$1; shift ;;
-    --converge|--reset|--remove|--inspect) [[ -z $action ]] || die 'choose one action'; action=$1; shift ;;
+    --check|--cleanup|--health|--converge|--reset|--remove|--inspect) [[ -z $action ]] || die 'choose one action'; action=$1; shift ;;
     --environment) (($# >= 2)) || die '--environment requires a value'; environment=$2; shift 2 ;;
     -h|--help) usage; exit 0 ;;
     *) usage; die "unknown argument: $1" ;;
@@ -194,7 +193,7 @@ for name,service in services.items():
     for port in service.get('ports',[]):
         if not isinstance(port,dict) or str(port.get('host_ip','')) != '127.0.0.1' or port.get('protocol','tcp') != 'tcp': raise SystemExit(f'{name}: published ports must use TCP on loopback')
         ports.append((name,int(port.get('published',0)),int(port.get('target',0))))
-if ports != [(route_service,route_port,ports[0][2] if ports else 0)] or not ports or ports[0][2] < 1: raise SystemExit('exactly one declared loopback route is required')
+if len(ports) != 1 or ports[0][:2] != (route_service,route_port) or ports[0][2] < 1: raise SystemExit('exactly one declared loopback route is required')
 if value.get('models'): raise SystemExit('external model runners are forbidden')
 if value.get('configs'): raise SystemExit('top-level configs are forbidden')
 for section in ('networks','volumes'):
@@ -228,12 +227,12 @@ secrets=json.load(open(sys.argv[1])).get('secrets',{})
 if secrets:
     try: metadata=os.lstat(secret_dir)
     except FileNotFoundError: raise SystemExit('environment secret directory is missing')
-    if not stat.S_ISDIR(metadata.st_mode) or stat.S_ISLNK(metadata.st_mode) or metadata.st_uid != expected_uid or stat.S_IMODE(metadata.st_mode) != 0o700: raise SystemExit('environment secret directory must be owner-controlled mode 0700')
+    if not stat.S_ISDIR(metadata.st_mode) or metadata.st_uid != expected_uid or stat.S_IMODE(metadata.st_mode) != 0o700: raise SystemExit('environment secret directory must be owner-controlled mode 0700')
 for name,item in secrets.items():
     path=item.get('file')
     if item.get('external') or not isinstance(path,str) or os.path.realpath(path).rsplit('/',1)[0] != secret_dir: raise SystemExit(f'secrets.{name}: secret must be a host-local file in the environment secret directory')
     metadata=os.lstat(path)
-    if not stat.S_ISREG(metadata.st_mode) or stat.S_ISLNK(metadata.st_mode) or metadata.st_nlink != 1 or metadata.st_uid != expected_uid or stat.S_IMODE(metadata.st_mode) != 0o600: raise SystemExit(f'secrets.{name}: secret must be a singly linked owner-controlled mode-0600 file')
+    if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1 or metadata.st_uid != expected_uid or stat.S_IMODE(metadata.st_mode) != 0o600: raise SystemExit(f'secrets.{name}: secret must be a singly linked owner-controlled mode-0600 file')
 PY
 }
 
@@ -283,7 +282,7 @@ PY
 }
 
 check_port_unique() {
-  local file key value other_port
+  local file other_port
   for file in "$state_dir"/*.state; do
     [[ -e $file ]] || continue
     [[ $file == "$(state_path "$environment")" ]] && continue
@@ -356,7 +355,6 @@ apply_converge() {
   report "CONVERGED environment=$environment project=$project owner=$owner route=loopback:$route_port expires_at=$expires_at"
 }
 
-converge() { prepare_converge; apply_converge; }
 
 remove_environment() {
   local target compose id=$1 operation=${action#--}
@@ -600,14 +598,13 @@ if [[ $action != --remove && $action != --cleanup ]]; then
 fi
 case $action in
   --check)
-    docker info --format '{{.DockerRootDir}}' >/dev/null
     [[ $(docker info --format '{{.DefaultRuntime}}') == runc ]] || die 'Docker default runtime must be runc'
   docker compose version >/dev/null
     check_network_probes
     check_disk_threshold
     report "CHECK_OK max_environments=$max_environments disk_used_percent=$used"
     ;;
-  --converge) converge ;;
+  --converge) prepare_converge; apply_converge ;;
   --reset) prepare_converge; remove_environment "$environment"; apply_converge ;;
   --remove) remove_environment "$environment" ;;
   --inspect) [[ -f $(state_path "$environment") ]] || die 'environment is not installed'; inspect_environment "$(state_path "$environment")" ;;

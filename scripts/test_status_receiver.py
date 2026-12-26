@@ -1,9 +1,6 @@
 #!/usr/bin/env python3
-import importlib.util
 import json
-import os
 import sqlite3
-import sys
 import tempfile
 import threading
 import time
@@ -12,20 +9,8 @@ import urllib.error
 import urllib.request
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[1]
-
-
-def load(name: str):
-    spec = importlib.util.spec_from_file_location(name, ROOT / "scripts" / f"{name}.py")
-    module = importlib.util.module_from_spec(spec)
-    assert spec.loader
-    sys.modules[name] = module
-    spec.loader.exec_module(module)
-    return module
-
-
-status_auth = load("status_auth")
-status_receiver = load("status_receiver")
+import status_auth
+import status_receiver
 
 
 def valid_report(controller: str = "example-ci-01", generated_at: int = 1_000) -> dict:
@@ -235,22 +220,24 @@ class StatusReceiverTests(unittest.TestCase):
         self.receiver.submit(body, headers, now=1_000)
         self.assertEqual(self.receiver.latest("example-ci-01", "reader-token"), valid_report())
 
-    def test_http_503_can_retry_the_same_signed_report(self) -> None:
+    def start_signed_request(self):
         server = status_receiver.create_server("127.0.0.1", 0, self.receiver)
         thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
         thread.start()
         self.addCleanup(thread.join)
         self.addCleanup(server.server_close)
         self.addCleanup(server.shutdown)
+        base = f"http://127.0.0.1:{server.server_port}"
         now = int(time.time())
         report = valid_report(generated_at=now)
         report["controller"]["boot_time"] = now - 100
         report["reconciliation"]["last_success_at"] = now - 10
         body, headers = self.signed(report, timestamp=now)
-        request = urllib.request.Request(
-            f"http://127.0.0.1:{server.server_port}/v1/status",
-            data=body, headers=headers, method="POST",
-        )
+        request = urllib.request.Request(base + "/v1/status", data=body, headers=headers, method="POST")
+        return base, report, request
+
+    def test_http_503_can_retry_the_same_signed_report(self) -> None:
+        _, _, request = self.start_signed_request()
         with sqlite3.connect(self.receiver.database) as connection:
             connection.execute("""
                 CREATE TRIGGER fail_report BEFORE INSERT ON reports
@@ -259,6 +246,7 @@ class StatusReceiverTests(unittest.TestCase):
         with self.assertRaises(urllib.error.HTTPError) as caught:
             urllib.request.urlopen(request)
         self.assertEqual(caught.exception.code, 503)
+        self.assertEqual(json.load(caught.exception), {"error": "unavailable"})
         with sqlite3.connect(self.receiver.database) as connection:
             connection.execute("DROP TRIGGER fail_report")
         with urllib.request.urlopen(request) as response:
@@ -442,30 +430,9 @@ class StatusReceiverTests(unittest.TestCase):
         self.assertEqual((first["example-ci-01"], second["example-ci-01"]), (raw_key, b"b" * 32))
 
     def test_http_post_and_read_only_api(self) -> None:
-        server = status_receiver.create_server("127.0.0.1", 0, self.receiver)
-        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
-        thread.start()
-        self.addCleanup(thread.join)
-        self.addCleanup(server.server_close)
-        self.addCleanup(server.shutdown)
-        base = f"http://127.0.0.1:{server.server_port}"
-        now = int(time.time())
-        report = valid_report(generated_at=now)
-        report["controller"]["boot_time"] = now - 100
-        report["reconciliation"]["last_success_at"] = now - 10
-        body, headers = self.signed(report, timestamp=now)
-        request = urllib.request.Request(base + "/v1/status", data=body, headers=headers, method="POST")
+        base, report, request = self.start_signed_request()
         with urllib.request.urlopen(request) as response:
             self.assertEqual(response.status, 202)
-        submit = self.receiver.submit
-        self.receiver.submit = lambda *_args, **_kwargs: (_ for _ in ()).throw(sqlite3.OperationalError("unavailable"))
-        try:
-            with self.assertRaises(urllib.error.HTTPError) as caught:
-                urllib.request.urlopen(request)
-            self.assertEqual(caught.exception.code, 503)
-            self.assertEqual(json.load(caught.exception), {"error": "unavailable"})
-        finally:
-            self.receiver.submit = submit
         request = urllib.request.Request(base + "/healthz")
         with urllib.request.urlopen(request) as response:
             self.assertEqual(json.load(response), {"status": "ok"})

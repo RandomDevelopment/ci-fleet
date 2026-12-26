@@ -220,7 +220,6 @@ print(json.dumps(render_docker_daemon_config(values)))
 PY
 ) || die "daemon policy rendering failed"
 
-# --- No-op when no network policy is rendered ---
 removing=false
 desired_bip_configured=false
 [[ -n "$checkpoint_dir" ]] || die '--checkpoint is required'
@@ -229,7 +228,6 @@ if [[ "$removing" != true ]]; then
   desired_bip_configured=$(python3 -c 'import json,sys; print("true" if "bip" in json.loads(sys.argv[1]) else "false")' "$desired_policy_json")
 fi
 
-# --- Resolve required injected commands ---
 daemon_config=${CI_FLEET_DOCKER_DAEMON_CONFIG:-}
 drain_command=${CI_FLEET_DOCKER_DRAIN_COMMAND:-}
 restart_command=${CI_FLEET_DOCKER_RESTART_COMMAND:-}
@@ -292,14 +290,6 @@ run_health() {
   ((status < 2))
 }
 
-run_probe() {
-  local expected=$1 verify_bip=$2
-  if [[ "$verify_bip" == true ]]; then
-    run_primitive probe --daemon-config "$expected"
-  else
-    run_primitive probe
-  fi
-}
 
 [[ "$command_timeout" =~ ^[1-9][0-9]*$ ]] || die 'CI_FLEET_COMMAND_TIMEOUT_SECONDS must be a positive integer'
 [[ "$drain_timeout" =~ ^[1-9][0-9]*$ ]] || die 'CI_FLEET_DRAIN_TIMEOUT_SECONDS must be a positive integer'
@@ -454,8 +444,6 @@ if [[ "$testing" != 1 ]]; then
     file_owner=$(stat -c %u "$daemon_config")
     [[ "$file_owner" == "0" ]] || die "daemon.json must be owned by root: $daemon_config"
   fi
-else
-  : # testing mode — skip root checks
 fi
 daemon_dir=$(dirname "$daemon_config")
 
@@ -537,9 +525,9 @@ PY
 run_policy_probe() {
   local expected=$1 verify_bip=$2
   if [[ "$verify_bip" == true ]] && daemon_has_bip "$expected"; then
-    run_probe "$expected" true
+    run_primitive probe --daemon-config "$expected"
   else
-    run_probe "$expected" false
+    run_primitive probe
   fi
 }
 
@@ -1097,8 +1085,6 @@ PY
     }
     managed_mode=$daemon_mode
     managed_gid=$daemon_gid
-    managed_metadata=
-    prior_verified_generation=$(file_generation "$managed_daemon") || { rm -rf "$work_dir"; die 'failed to identify managed daemon.json generation'; }
   else
     python3 - "$daemon_config" <<'PY' || { rm -rf "$work_dir"; die 'managed daemon.json is not a valid JSON object'; }
 import json, sys
@@ -1808,8 +1794,6 @@ fail_after_apply() {
   exit 2
 }
 
-# --- Transaction: apply → restart → probe → health, with rollback ---
-# Apply daemon.json atomically (rename within same directory).
 if [[ "$daemon_matches" == false ]]; then
   atomic_replace_daemon "$staging_daemon" "$daemon_mode" "$daemon_gid" || { transaction_failure='failed to apply daemon.json'; exit 2; }
 fi
@@ -1819,18 +1803,15 @@ if ! run_primitive restart "$daemon_dir"; then
   fail_after_apply "Docker restart command failed"
 fi
 
-# Bounded capacity and effective bridge probe
 if ! run_policy_probe "$staging_daemon" "$touch_bip"; then
   fail_after_apply "capacity probe failed after network-policy restart"
 fi
 
-# Resume the drained controller before health verification.
 controller_resumed=true
 if ! run_primitive resume --env "$env_file"; then
   fail_after_apply "controller resume command failed after network-policy restart"
 fi
 
-# Health verification
 if ! run_health "$env_file"; then
   fail_after_apply "health check failed after network-policy restart"
 fi
@@ -1856,6 +1837,5 @@ if ! clear_recovery_artifacts; then
   die "failed to clear obsolete network-policy recovery data"
 fi
 
-# --- Success ---
 rm -rf "$work_dir"
 printf 'NETWORK_POLICY_APPLIED daemon_config=%s\n' "$daemon_config"

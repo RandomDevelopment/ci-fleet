@@ -7,7 +7,6 @@ import argparse
 import datetime
 import hashlib
 import http.server
-import importlib.util
 import json
 import os
 import pathlib
@@ -37,7 +36,6 @@ upload_size = 1 << 30
 events = []
 stop = threading.Event()
 samples = []
-clients = []
 phase = {'name': 'start'}
 
 def event(kind, **values):
