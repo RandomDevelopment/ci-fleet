@@ -23,6 +23,18 @@ WORKFLOW = ROOT / ".github" / "workflows" / "build.yml"
 
 
 class WorkflowActionTests(unittest.TestCase):
+    # experimental-smoke.yml.example asks the adopter to replace this token.
+    EXAMPLE_PIN_PLACEHOLDERS = {"checkout_commit_sha"}
+
+    def tracked_action_sources(self) -> list[str]:
+        workflow_paths = subprocess.check_output(
+            ["git", "ls-files", "-z", "--", ":(glob)**/.github/workflows/*.yml"], cwd=ROOT, text=True
+        )
+        example_paths = subprocess.check_output(
+            ["git", "ls-files", "-z", "--", "examples/workflows/*.yml.example"], cwd=ROOT, text=True
+        )
+        return [path for path in (workflow_paths + example_paths).rstrip("\0").split("\0") if path]
+
     def test_parallel_ci_example(self) -> None:
         import yaml
 
@@ -57,16 +69,30 @@ class WorkflowActionTests(unittest.TestCase):
     def test_one_sha_per_action_across_tracked_workflows(self) -> None:
         import yaml
 
-        paths = subprocess.check_output(
-            ["git", "ls-files", "-z", "--", ":(glob)**/.github/workflows/*.yml"], cwd=ROOT, text=True
+        paths = self.tracked_action_sources()
+        self.assertIn(
+            "examples/workflows/parallel-ci.yml.example",
+            paths,
+            "example workflows must be included in the action pin check",
+        )
+        self.assertIn(
+            "examples/workflows/live-pilot.yml.example",
+            paths,
+            "example workflows must be included in the action pin check",
         )
         pins: dict[str, set[str]] = {}
-        for path in paths.rstrip("\0").split("\0"):
+        for path in paths:
             workflow = yaml.safe_load((ROOT / path).read_text(encoding="utf-8"))
             for job in workflow["jobs"].values():
                 for step in job.get("steps", []):
                     action, _, sha = step.get("uses", "").lower().partition("@")
                     if action.startswith("actions/"):
+                        if sha in self.EXAMPLE_PIN_PLACEHOLDERS:
+                            self.assertTrue(
+                                path.endswith(".yml.example"),
+                                f"{path} must pin {action} to a full SHA",
+                            )
+                            continue
                         self.assertRegex(sha, r"\A[0-9a-f]{40}\Z", f"{path} must pin {action} to a full SHA")
                         repository = action.split("/")[1]
                         pins.setdefault(repository, set()).add(sha)

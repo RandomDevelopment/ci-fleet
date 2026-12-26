@@ -125,7 +125,7 @@ runtime verification, then add optional network policy in a later commit.
 
 ## 7. Run exactly one job
 
-Copy `examples/workflows/live-pilot.yml.example` into the selected private repository. Commit it without changing existing CI, then manually dispatch it once.
+Copy `examples/workflows/live-pilot.yml.example` into the selected private repository. Keep its `actions/checkout` pin on the same reviewed full SHA as this repository's workflows. Commit it without changing existing CI, then manually dispatch it once.
 
 Observe one runner container appear. After the job completes, confirm:
 
