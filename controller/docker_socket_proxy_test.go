@@ -557,8 +557,17 @@ func TestDockerSocketProxyUploadIsCompleteBeforeDispatch(t *testing.T) {
 			}
 			io.Copy(io.Discard, response.Body)
 			response.Body.Close()
-			if !bytes.Equal(<-received, contextBody) {
-				t.Fatal("build context was truncated")
+			if response.StatusCode != http.StatusOK {
+				t.Fatalf("upload failed: %s (check that TMPDIR is disk-backed)", response.Status)
+			}
+			// The backend sends the body before it writes the response.
+			select {
+			case body := <-received:
+				if !bytes.Equal(body, contextBody) {
+					t.Fatal("build context was truncated")
+				}
+			default:
+				t.Fatal("upload succeeded without reaching the backend")
 			}
 			waitForProxyMarkerCleanup(t, fixture)
 		})
