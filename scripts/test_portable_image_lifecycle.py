@@ -126,6 +126,12 @@ python3() {
 refresh
 manager_release_complete "$release_dir" "$engine_ref"
 [[ $(<"$temporary/probes") == probe ]]
+grep() {
+  if [[ $* == *configuration_approval_gate* || $* == *configuration_local_validation* || $* == *capacity_telemetry* ]]; then
+    return 2
+  fi
+  command grep "$@"
+}
 rm "$release_dir/scripts/verify_config_approval.py"
 refresh
 if manager_release_complete "$release_dir" "$engine_ref"; then exit 1; fi

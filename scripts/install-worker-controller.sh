@@ -916,14 +916,16 @@ manager_release_complete() {
     [[ -f "$path/$required" ]] || return 1
   done
   [[ -x "$path/templates/config-repository/scripts/validate.sh" ]] || return 1
-  if grep -Fxq '"configuration_approval_gate"' <<<"$enabled"; then
+  # Match complete JSON-quoted keys, including the first and last lines.
+  enabled=$'\n'$enabled$'\n'
+  if [[ "$enabled" == *$'\n"configuration_approval_gate"\n'* ]]; then
     [[ -f "$path/scripts/verify_config_approval.py" && -x "$path/scripts/github-app-token.sh" ]] || return 1
-    if grep -Fxq '"configuration_local_validation"' <<<"$enabled"; then
+    if [[ "$enabled" == *$'\n"configuration_local_validation"\n'* ]]; then
       command -v openssl >/dev/null || return 1
     fi
   fi
   for unit in "${unit_names[@]}"; do [[ -f "$path/host/systemd/$unit" ]] || return 1; done
-  if grep -Fxq '"capacity_telemetry"' <<<"$enabled" || [[ -e "$path/scripts/capacity-sample.sh" || -e "$path/host/systemd/ci-fleet-capacity.service" || -e "$path/host/systemd/ci-fleet-capacity.timer" ]]; then
+  if [[ "$enabled" == *$'\n"capacity_telemetry"\n'* || -e "$path/scripts/capacity-sample.sh" || -e "$path/host/systemd/ci-fleet-capacity.service" || -e "$path/host/systemd/ci-fleet-capacity.timer" ]]; then
     [[ -x "$path/scripts/capacity-sample.sh" && -f "$path/host/systemd/ci-fleet-capacity.service" && -f "$path/host/systemd/ci-fleet-capacity.timer" ]] || return 1
   fi
   marker=$(<"$path/.ci-fleet-engine-ref")
