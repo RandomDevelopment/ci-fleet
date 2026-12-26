@@ -647,6 +647,7 @@ exec {shlex.quote(real_git or 'git')} "$@"
                 self.assertEqual(self.health_observed_lkg.read_text().strip(), self.prior_ref)
                 self.assertEqual(self._lkg_ref(), self.desired_ref)
                 state = self._reconcile_state()
+                self.assertEqual(state["last_success_at"], state["checked_at"])
                 self.assertEqual(state["status"], "converged")
                 self.assertEqual(state["health"], health)
 
@@ -892,6 +893,7 @@ exec {shlex.quote(sys.executable)} "$@"
                 self.assertEqual(self.health_observed_lkg.read_text(encoding="utf-8").strip(), self.prior_ref)
                 self.assertEqual(self._lkg_ref(), self.desired_ref)
                 state = self._reconcile_state()
+                self.assertEqual(state["last_success_at"], state["checked_at"])
                 self.assertEqual(state["status"], "converged")
                 self.assertEqual(state["desired_commit"], self.desired_ref)
                 self.assertEqual(state["applied_commit"], self.desired_ref)
@@ -1067,7 +1069,28 @@ exec {shlex.quote(sys.executable)} "$@"
                 self.assertEqual(path.read_bytes(), original)
                 self.assertFalse(self.installer_log.exists())
 
+    def test_invalid_no_op_preserves_recovery_metadata(self):
+        (self.root / "scripts/desired_state.py").write_text("raise SystemExit(1)\n")
+        path = self.lkg_dir / "metadata.json"
+        for original in (None, b"{"):
+            with self.subTest(original=original):
+                path.unlink(missing_ok=True)
+                if original is not None:
+                    path.write_bytes(original)
+                result = self._run("healthy", arguments=("--no-op",))
+                self.assertEqual(result.returncode, 3, result.stderr)
+                self.assertIn("INVALID_CONFIG", result.stdout)
+                self.assertEqual(path.read_bytes() if path.exists() else None, original)
+                self.assertFalse(Path(self.env["CI_FLEET_RECONCILE_STATE_DIR"]).exists())
+
+    def _retain_distinct_lkg(self):
+        self._reset("b" * 40)
+        path = self.lkg_dir / "metadata.json"
+        path.write_text(json.dumps(dict(json.loads(path.read_text()), saved_at=1)))
+        path.chmod(0o600)
+
     def test_installer_rollback_requires_terminal_readback(self):
+        self._retain_distinct_lkg()
         real_python = shutil.which("python3")
         assert real_python is not None
         self._write_executable(self.td / "bin/python3", f"""#!/usr/bin/env bash
@@ -1081,15 +1104,18 @@ exec {shlex.quote(real_python)} "$@"
         self.assertNotIn("ROLLBACK_OK", result.stdout)
         self.assertEqual(result.returncode, 2, result.stderr)
         self.assertEqual(self._reconcile_state()["status"], "failed")
+        self.assertEqual(self._reconcile_state()["applied_commit"], self.prior_ref)
+        self.assertEqual(self._lkg_ref(), "b" * 40)
 
     def test_rollback_outcomes_keep_existing_recovery_behavior(self):
         for outcome, exit_code in (("rollback_verified", "20"), ("rollback_unverified", "21")):
             with self.subTest(outcome=outcome):
-                self._reset(self.prior_ref)
+                self._retain_distinct_lkg()
                 record = json.dumps({"schema_version": 1, "outcome": outcome})
                 result = self._run("healthy", transaction_record=record, transaction_exit=exit_code)
                 self.assertEqual(result.returncode, 3, result.stderr)
                 self.assertEqual(len(self._installer_calls()), 1)
+                self.assertEqual(self._lkg_ref(), "b" * 40)
                 state = self._reconcile_state()
                 self.assertEqual(state["applied_commit"], self.prior_ref)
                 if outcome == "rollback_verified":

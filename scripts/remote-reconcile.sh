@@ -433,6 +433,7 @@ PY
 }
 
 save_lkg() {
+  [[ "$no_op" == false ]] || return 0
   local commit=$1 replace=${2:-false}
   install -d -m 0700 "$lkg_dir" || return 1
   python3 - "$lkg_dir/metadata.json" "$installed_config_repo" "$commit" "$installed_controller" "$replace" <<'PY' 2>/dev/null
