@@ -32,6 +32,10 @@ validation_command python-compile python3 -m py_compile \
   .github/actions/plan/compare.py \
   .github/actions/plan/test_plan.py \
   scripts/desired_state.py \
+  scripts/test_engine_contract.py \
+  scripts/engine_contract.py \
+  scripts/test_discover_managed_images.py \
+  scripts/discover_managed_images.py \
   scripts/managed_image_identity.py \
   tests/test_managed_image_identity.py \
   scripts/apt_cache.py \

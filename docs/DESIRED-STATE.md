@@ -116,6 +116,53 @@ application production deployment.
 The [project standard](PROJECT-STANDARD.md#infrastructure-owned-capacity)
 covers application concurrency and exceptions for external limits.
 
+## Verify engine revisions offline
+
+Pin a reviewed verifier checkout independently of the proposed fleet and its
+selected engines. Protect that checkout, the private policy file and a complete
+clone of `RandomDevelopment/ci-fleet` from candidate writes. Refresh and verify
+the clone's `refs/remotes/origin/main` through a trusted process before the check.
+The verifier checks the local HTTPS or SSH origin and history offline. It cannot
+authenticate the server or establish how recently the clone was updated.
+
+```bash
+python3 -I -B "$verifier/scripts/engine_contract.py" \
+  --repository "$engine_clone" --trusted-policy "$reviewed_policy" \
+  --fleet "$candidate/fleet.json"
+```
+
+The trusted JSON file has exactly these fields. The IDs below are fictional.
+
+```json
+{
+  "schema_version": 1,
+  "approved_refs": ["1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"],
+  "contracts": {
+    "2222222222222222222222222222222222222222": {
+      "tree": "3333333333333333333333333333333333333333",
+      "manifest_blob": "4444444444444444444444444444444444444444",
+      "manifest_sha256": "5555555555555555555555555555555555555555555555555555555555555555"
+    }
+  }
+}
+```
+
+Every approved revision must be a distinct full lowercase commit SHA in the
+history of `origin/main`. An older approval can lack a contract. Each controller
+in the candidate must select a revision with both approval and a contract.
+The verifier reads Git objects without executing selected code. It checks the
+commit's root tree, the `100644` entry for `engine-capabilities.json`, its blob
+ID and the SHA-256 of the exact bytes. The manifest requires integer
+`schema_version` 1 and a `capabilities` object of boolean flags. Duplicate keys,
+extra top-level fields and missing manifests fail verification.
+
+The CLI prints the merged head and verified pins, mode and capability flags
+keyed by selected commit. The Python entry point is
+`engine_contract.resolve(repository, fleet, trusted_policy=policy)`.
+Continue to validate the full fleet and its predecessor separately. Private
+policy decides which revisions each rollout step permits. This check grants
+no activation or deployment authority.
+
 ## Prepare host-local identity
 
 Create the root-owned file once:
