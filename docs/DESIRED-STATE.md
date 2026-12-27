@@ -139,9 +139,9 @@ The managed installer supports Debian 12 or newer. Before reading configuration 
 Use a reviewed checkout of ci-fleet on the target Linux Docker machine.
 
 For a new controller, initialize with a reviewed merged engine and its reviewed
-images, then remove generated `docker_network_policy`, including any bridge
-field, before the initial configuration commit. Omit optional status reporting
-and storage retention. Keep `managed_images` present. A new installation starts
+images. Leave the printed Docker network fragment out of the initial commit.
+Omit optional status reporting, observer and storage retention policies.
+Keep `managed_images` present. A new installation starts
 with an empty active evidence map; an existing fleet retains other controllers'
 records and omits only this new controller's record. Validate, review and merge
 against the actual prior integrated state.

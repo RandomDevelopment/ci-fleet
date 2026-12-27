@@ -597,6 +597,43 @@ exit 0
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("scripts/validate.sh", result.stderr)
 
+    def test_configuration_checks_nested_scripts_and_propagates_discovery_failure(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            repo, _, git = self.configuration_fixture(Path(temporary))
+            nested = repo / "scripts/extra tools"
+            nested.mkdir()
+            (repo / "py_compile.py").write_text("raise SystemExit(0)\n")
+            env = {**os.environ, "CI_FLEET_VALIDATION_ROOT": str(repo), "CI_FLEET_VALIDATION_BASE": git("rev-parse", "HEAD")}
+            command = ["bash", str(ROOT / "scripts/validate-configuration.sh")]
+            for name in ("broken.sh", "broken.py"):
+                with self.subTest(name=name):
+                    path = nested / name
+                    path.write_text("if then\n")
+                    result = subprocess.run(command, cwd=repo, env=env, capture_output=True, text=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(name, result.stderr)
+                    path.unlink()
+            finder = repo / "find"
+            finder.write_text("#!/bin/sh\nprintf 'scripts/init.sh\\0'\nexit 42\n")
+            finder.chmod(0o755)
+            env["PATH"] = str(repo) + os.pathsep + env["PATH"]
+            result = subprocess.run(command, cwd=repo, env=env, capture_output=True, text=True)
+            self.assertEqual(result.returncode, 42, result.stderr)
+
+    def test_configuration_rejects_missing_nonzero_predecessor(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            repo, _, git = self.configuration_fixture(Path(temporary))
+            head = git("rev-parse", "HEAD")
+            git("rm", "--cached", "fleet.json")
+            git("commit", "-qm", "test: omit the integrated configuration")
+            base = git("rev-parse", "HEAD")
+            git("replace", base, head)
+            env = {**os.environ, "CI_FLEET_VALIDATION_ROOT": str(repo), "CI_FLEET_VALIDATION_BASE": base}
+            result = subprocess.run(["bash", str(ROOT / "scripts/validate-configuration.sh")], cwd=repo,
+                                    env=env, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("nonzero base is missing its committed fleet.json", result.stderr)
+
     def test_pinned_configuration_validator_rejects_candidate_bypass(self):
         with tempfile.TemporaryDirectory() as temporary:
             repo, fleet, git = self.configuration_fixture(Path(temporary))

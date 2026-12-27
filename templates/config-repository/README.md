@@ -79,9 +79,9 @@ flowchart LR
    ```
 
 3. Edit `fleet.json` to add the organization's real logical mappings. For a new
-   controller, remove the generated `docker_network_policy` block, including any
-   bridge field. Keep `managed_images` present, optional status/storage blocks
-   absent, and the active evidence map empty. Follow the
+   controller, leave the printed Docker network fragment out of `fleet.json`.
+   Keep `managed_images` present, optional policies absent and the active
+   evidence map empty. Follow the
    [first-install stages](#first-install-capability-evidence) below.
 4. Run the strict policy check:
 
@@ -91,15 +91,21 @@ flowchart LR
 
 5. Configure secret **values** in GitHub Environments, root-owned host files, or an external secret manager. The repository stores only names such as `DEPLOY_AUTH`.
 
-The initializer refuses to replace a configured file unless `--force` is explicit. The product of `--max-runners` and `--networks-per-runner` cannot exceed 30, so its fictional `/24` pool never produces networks smaller than `/29` after reserving the controller and operator headroom. It runs non-strict validation because the generated documentation network values are intentionally not deployable. Run `./scripts/init.sh --help` for repository, registry, runner-group, controller, location, capacity, network, bridge, resource, and output options.
+The initializer replaces only the unmodified root example without `--force`.
+It validates the new configuration in strict mode before writing it. It prints
+a separate `docker_network_policy` fragment for review. Replace documentation
+addresses with reviewed operational ranges before proposing that fragment.
+The product of `--max-runners` and `--networks-per-runner` cannot exceed 30.
+That leaves room for the controller and operator reserve in the fictional
+`/24` pool while keeping each network at `/29` or larger. Run
+`./scripts/init.sh --help` for all options.
 
 ### First-install capability evidence
 
 1. Initialize with an actual reviewed merged engine and its reviewed image
-   scalars for the host architecture. Before the first configuration commit,
-   remove generated `docker_network_policy`, including `default_bridge_cidr`.
-   Omit `status_reporting` and `docker_storage_retention`. Keep `managed_images`
-   and an empty `status_reporting_engine_capabilities` map in
+   scalars for the host architecture. The initializer omits network, status,
+   observer and storage policies. Keep `managed_images` and an empty
+   `status_reporting_engine_capabilities` map in
    `engine-rollout-evidence.json`. There is no incumbent for a new controller;
    do not invent active or pending evidence. Validate against the actual prior
    integrated state, then review and merge.
@@ -288,6 +294,10 @@ Deleting one generic controller must not require application workflow changes. L
 Use the [schema](fleet.schema.json) for field names and the
 [validator](scripts/validate.py) for relationships between pools, controllers
 and projects. The [policy tests](scripts/test_policy.py) include rejection cases.
+
+- Each pool needs a distinct non-default GitHub runner group. Controllers in one pool share its routing labels. A routing label can belong to only one pool.
+- Each repository may appear only once in a pool's allowlist, regardless of case.
+- The names `development`, `staging` and `production` must match the host group class. Production deployment is manual and requires GitHub Environment approval even when the environment has a different name.
 
 Check the real runner-group access separately. Keep public repositories
 off trusted workers and use dedicated hosts for deployment. Require manual
