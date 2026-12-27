@@ -33,6 +33,8 @@ TASKS = [
     ('runner-update', ['python3', 'scripts/test_update_actions_runner.py'], False),
     ('dependabot-patch', ['python3', 'scripts/test_verify_dependabot_patch.py'], False),
     ('desired-state', ['python3', 'scripts/test_desired_state.py'], False),
+    ('engine-contract', ['python3', 'scripts/test_engine_contract.py'], False),
+    ('image-discovery', ['python3', 'scripts/test_discover_managed_images.py'], False),
     ('image-identity', ['python3', 'tests/test_managed_image_identity.py'], False),
     ('image-lifecycle', ['python3', 'scripts/test_portable_image_lifecycle.py'], False),
     ('apt-cache', ['python3', 'scripts/test_apt_cache.py'], False),

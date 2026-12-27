@@ -237,59 +237,55 @@ compatible-manager recovery and runtime verification gates in force.
 
 ## Record image IDs for an engine commit
 
-From a reviewed engine checkout on an authorized isolated build host, build each host architecture twice from clean state using the reviewed BuildKit backend:
+On each authorized, disposable Linux builder, start from a trusted checkout of
+the discovery command. Fetch the complete public `ci-fleet` history and refresh
+`origin/main` before the run. Set `ENGINE` to the reviewed full commit SHA and
+`ARCHITECTURE` to the native `amd64` or `arm64` platform. Choose a fresh output
+path under a private, operator-controlled directory outside Git.
 
 ```bash
-CI_FLEET_COMMIT=$(git rev-parse 'HEAD^{commit}')
-CI_FLEET_VERSION=${CI_FLEET_COMMIT:0:12}
-SOURCE_DATE_EPOCH=1786752000
-BUILDKIT_IMAGE=moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c
-BUILDER=ci-fleet-managed-review-$(</proc/sys/kernel/random/uuid)
-export CI_FLEET_COMMIT CI_FLEET_VERSION SOURCE_DATE_EPOCH
-cleanup() { docker buildx rm --force "$BUILDER" >/dev/null 2>&1 || true; }
-trap cleanup EXIT
-docker buildx create --name "$BUILDER" --driver docker-container \
-  --driver-opt "image=$BUILDKIT_IMAGE" --bootstrap
-
-docker buildx build --builder "$BUILDER" --no-cache --load \
-  --provenance=false --sbom=false \
-  --build-arg CI_FLEET_COMMIT --build-arg SOURCE_DATE_EPOCH \
-  --tag "ci-fleet-runner:$CI_FLEET_VERSION" runner
-docker buildx build --builder "$BUILDER" --no-cache --load \
-  --provenance=false --sbom=false \
-  --build-arg CI_FLEET_COMMIT --build-arg CI_FLEET_VERSION \
-  --build-arg SOURCE_DATE_EPOCH \
-  --tag "ci-fleet-controller:$CI_FLEET_VERSION" --file controller/Dockerfile .
-# Use a root-owned private evidence directory outside Git.
-ARCHITECTURE=amd64 # Select the actual build host architecture, or arm64.
-EVIDENCE_DIR=/results/managed-image-review
-install -d -m 0700 "$EVIDENCE_DIR"
-for role in controller runner; do
-  python3 scripts/managed_image_identity.py describe \
-    --reference "ci-fleet-$role:$CI_FLEET_VERSION" \
-    --engine "$CI_FLEET_COMMIT" --architecture "$ARCHITECTURE" \
-    >"$EVIDENCE_DIR/$role.json"
-done
+python3 -I scripts/discover_managed_images.py \
+  --repository /work/ci-fleet --engine "$ENGINE" \
+  --architecture "$ARCHITECTURE" --output "$EVIDENCE/discovery"
 ```
 
-Managed builds require the exact Docker Buildx client version pinned in the
-selected engine's `runner/Dockerfile`. Read-only checks, manager staging,
+The command checks ancestry against the fetched `origin/main`, then builds
+from a clean temporary checkout of the selected revision. Each of two builds
+uses a fresh builder, the selected engine’s BuildKit digest and build epoch,
+and unique staging tags. It checks the backend version and removes its own
+tags and builders. A malformed capability declaration stops discovery before
+either build. A missing declaration or a disabled portable capability selects
+the legacy comparison of full Docker IDs.
+
+For portable images, discovery checks Docker API 1.52 before building. It
+verifies the original configuration bytes from each full-ID export and
+compares `config_digest` across builds. The two runtime IDs may differ.
+`report.json` records the source, tree, tools, comparison method, both rounds
+and SHA-256 checksums for `runner.tar` and `controller.tar`. The archives
+contain the second build’s original streams. Keep the entire output private,
+including the builder details, logs and any failed attempt.
+
+Only review `images` after a successful exit and `status` of `passed`.
+This developer evidence grants no installation or rollout authority. The
+caller controls opt-in, verifies the installed tool artifacts, retains the
+trusted command revision and decides who may read the evidence.
+
+Discovery requires the exact Docker Buildx version in the selected engine's
+`runner/Dockerfile`. Engines that predate the runner package pins must have
+the historical v0.32.1 check in `scripts/build-managed-images.sh`. Incomplete
+or conflicting pins fail before builder creation. Read-only checks, manager staging,
 maintenance that reuses matching images, uninstall and retained-image rollback
 do not require that plugin. Rollback that must rebuild requires the version
 pinned by the engine being rebuilt. Host tool installation or upgrade remains
 separately authorized.
 
-Managed installation creates the same digest-pinned v0.35.2 backend for every rebuild, verifies its reported version exactly, and removes only its own temporary builder afterward. Builder and staging names include a per-invocation UUID; an existing operator builder is never removed.
+For a single portable image, `managed_image_identity.py describe` uses a
+discovery export on containerd to find C, then a second full-R export to
+verify C. Host `prepare` always requires reviewed C and uses one cold export
+per role. Never substitute backend R for portable C.
 
-`describe` produces prospective build evidence, not host authorization. On
-containerd it uses a discovery export for R/manifest, then a second full-R export
-for the discovered C. Host `prepare` always requires reviewed C and uses one cold
-export per role. Compare `config_digest` across the two clean builds, retain full
-source/tree/tool identities and private stream evidence outside Git, then review
-both roles into policy. Do not choose backend R as the new scalar.
-
-Repeat the build on every supported host architecture. After each architecture's
-repeated config digests match, add them to one private desired-state entry:
+After both roles match across builds on each supported architecture, review
+the proposed identities together in one private desired-state entry.
 
 ```json
 {
