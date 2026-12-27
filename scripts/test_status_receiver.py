@@ -473,6 +473,30 @@ class StatusReceiverTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "visible ASCII"):
                     status_receiver.load_auth_config(config_file)
 
+    def test_controller_key_size_owner_and_mode(self):
+        path = Path(self.temporary.name) / "status.key"
+        for length in (31, 32, 128, 129):
+            with self.subTest(length=length):
+                path.write_bytes(b"k" * length)
+                path.chmod(0o600)
+                if length in (32, 128):
+                    self.assertEqual(status_receiver.read_secret(path), b"k" * length)
+                else:
+                    with self.assertRaises(ValueError):
+                        status_receiver.read_secret(path)
+        path.write_bytes(b"k" * 32)
+        for mode in (0o400, 0o640, 0o700):
+            path.chmod(mode)
+            with self.subTest(mode=mode), self.assertRaises(ValueError):
+                status_receiver.read_secret(path)
+        path.chmod(0o600)
+        with patch.object(status_receiver.os, "getuid", return_value=path.stat().st_uid + 1), self.assertRaises(ValueError):
+            status_receiver.read_secret(path)
+        alias = path.with_name("alias")
+        alias.symlink_to(path)
+        with self.assertRaises(OSError):
+            status_receiver.read_secret(alias)
+
     def test_receiver_restart_reloads_rotated_key(self) -> None:
         directory = Path(self.temporary.name)
         key_file, token_file, config_file = directory / "key", directory / "token", directory / "auth.json"
@@ -486,6 +510,27 @@ class StatusReceiverTests(unittest.TestCase):
         key_file.write_bytes(b"b" * 32)
         second, _ = status_receiver.load_auth_config(config_file)
         self.assertEqual((first["example-ci-01"], second["example-ci-01"]), (raw_key, b"b" * 32))
+
+    def test_receiver_rejects_public_bind_before_opening_credentials(self):
+        args = ["receiver", "--bind", "0.0.0.0", "--auth-config", "missing", "--database", "missing"]
+        with patch("sys.argv", args), patch("sys.stderr"), patch.object(status_receiver, "load_auth_config") as load:
+            with self.assertRaises(SystemExit) as exit_status:
+                status_receiver.main()
+            self.assertEqual(exit_status.exception.code, 2)
+            load.assert_not_called()
+
+    def test_unrecognized_api_paths_cannot_read_or_mutate(self):
+        base, _, _ = self.start_signed_request()
+        for path in ("config", "shell", "logs", "docker", "runners", "secrets", "controllers"):
+            for method in ("GET", "POST"):
+                if path == "controllers" and method == "GET":
+                    continue
+                request = urllib.request.Request(f"{base}/v1/{path}", method=method,
+                                                 headers={"Authorization": "Bearer reader-token"})
+                with self.subTest(path=path, method=method), self.assertRaises(urllib.error.HTTPError) as error:
+                    urllib.request.urlopen(request, timeout=3)
+                self.assertEqual(error.exception.code, 404)
+                error.exception.close()
 
     def test_http_post_and_read_only_api(self) -> None:
         base, report, request = self.start_signed_request()

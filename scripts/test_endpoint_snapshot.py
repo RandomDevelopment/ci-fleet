@@ -47,6 +47,15 @@ def documents():
 
 
 class SnapshotTests(unittest.TestCase):
+    def test_expiration_depends_on_source_cadence(self):
+        for name in ("controller", "jobs", "capacity"):
+            self.assertEqual(snapshot.STALE_AFTER[name], 120)
+        for name in ("reconciliation", "health"):
+            self.assertEqual(snapshot.STALE_AFTER[name], 900)
+        for name in ("installation", "configuration", "enrollment_owner_confirmation"):
+            self.assertIn(name, snapshot.SOURCE_NAMES)
+            self.assertNotIn(name, snapshot.STALE_AFTER)
+
     def test_publisher_cli_reports_only_controlled_outcomes(self):
         args = ["endpoint_snapshot.py", "--controller", CONTROLLER, "--observer-group", "observer"]
         for error, status, message in ((None, 0, "endpoint_snapshot_published"),

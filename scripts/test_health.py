@@ -6,7 +6,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import health
 
@@ -47,12 +47,23 @@ def network_policy_values() -> dict[str, str]:
 
 
 class FleetUnitTests(unittest.TestCase):
-    def unit(self, name, section):
-        path = ROOT / "host/systemd" / f"ci-fleet-{name}.{section.lower()}"
+    def unit(self, name, section, *, suffix=None):
+        path = ROOT / "host/systemd" / f"ci-fleet-{name}.{suffix or section.lower()}"
         config = configparser.ConfigParser(interpolation=None)
         config.optionxform = str
         config.read_string(path.read_text())
         return config[section]
+
+    def test_controller_disk_admission_mount_is_read_only_and_narrow(self):
+        import yaml
+
+        services = yaml.safe_load((ROOT / "deploy/compose.yaml").read_text())["services"]
+        target = "/run/ci-fleet-disk-admission"
+        mounts = [volume for volume in services["controller"]["volumes"]
+                  if isinstance(volume, dict) and volume.get("target") == target]
+        self.assertEqual(mounts, [{"type": "bind", "source": "${CI_FLEET_ROOT_PREFIX:-}/var/lib/ci-fleet/disk-admission",
+                                   "target": target, "read_only": True, "bind": {"create_host_path": False}}])
+        self.assertNotIn("volumes_from", services["controller"])
 
     def test_maintenance_schedules_and_service_targets(self):
         for name, interval in (("capacity", "30s"), ("health", "5min"), ("drift", "15min"),
@@ -67,6 +78,7 @@ class FleetUnitTests(unittest.TestCase):
                 key = "OnUnitInactiveSec" if name.endswith("-observer-publish") else "OnUnitActiveSec"
                 self.assertEqual(timer["OnCalendar" if name == "cleanup" else key], interval)
         cleanup = self.unit("cleanup", "Service")
+        self.assertEqual(cleanup["TimeoutStartSec"], "15min")
         self.assertEqual(cleanup["EnvironmentFile"], "/etc/ci-fleet/ci-fleet.env")
         self.assertEqual(cleanup["WorkingDirectory"], "/opt/ci-fleet/current")
         self.assertEqual(cleanup["ExecStart"], "/opt/ci-fleet/current/scripts/cleanup.sh --apply")
@@ -78,6 +90,8 @@ class FleetUnitTests(unittest.TestCase):
                 self.assertEqual({k: v for k, v in listener.items() if k.startswith("Listen")},
                                  {"ListenStream": "127.0.0.1:80"})
                 self.assertEqual(listener["Accept"], "no")
+                self.assertEqual(listener.get("Service", f"ci-fleet-{name}.service"), f"ci-fleet-{name}.service")
+                self.assertNotIn("BindsTo", self.unit(name, "Unit", suffix="socket"))
                 service = self.unit(name, "Service")
                 self.assertEqual(service["LoadCredential"], f"backend-bearer:/etc/ci-fleet{role}/observer/backend-bearer")
                 self.assertEqual(service["SupplementaryGroups"], f"ci-fleet-{name}")
@@ -91,6 +105,27 @@ class FleetUnitTests(unittest.TestCase):
 
 
 class HealthTests(unittest.TestCase):
+    def test_backup_only_runs_trusted_executables_and_discards_output(self):
+        hook = Path("/fixture/backup")
+        values = {"CI_FLEET_HEALTH_BACKUP_CHECK": str(hook)}
+        with patch.object(Path, "stat") as metadata, patch.object(health.os, "access") as access:
+            run = Mock()
+            info = metadata.return_value
+            info.st_uid, info.st_mode = 0, 0o755
+            access.return_value = True
+            run.return_value.stdout = run.return_value.stderr = "private"
+            for code, expected in ((0, "ok"), (1, "failed")):
+                run.return_value.returncode = code
+                self.assertEqual(health._backup_state(values, run), expected)
+                run.assert_called_once_with([str(hook)])
+                run.reset_mock()
+            for uid, mode, executable in ((1, 0o755, True), (0, 0o775, True), (0, 0o757, True), (0, 0o644, False)):
+                info.st_uid, info.st_mode, access.return_value = uid, mode, executable
+                self.assertEqual(health._backup_state(values, run), "failed")
+            info.st_mode, access.return_value = 0o755, True
+            self.assertEqual(health._backup_state({"CI_FLEET_HEALTH_BACKUP_CHECK": "relative"}, run), "failed")
+            run.assert_not_called()
+
     def test_capacity_retention_limits(self) -> None:
         self.assertEqual(health.CAPACITY_RETENTION_SECONDS, 8 * 86400)
         self.assertEqual((health.CAPACITY_MAX_SAMPLES, health.CAPACITY_COMPACT_SAMPLES), (24000, 26000))
@@ -1053,6 +1088,18 @@ class HealthTests(unittest.TestCase):
                 report = json.loads(output.read_text())
                 self.assertEqual((result, report["status"]), (2, "unhealthy"))
                 self.assertEqual(report["checks"][-1], {"id": "status_delivery", "status": "critical"})
+
+    def test_rejected_status_key_never_sends_a_request(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, CI_FLEET_TESTING="1"):
+            key = Path(directory) / "key"
+            values = {"CI_FLEET_HEALTH_STATUS_URL": "https://status.example.invalid/v1/status",
+                      "CI_FLEET_HEALTH_STATUS_KEY_FILE": str(key)}
+            for size, mode in ((31, 0o600), (129, 0o600), (64, 0o640), (64, 0o700)):
+                with self.subTest(size=size, mode=mode):
+                    key.write_bytes(b"x" * size)
+                    key.chmod(mode)
+                    self.assertEqual(health._send_status(values, {"controller": {"id": "example-ci-01"}},
+                                                         now=1000, opener=lambda *_a, **_kw: self.fail("sent")), 1)
 
     def test_status_delivery_is_signed_and_outage_is_non_disruptive(self) -> None:
         with tempfile.TemporaryDirectory() as directory:

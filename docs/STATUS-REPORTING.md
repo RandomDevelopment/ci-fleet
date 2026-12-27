@@ -29,7 +29,7 @@ substitute for missing measurements.
 
 ## Authentication
 
-Each controller receives a unique random HMAC key. A key must contain 32-128 bytes and be owned by root with mode `0600` on the controller. The receiver keeps a separate copy owned by its service account with mode `0600`. Key files are read byte-for-byte, including leading or trailing whitespace; copy the same raw bytes to both sides.
+Each controller receives a unique random HMAC key. A key must contain 32-128 bytes and be owned by root with mode `0600` on the controller. The receiver keeps a separate copy owned by its service account with mode `0600`. Use regular files on both sides. Symlinks are rejected. Copy the same raw bytes, including any leading or trailing whitespace.
 
 Use the [signing helper](../scripts/status_auth.py) to construct the headers.
 The [receiver tests](../scripts/test_status_receiver.py) check identity,

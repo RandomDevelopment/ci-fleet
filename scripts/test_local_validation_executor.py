@@ -2,8 +2,9 @@
 """Acceptance tests for system-manager stage ownership on a disposable worker."""
 from __future__ import annotations
 
-import importlib.util
+import ast
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -88,6 +89,16 @@ class ReceiptTests(unittest.TestCase):
 
 
 class AdmissionTests(unittest.TestCase):
+    def test_executor_leaves_process_tree_management_to_systemd(self):
+        tree = ast.parse(MODULE_PATH.read_bytes())
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                self.assertNotIn(ast.unparse(node.func), {"os.kill", "os.killpg", "os.pidfd_open",
+                                                          "signal.pidfd_send_signal", "os.waitpid"})
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                self.assertNotIn("/proc", node.value)
+                self.assertNotIn("PR_SET_CHILD_SUBREAPER", node.value)
+
     def test_configuration_stage_limits_and_timeout_receipt(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

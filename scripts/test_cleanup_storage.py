@@ -41,6 +41,19 @@ def usage():
 
 
 class StorageTests(unittest.TestCase):
+    def test_failed_cleanup_never_waits_for_the_observer_to_finish(self):
+        with patch.object(sys, "argv", ["cleanup", "--apply", "--instance", "fixture"]), \
+                patch.dict(os.environ, {"CI_FLEET_ENDPOINT_UI_ENABLED": "1"}), \
+                patch.object(cleanup, "docker_containers", side_effect=OSError("offline")), \
+                patch.object(cleanup, "Thread") as writer:
+            with self.assertRaisesRegex(OSError, "offline"):
+                cleanup.main()
+            self.assertTrue(writer.call_args.kwargs["daemon"])
+            self.assertIs(writer.call_args.kwargs["target"], cleanup.save_cleanup_diagnostics)
+            self.assertEqual(set(writer.call_args.kwargs["args"][1]), {"cleanup_failed"})
+            writer.return_value.start.assert_called_once()
+            writer.return_value.join.assert_called_once_with(0.1)
+
     def test_cleanup_diagnostic_file_retains_occurrences_without_arbitrary_payloads(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)

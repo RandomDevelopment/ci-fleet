@@ -172,6 +172,24 @@ class FleetOverviewTests(unittest.TestCase):
                 client.join()
         self.assertEqual(results, [200])
 
+    def test_receiver_requests_are_bounded_and_never_follow_redirects(self):
+        for status, length in ((302, 100), (200, 8 * 1024 * 1024 + 1)):
+            with self.subTest(status=status), patch.object(overview, "HTTPConnection") as connect, \
+                    patch.object(overview, "Timer") as timer:
+                connection = connect.return_value
+                response = connection.getresponse.return_value.__enter__.return_value
+                response.status, response.length = status, length
+                response.getheader.side_effect = {"Content-Type": "application/json"}.get
+                response.headers.get_all.return_value = [str(length)]
+                with self.assertRaises(ValueError):
+                    overview.read_latest(1234, "test-token")
+                connect.assert_called_once_with("127.0.0.1", 1234, timeout=1)
+                connection.request.assert_called_once_with("GET", "/v1/controllers",
+                                                           headers={"Authorization": "Bearer test-token"})
+                self.assertEqual(timer.call_args.args[0], 3)
+                response.read.assert_not_called()
+                connection.close.assert_called_once()
+
     def test_receiver_read_deadline_returns_inventory(self):
         class PartialReceiver(BaseHTTPRequestHandler):
             def do_GET(self):

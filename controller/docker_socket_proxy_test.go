@@ -146,6 +146,12 @@ func proxyMarkerCount(t *testing.T, fixture *socketProxyTest) int {
 	if err != nil {
 		t.Fatal(err)
 	}
+	for _, marker := range markers {
+		info, err := marker.Info()
+		if err != nil || !info.Mode().IsRegular() || info.Size() != 0 {
+			t.Fatalf("mutation marker must be an empty regular file: %v, %v", info, err)
+		}
+	}
 	return len(markers)
 }
 

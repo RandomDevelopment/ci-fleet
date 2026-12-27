@@ -232,6 +232,25 @@ Path(own + '.done').touch()
         self.assertIn('test-capacity-unit-stop.sh', (root / 'scripts/test-install-worker-controller.sh').read_text())
         self.assertNotIn('capacity-stop', {task[0] for task in tasks.TASKS})
 
+    def test_scheduler_rechecks_budget_and_caps_growth_until_next_run(self):
+        for first, later in ((1, 3), (3, 1)):
+            with self.subTest(first=first), patch.object(tasks, "record") as log, patch.object(tasks, "wait") as wait:
+                limits = iter((first,))
+                selected = [self.task(str(i), "pass") for i in range(3)]
+
+                def complete(running, *, timeout, return_when):
+                    self.assertEqual(timeout, 30)
+                    self.assertEqual(len(running), 1)
+                    if wait.call_count == 1:
+                        return set(), set(running)
+                    return set(running), set()
+
+                wait.side_effect = complete
+                self.assertEqual(tasks.execute(selected, self.root, self.root / str(first),
+                                               budget=lambda: {"workers": next(limits, later)}), 0)
+                self.assertEqual(wait.call_count, 4)
+                log.assert_any_call("running", tasks=["0"], workers=later)
+
     def test_worker_limit_is_detected_for_each_execution(self):
         selected = [self.task('one', 'pass')]
         self.assertEqual(self.execute(selected, 'small', workers=1), 0)

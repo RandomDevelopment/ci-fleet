@@ -159,6 +159,7 @@ for _ in {1..100}; do
   sleep 0.05
 done
 if callback_curl -fsS "http://127.0.0.1:$routing_port/" -o /dev/null 2>/dev/null; then fail 'callback outlived its bootstrap parent'; fi
+[[ ! -e ${callback_socket%/*} ]] || fail 'cancelled bootstrap retained its portal directory'
 registration_marker=$routing_root/etc/ci-fleet/bootstrap-registration.pending
 [[ -f $registration_marker && $(stat -c %a "$registration_marker") == 600 ]] || fail 'cancelled portal lost registration uncertainty'
 if CI_FLEET_TESTING=1 CI_FLEET_ROOT_PREFIX=$routing_root "$bootstrap" --organization acme-org --instance example-ci-01 \
@@ -496,9 +497,12 @@ class Manifest(HTMLParser):
     def handle_starttag(self,tag,attributes):
         values=dict(attributes)
         if tag=='input' and values.get('name')=='manifest':
-            self.permissions=json.loads(values['value'])['default_permissions']
+            manifest = json.loads(values["value"])
+            assert manifest["public"] is False
+            self.permissions = manifest["default_permissions"]
 page=Manifest(); page.feed(open(sys.argv[1]).read())
-assert page.permissions['actions']=='read' and page.permissions['pull_requests']=='read'
+assert page.permissions == {"contents": "read", "metadata": "read", "organization_self_hosted_runners": "write",
+                            "actions": "read", "pull_requests": "read"}
 PY
 zero_state=$(python3 - "$tmp/zero.html" <<'PY'
 import html,re,sys,urllib.parse
