@@ -211,7 +211,7 @@ if manager_release_complete "$release_dir" "$engine_ref"; then exit 1; fi
                        "portable_managed_images \"$candidate_env\"" if portable else "if portable_managed_images \"$candidate_env\"; then exit 1; fi", portable=portable)
 
     def test_publication_checks_pair_then_tags_runtime_roots(self):
-        self.shell(("portable_managed_images", "managed_image_objects_match", "restore_reviewed_image_tags"), f"""
+        self.shell(("portable_managed_images", "managed_image_objects_match", "managed_image_mappings", "restore_reviewed_image_tags"), f"""
 portable_image_objects_match() {{ printf 'pair\\n' >>"$temporary/order"; [[ $pair_ok == true ]]; }}
 docker() {{ [[ "$1 $2" == 'image tag' ]]; printf '%s %s\\n' "$3" "$4" >>"$temporary/order"; }}
 pair_ok=false
@@ -226,7 +226,7 @@ restore_reviewed_image_tags "$candidate_env"
     def test_distinct_legacy_primary_and_old_enforced_ids_stay_opaque(self):
         for first, second in (("7", "8"), ("9", "b")):
             controller, runner = ("sha256:" + value * 64 for value in (first, second))
-            self.shell(("portable_managed_images", "managed_image_objects_match", "restore_reviewed_image_tags"), f"""
+            self.shell(("portable_managed_images", "managed_image_objects_match", "managed_image_mappings", "restore_reviewed_image_tags"), f"""
 sed -i 's/{CONTROLLER_CONFIG}/{controller}/;s/{RUNNER_CONFIG}/{runner}/' "$candidate_env"
 docker() {{
   if [[ "$1 $2" == 'image inspect' ]]; then
@@ -266,7 +266,7 @@ preflight_checkpoint_images "$release_dir" "$candidate_env"
                     "current_runtime_release", "runtime_release_for_environment", "capture_current_pointer", "canonical_release_target",
                     "portable_managed_images", "capture_legacy_image_ids", "load_checkpoint_images", "make_checkpoint",
                     "checkpoint_images_reproducible", "preflight_checkpoint_images", "managed_image_objects_match",
-                    "try_drain_current", "retag_checkpoint_image", "restore_reviewed_image_tags",
+                    "try_drain_current", "retag_checkpoint_image", "managed_image_mappings", "restore_reviewed_image_tags",
                     "managed_images_match", "prepare_disk_admission_export", "restore_checkpoint"), r"""
 install_root=$temporary/opt/ci-fleet
 releases_dir=$install_root/releases
@@ -500,7 +500,7 @@ if runtime_matches active; then exit 1; fi
     def test_preparation_finishes_before_compose_and_never_publishes_tags(self):
         self.shell(("portable_managed_images", "build_candidate"), """
 prepare_portable_images() { printf 'prepare\n' >>"$temporary/order"; return 1; }
-build_managed_images() { [[ $3 == true ]]; printf 'build-pair\n' >>"$temporary/order"; }
+build_managed_images() { [[ $# == 2 ]]; printf 'build-pair\n' >>"$temporary/order"; }
 portable_image_objects_match() { printf 'warm-pair\n' >>"$temporary/order"; }
 compose() { printf 'compose\n' >>"$temporary/order"; }
 docker() { exit 1; }
@@ -560,7 +560,7 @@ if grep -q CHECKPOINT_CREATED "$temporary/output"; then exit 1; fi
 """), portable=portable)
 
     def test_hydration_precedes_exact_drift_comparisons(self):
-        self.shell(("drift_count", "managed_runner_total_count"), """
+        self.shell(("drift_count", "managed_runner_count"), """
 testing=0
 target_state=active
 hydrate_candidate_images() { printf 'hydrated\n' >"$candidate_env"; cp "$candidate_env" "$rendered_env"; chmod 600 "$rendered_env"; }
@@ -1146,7 +1146,7 @@ done
                     "controller_status", "capture_current_pointer", "capture_legacy_image_ids", "load_checkpoint_images",
                     "make_checkpoint", "latest_checkpoint", "canonical_release_target", "raw_pointer_target_exists",
                     "raw_link_target_path", "portable_managed_images", "preflight_checkpoint_images",
-                    "checkpoint_images_reproducible", "managed_image_objects_match", "restore_reviewed_image_tags",
+                    "checkpoint_images_reproducible", "managed_image_objects_match", "managed_image_mappings", "restore_reviewed_image_tags",
                     "retag_checkpoint_image", "managed_images_match", "prepare_disk_admission_export", "restore_checkpoint", "try_drain_current",
                     "drain_current", "managed_runner_count", "remove_inactive_managed_runners"),
                    "uninstall_preparation() {\n" + preparation + "}\n" + r"""

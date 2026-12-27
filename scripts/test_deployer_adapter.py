@@ -2,6 +2,7 @@
 """Adversarial checks for the deployment Docker and recovery boundary."""
 import base64
 import copy
+from contextlib import contextmanager
 import errno
 import hashlib
 import http.server
@@ -20,6 +21,18 @@ import unittest
 from unittest.mock import MagicMock, patch
 
 import deployer_adapter as adapter
+
+
+@contextmanager
+def running_proxy(path, policy):
+    with adapter.ProxyServer(path, adapter.handler(policy)) as server:
+        thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
+        thread.start()
+        try:
+            yield
+        finally:
+            server.shutdown()
+            thread.join()
 
 
 class Backend:
@@ -275,19 +288,13 @@ class Containment(unittest.TestCase):
                 self.backend.request = lambda *_args: (status, response)
                 self.backend.resources['images', policy.image] = {'RepoDigests': [policy.image]}
                 path = str(Path(directory) / 'broker.sock')
-                with adapter.ProxyServer(path, adapter.handler(policy)) as server:
-                    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
-                    thread.start()
-                    try:
-                        connection = adapter.UnixConnection(path, rootless=False)
-                        query = adapter.urllib.parse.urlencode({'fromImage': policy.image})
-                        connection.request('POST', '/images/create?' + query)
-                        result = connection.getresponse()
-                        result.read()
-                        connection.close()
-                    finally:
-                        server.shutdown()
-                        thread.join()
+                with running_proxy(path, policy):
+                    connection = adapter.UnixConnection(path, rootless=False)
+                    query = adapter.urllib.parse.urlencode({'fromImage': policy.image})
+                    connection.request('POST', '/images/create?' + query)
+                    result = connection.getresponse()
+                    result.read()
+                    connection.close()
                 self.assertEqual(policy.artifact_owned(policy.image), recorded)
 
     def test_registry_auth_is_not_forwarded(self):
@@ -299,21 +306,15 @@ class Containment(unittest.TestCase):
                 request = MagicMock(return_value=(200, b'{"status":"Pull complete"}\n'))
                 self.backend.request = request
                 path = str(Path(directory) / 'broker.sock')
-                with adapter.ProxyServer(path, adapter.handler(policy)) as server:
-                    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
-                    thread.start()
-                    try:
-                        connection = adapter.UnixConnection(path, rootless=False)
-                        query = adapter.urllib.parse.urlencode({'fromImage': policy.image})
-                        connection.request('POST', '/images/create?' + query,
-                                           headers={'x-registry-auth': auth, 'X-Registry-Config': auth})
-                        result = connection.getresponse()
-                        self.assertEqual(result.status, 200)
-                        result.read()
-                        connection.close()
-                    finally:
-                        server.shutdown()
-                        thread.join()
+                with running_proxy(path, policy):
+                    connection = adapter.UnixConnection(path, rootless=False)
+                    query = adapter.urllib.parse.urlencode({'fromImage': policy.image})
+                    connection.request('POST', '/images/create?' + query,
+                                       headers={'x-registry-auth': auth, 'X-Registry-Config': auth})
+                    result = connection.getresponse()
+                    self.assertEqual(result.status, 200)
+                    result.read()
+                    connection.close()
                 self.assertEqual(request.call_args.args[3], {'Content-Type': 'application/json'})
 
     def test_adapter_has_no_caller_stdin(self):
@@ -468,18 +469,12 @@ class Containment(unittest.TestCase):
                 {'Id':'owned', 'RepoDigests':[self.policy.image], 'RepoTags':['unrelated-alias']},
                 {'Id':'foreign', 'RepoDigests':['registry.example.invalid/other@sha256:'+'b'*64]}]).encode())
             path = str(Path(directory) / 'broker.sock')
-            with adapter.ProxyServer(path, adapter.handler(policy)) as server:
-                thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
-                thread.start()
-                try:
-                    connection = adapter.UnixConnection(path, rootless=False)
-                    connection.request('GET', '/v1.47/images/json')
-                    response = connection.getresponse()
-                    inventory = json.loads(response.read())
-                    connection.close()
-                finally:
-                    server.shutdown()
-                    thread.join()
+            with running_proxy(path, policy):
+                connection = adapter.UnixConnection(path, rootless=False)
+                connection.request('GET', '/v1.47/images/json')
+                response = connection.getresponse()
+                inventory = json.loads(response.read())
+                connection.close()
             self.assertEqual([item['Id'] for item in inventory], ['owned'])
             self.assertEqual(inventory[0]['RepoTags'], [])
 
@@ -668,21 +663,15 @@ acquire_lock
                             durable(path, body)
                         raise OSError('commit publication failed')
                     durable(path, body)
-                with adapter.ProxyServer(str(root / 'broker.sock'), adapter.handler(policy)) as server:
-                    thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
-                    thread.start()
-                    try:
-                        with patch.object(adapter, 'durable_file', side_effect=failing_publication), \
-                                patch.object(adapter, 'executor_peer', return_value=True):
-                            connection = adapter.UnixConnection(str(root / 'broker.sock'), rootless=False)
-                            connection.request('POST', '/ci-fleet/rollback-commit', b'committed')
-                            response = connection.getresponse()
-                            self.assertEqual(response.status, 403)
-                            response.read()
-                            connection.close()
-                    finally:
-                        server.shutdown()
-                        thread.join()
+                with running_proxy(str(root / 'broker.sock'), policy):
+                    with patch.object(adapter, 'durable_file', side_effect=failing_publication), \
+                            patch.object(adapter, 'executor_peer', return_value=True):
+                        connection = adapter.UnixConnection(str(root / 'broker.sock'), rootless=False)
+                        connection.request('POST', '/ci-fleet/rollback-commit', b'committed')
+                        response = connection.getresponse()
+                        self.assertEqual(response.status, 403)
+                        response.read()
+                        connection.close()
                 self.assertTrue(policy.uncertain)
                 self.assertEqual(uncertain.read_bytes(), b'uncertain\n')
 
@@ -780,27 +769,21 @@ acquire_lock
                     "c=http.client.HTTPConnection('localhost'); c.sock=s; " \
                     "c.request('POST','/ci-fleet/rollback-commit',b'committed'); r=c.getresponse(); " \
                     "print(r.status); r.read(); c.close()"
-            with adapter.ProxyServer(path, adapter.handler(policy)) as server, \
+            with running_proxy(path, policy), \
                     patch.object(adapter.subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, str(os.getpid()))):
-                thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
-                thread.start()
-                try:
-                    process = subprocess.Popen([sys.executable, '-c', child, path], stdout=subprocess.PIPE, text=True)
-                    output, _ = process.communicate(timeout=10)
-                    self.assertEqual(process.returncode, 0)
-                    self.assertEqual(output.strip(), '403')
-                    self.assertFalse(marker.exists())
-                    self.assertIsNone(policy.rollback_outcome)
-                    connection = adapter.UnixConnection(path, rootless=False)
-                    connection.request('POST', '/ci-fleet/rollback-commit', b'failed')
-                    response = connection.getresponse()
-                    self.assertEqual(response.status, 204)
-                    response.read()
-                    connection.close()
-                    self.assertEqual(policy.rollback_outcome, 'failed')
-                finally:
-                    server.shutdown()
-                    thread.join()
+                process = subprocess.Popen([sys.executable, '-c', child, path], stdout=subprocess.PIPE, text=True)
+                output, _ = process.communicate(timeout=10)
+                self.assertEqual(process.returncode, 0)
+                self.assertEqual(output.strip(), '403')
+                self.assertFalse(marker.exists())
+                self.assertIsNone(policy.rollback_outcome)
+                connection = adapter.UnixConnection(path, rootless=False)
+                connection.request('POST', '/ci-fleet/rollback-commit', b'failed')
+                response = connection.getresponse()
+                self.assertEqual(response.status, 204)
+                response.read()
+                connection.close()
+                self.assertEqual(policy.rollback_outcome, 'failed')
 
     def test_executor_peer_requires_current_main_pid(self):
         connection = MagicMock()
@@ -894,19 +877,13 @@ with patch.object(a.subprocess,'run',side_effect=application):
             policy = adapter.Policy(self.values, self.backend, uncertain_marker=marker)
             self.backend.request = lambda *_args: (_ for _ in ()).throw(OSError('daemon disconnected'))
             path = str(Path(directory) / 'broker.sock')
-            with adapter.ProxyServer(path, adapter.handler(policy)) as server:
-                thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
-                thread.start()
-                try:
-                    connection = adapter.UnixConnection(path, rootless=False)
-                    connection.request('POST', '/networks/create', json.dumps({'Name': self.network, 'Internal': True, 'Labels': policy.labels}).encode())
-                    response = connection.getresponse()
-                    self.assertEqual(response.status, 403)
-                    response.read()
-                    connection.close()
-                finally:
-                    server.shutdown()
-                    thread.join()
+            with running_proxy(path, policy):
+                connection = adapter.UnixConnection(path, rootless=False)
+                connection.request('POST', '/networks/create', json.dumps({'Name': self.network, 'Internal': True, 'Labels': policy.labels}).encode())
+                response = connection.getresponse()
+                self.assertEqual(response.status, 403)
+                response.read()
+                connection.close()
             self.assertTrue(policy.uncertain)
             self.assertEqual(marker.read_bytes(), b'uncertain\n')
 
@@ -989,24 +966,18 @@ with patch.object(a.subprocess,'run',side_effect=application):
     def test_proxy_rejects_malformed_and_preserves_backend(self):
         with tempfile.TemporaryDirectory() as directory:
             path = str(Path(directory) / 'broker.sock')
-            with adapter.ProxyServer(path, adapter.handler(self.policy)) as server:
-                thread = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": 0.01})
-                thread.start()
-                try:
-                    network = {'Name': self.network, 'Internal': True, 'Labels': self.policy.labels}
-                    self.policy.authorize('POST', '/networks/create', json.dumps(network).encode())
-                    for labels in (None, []):
-                        body = json.dumps(dict(network, Labels=labels)).encode()
-                        connection = adapter.UnixConnection(path, rootless=False)
-                        connection.request('POST', '/networks/create', body)
-                        response = connection.getresponse()
-                        self.assertEqual(response.status, 403)
-                        response.read()
-                        connection.close()
-                    self.assertFalse(self.backend.calls)
-                finally:
-                    server.shutdown()
-                    thread.join()
+            with running_proxy(path, self.policy):
+                network = {'Name': self.network, 'Internal': True, 'Labels': self.policy.labels}
+                self.policy.authorize('POST', '/networks/create', json.dumps(network).encode())
+                for labels in (None, []):
+                    body = json.dumps(dict(network, Labels=labels)).encode()
+                    connection = adapter.UnixConnection(path, rootless=False)
+                    connection.request('POST', '/networks/create', body)
+                    response = connection.getresponse()
+                    self.assertEqual(response.status, 403)
+                    response.read()
+                    connection.close()
+                self.assertFalse(self.backend.calls)
 
 
 class RollbackExclusiveStop(unittest.TestCase):

@@ -2,17 +2,10 @@
 """Serve the tester's allowlisted observations on an inherited loopback socket."""
 
 from datetime import datetime, timezone
-import grp
-import hmac
 from html import escape
-import os
-from pathlib import Path
-import socket
-import sys
 import time
 
-import endpoint_snapshot_store as store
-from observer_http import HTML, JSON, ObserverServer, RequestError
+from observer_http import SnapshotObserver, serve_activated
 from tester_snapshot import (
     BASE, BEARER, DIGEST, GROUP, ID, MAINTENANCE, MAX_DIGESTS, MAX_ENVIRONMENTS, OPERATIONS,
     RECOVERY_STATES, REVISION, UNIT_STATES, matches, require, timestamp,
@@ -164,54 +157,23 @@ def page(snapshot):
     return "".join(output).encode("utf-8")
 
 
-class TesterObserver:
+class TesterObserver(SnapshotObserver):
+    css_path = "/tester.css"
+    api_path = "/api/v1/tester"
+    page = staticmethod(page)
+
     def __init__(self, base, gid, bearer):
         require(BEARER.fullmatch(bearer.encode("ascii")))
-        self.base, self.gid = base, gid
-        self.bearer = "Bearer " + bearer
-        self.styles = Path(__file__).with_name("tester_observer.css").read_bytes()
+        super().__init__(base, gid, bearer)
 
-    def _authenticated(self, headers):
-        return hmac.compare_digest(headers.get("authorization", ""), self.bearer)
-
-    def _response(self, method, target, headers):
-        if method not in {"GET", "HEAD"}:
-            raise RequestError(405, "method_not_allowed")
-        if target == "/tester.css":
-            return 200, "text/css; charset=utf-8", self.styles
-        if target not in {"/", "/api/v1/tester"}:
-            raise RequestError(404, "not_found")
-        try:
-            snapshot = store.read_endpoint(self.base, self.gid)
-            validate(snapshot)
-            snapshot = current_view(snapshot, int(time.time()))
-        except (OSError, TypeError, ValueError):
-            if target == "/api/v1/tester":
-                raise RequestError(503, "observation_unavailable") from None
-            snapshot = None
-        if target == "/":
-            return 200, HTML, page(snapshot)
-        return 200, JSON, store.encode_json(snapshot)
+    @staticmethod
+    def current_snapshot(snapshot):
+        validate(snapshot)
+        return current_view(snapshot, int(time.time()))
 
 
 def main():
-    try:
-        if (os.geteuid() == 0 or os.environ.pop("LISTEN_PID", "") != str(os.getpid())
-                or os.environ.pop("LISTEN_FDS", "") != "1"):
-            raise ValueError
-        credential = Path(os.environ["CREDENTIALS_DIRECTORY"]) / "backend-bearer"
-        with credential.open("rb") as stream:
-            bearer = stream.read(44).decode("ascii")
-        observer = TesterObserver(BASE, grp.getgrnam(GROUP).gr_gid, bearer)
-        with socket.socket(fileno=3) as listener:
-            if listener.getsockname() != ("127.0.0.1", 80):
-                raise ValueError
-            with ObserverServer(listener, observer) as server:
-                server.serve_forever()
-    except (OSError, ValueError, KeyError):
-        print("tester_observer_unavailable", file=sys.stderr)
-        return 1
-    return 0
+    return serve_activated("tester", GROUP, lambda gid, bearer: TesterObserver(BASE, gid, bearer))
 
 
 if __name__ == "__main__":

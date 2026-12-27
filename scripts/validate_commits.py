@@ -124,14 +124,6 @@ def parse_version(value: str) -> tuple[int, int, int] | None:
     return int(major), int(minor), int(patch)
 
 
-def is_zero_major(version: str) -> bool:
-    """0.y.z means initial development with an unstable API."""
-    parsed = parse_version(version)
-    if parsed is None:
-        return False
-    return parsed[0] == 0
-
-
 def bump_kind(message: str) -> str | None:
     """Classify a single conventional commit for SemVer bump selection.
 

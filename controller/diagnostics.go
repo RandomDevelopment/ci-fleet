@@ -170,7 +170,7 @@ func openDiagnosticDirectory(parent string) (*os.File, error) {
 		return nil, err
 	}
 	if err := unix.Fstat(child, &info); err != nil || info.Uid != 0 ||
-		info.Mode != unix.S_IFDIR|0700 || jobNoACL(child) != nil {
+		info.Mode != unix.S_IFDIR|0700 || !noACL(child) {
 		unix.Close(child)
 		return nil, errUnsafeJobHistory
 	}

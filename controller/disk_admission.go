@@ -272,7 +272,7 @@ func readDiskMeasurement(directory string) (diskMeasurement, error) {
 		}
 	}
 	var st unix.Stat_t
-	if err := unix.Fstat(fd, &st); err != nil || st.Mode&0777 != 0700 || !diskNoACL(fd) {
+	if err := unix.Fstat(fd, &st); err != nil || st.Mode&0777 != 0700 || !noACL(fd) {
 		return result, fmt.Errorf("untrusted export directory")
 	}
 	fileFD, err := unix.Openat(fd, "measurement.json", unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK|unix.O_CLOEXEC, 0)
@@ -281,7 +281,7 @@ func readDiskMeasurement(directory string) (diskMeasurement, error) {
 	}
 	file := os.NewFile(uintptr(fileFD), "measurement.json")
 	defer file.Close()
-	if err := unix.Fstat(fileFD, &st); err != nil || st.Uid != 0 || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Mode&0777 != 0600 || st.Nlink != 1 || st.Size > 16384 || !diskNoACL(fileFD) {
+	if err := unix.Fstat(fileFD, &st); err != nil || st.Uid != 0 || st.Mode&unix.S_IFMT != unix.S_IFREG || st.Mode&0777 != 0600 || st.Nlink != 1 || st.Size > 16384 || !noACL(fileFD) {
 		return result, fmt.Errorf("untrusted export file")
 	}
 	data, err := io.ReadAll(io.LimitReader(file, 16385))
@@ -296,12 +296,7 @@ func decodeDiskMeasurement(data []byte) (diskMeasurement, error) {
 	if !uniqueDiskJSON(json.NewDecoder(bytes.NewReader(data)), 0) {
 		return result, invalidDiskJSON
 	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&result); err != nil {
-		return result, invalidDiskJSON
-	}
-	if decoder.Decode(new(any)) != io.EOF {
+	if !decodeStrictJSON(data, &result) {
 		return result, invalidDiskJSON
 	}
 	return result, nil
@@ -347,14 +342,4 @@ func uniqueDiskJSON(decoder *json.Decoder, depth int) bool {
 		_, delimiter := token.(json.Delim)
 		return !delimiter
 	}
-}
-
-func diskNoACL(fd int) bool {
-	for _, name := range []string{"system.posix_acl_access", "system.posix_acl_default"} {
-		_, err := unix.Fgetxattr(fd, name, nil)
-		if err != unix.ENODATA && err != unix.ENOTSUP {
-			return false
-		}
-	}
-	return true
 }

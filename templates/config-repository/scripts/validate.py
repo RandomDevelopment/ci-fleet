@@ -109,19 +109,10 @@ def load_json(path: Path, validation: Validation) -> Any:
     return None
 
 
-def strings_in(value: Any, path: str = "$"):
-    if isinstance(value, dict):
-        for key, child in value.items():
-            yield from strings_in(child, f"{path}.{key}")
-    elif isinstance(value, list):
-        for index, child in enumerate(value):
-            yield from strings_in(child, f"{path}[{index}]")
-    elif isinstance(value, str):
-        yield path, value
-
-
 def scan_secret_material(config: Any, validation: Validation) -> None:
-    def scan_keys(value: Any, path: str = "$") -> None:
+    value_errors = []
+
+    def scan(value: Any, path: str = "$") -> None:
         if isinstance(value, dict):
             for key, child in value.items():
                 normalized = key.lower()
@@ -133,17 +124,15 @@ def scan_secret_material(config: Any, validation: Validation) -> None:
                     validation.errors.append(
                         f"{path}.{key}: host-local infrastructure details are forbidden in Git-authored policy"
                     )
-                scan_keys(child, f"{path}.{key}")
+                scan(child, f"{path}.{key}")
         elif isinstance(value, list):
             for index, child in enumerate(value):
-                scan_keys(child, f"{path}[{index}]")
+                scan(child, f"{path}[{index}]")
+        elif isinstance(value, str) and any(pattern.search(value) for pattern in HIGH_CONFIDENCE_SECRET_PATTERNS):
+            value_errors.append(f"{path}: probable secret material is forbidden")
 
-    scan_keys(config)
-    for path, value in strings_in(config):
-        for pattern in HIGH_CONFIDENCE_SECRET_PATTERNS:
-            if pattern.search(value):
-                validation.errors.append(f"{path}: probable secret material is forbidden")
-                break
+    scan(config)
+    validation.errors.extend(value_errors)
 
 
 def validate_docker_network_policy(
@@ -579,53 +568,23 @@ def validate_rollout_evidence(
     validation: Validation,
     source: str = "engine-rollout-evidence.json",
 ) -> dict[str, dict[str, Any]]:
-    def validate_engine_evidence(
-        evidence: Any,
-        path: str,
-        optional: set[str],
-    ) -> dict[str, Any] | None:
-        if not validation.exact_keys(
-            evidence,
-            path,
-            {"engine_ref", "status_reporting_config", "required_status_reporting"},
-            optional | {"docker_default_bridge_cidr_config", "portable_managed_image_ids", "endpoint_observation_ui"},
-        ):
+    def validate_engine_evidence(evidence: Any, path: str) -> dict[str, Any] | None:
+        required = ("status_reporting_config", "required_status_reporting")
+        optional = ("docker_network_policy_config", "docker_default_bridge_cidr_config",
+                    "portable_managed_image_ids", "endpoint_observation_ui")
+        if not validation.exact_keys(evidence, path, {"engine_ref", *required}, set(optional)):
             return None
         ref = evidence.get("engine_ref")
-        configured = evidence.get("status_reporting_config")
-        required = evidence.get("required_status_reporting")
-        network_policy = evidence.get("docker_network_policy_config")
-        default_bridge = evidence.get("docker_default_bridge_cidr_config")
-        ref_valid = isinstance(ref, str) and bool(COMMIT_SHA.fullmatch(ref)) and ref != "0" * 40
-        validation.require(ref_valid, f"{path}.engine_ref", "must be a nonzero full lowercase commit SHA")
-        validation.require(type(configured) is bool, f"{path}.status_reporting_config", "must be a boolean")
-        validation.require(type(required) is bool, f"{path}.required_status_reporting", "must be a boolean")
-        if "docker_network_policy_config" in evidence:
-            validation.require(type(network_policy) is bool, f"{path}.docker_network_policy_config", "must be a boolean")
-        network_policy_valid = "docker_network_policy_config" not in evidence or type(network_policy) is bool
-        if "docker_default_bridge_cidr_config" in evidence:
-            validation.require(type(default_bridge) is bool, f"{path}.docker_default_bridge_cidr_config", "must be a boolean")
-        default_bridge_valid = "docker_default_bridge_cidr_config" not in evidence or type(default_bridge) is bool
-        if not (ref_valid and type(configured) is bool and type(required) is bool and network_policy_valid and default_bridge_valid):
-            return None
-        parsed = {
-            "engine_ref": ref,
-            "status_reporting_config": configured,
-            "required_status_reporting": required,
-        }
-        if "docker_network_policy_config" in evidence:
-            parsed["docker_network_policy_config"] = network_policy
-        if "docker_default_bridge_cidr_config" in evidence:
-            parsed["docker_default_bridge_cidr_config"] = default_bridge
-        for capability in ("portable_managed_image_ids", "endpoint_observation_ui"):
+        valid = isinstance(ref, str) and bool(COMMIT_SHA.fullmatch(ref)) and ref != "0" * 40
+        validation.require(valid, f"{path}.engine_ref", "must be a nonzero full lowercase commit SHA")
+        parsed = {"engine_ref": ref}
+        for capability in required + optional:
             if capability in evidence:
                 supported = evidence[capability]
                 validation.require(type(supported) is bool, f"{path}.{capability}", "must be a boolean")
-                if type(supported) is not bool:
-                    return None
+                valid = valid and type(supported) is bool
                 parsed[capability] = supported
-        return parsed
-
+        return parsed if valid else None
     if not validation.exact_keys(
         value,
         source,
@@ -644,11 +603,7 @@ def validate_rollout_evidence(
         path = f"{source}.status_reporting_engine_capabilities.{controller}"
         controller_valid = bool(SLUG.fullmatch(controller))
         validation.require(controller_valid, path, "controller ID must be a lowercase slug")
-        parsed = validate_engine_evidence(
-            evidence,
-            path,
-            {"docker_network_policy_config", "docker_default_bridge_cidr_config"},
-        )
+        parsed = validate_engine_evidence(evidence, path)
         if controller_valid and parsed is not None:
             valid[controller] = parsed
     return valid
@@ -767,18 +722,11 @@ def validate_transition(
         if not isinstance(new, dict):
             continue
         if not isinstance(old, dict):
-            if "endpoint_ui" in new:
-                validation.errors.append(f"$.controllers.{name}.endpoint_ui: must be omitted from a new controller until its engine rollout is proven")
-            if "status_reporting" in new:
-                validation.errors.append(
-                    f"$.controllers.{name}.status_reporting: must be omitted from a new controller until its engine rollout is proven"
-                )
-            if "docker_network_policy" in new:
-                validation.errors.append(
-                    f"$.controllers.{name}.docker_network_policy: must be omitted from a new controller until its engine rollout is proven"
-                )
-            if "docker_storage_retention" in new:
-                validation.errors.append(f"$.controllers.{name}.docker_storage_retention: must be omitted from a new controller until its engine rollout is proven")
+            for field in ("endpoint_ui", "status_reporting", "docker_network_policy", "docker_storage_retention"):
+                if field in new:
+                    validation.errors.append(
+                        f"$.controllers.{name}.{field}: must be omitted from a new controller until its engine rollout is proven"
+                    )
             continue
         if "docker_storage_retention" in new:
             validation.require(old.get("state") in ("active", "drained") and new.get("state") in ("active", "drained"),

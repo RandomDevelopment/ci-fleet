@@ -609,12 +609,8 @@ sync_observer() {
 }
 
 build_managed_images() {
-  local release=$1 environment=$2 prepare_only=${3:-false} manifest runner controller
+  local release=$1 environment=$2 manifest runner controller
   local -a tags=()
-  if [[ "$prepare_only" != true ]]; then
-    bash "$release/scripts/build-managed-images.sh" "$release" "$environment" || return 1
-    return 0
-  fi
   manifest=$(mktemp "$temporary/prepared-image-tags.XXXXXX")
   bash "$release/scripts/build-managed-images.sh" "$release" "$environment" "$manifest" "$(image_metadata_path "$environment")" || return 1
   mapfile -t tags <"$manifest"
@@ -674,14 +670,7 @@ runtime_release_for_environment() {
 }
 
 managed_runner_count() {
-  docker ps -q \
-    --filter label=io.randomdevelopment.ci-fleet.managed=true \
-    --filter label=io.randomdevelopment.ci-fleet.kind=runner \
-    --filter "label=io.randomdevelopment.ci-fleet.instance=$controller_id" | wc -l | tr -d ' '
-}
-
-managed_runner_total_count() {
-  docker ps --all -q \
+  docker ps "$@" -q \
     --filter label=io.randomdevelopment.ci-fleet.managed=true \
     --filter label=io.randomdevelopment.ci-fleet.kind=runner \
     --filter "label=io.randomdevelopment.ci-fleet.instance=$controller_id" | wc -l | tr -d ' '
@@ -1072,6 +1061,16 @@ hydrate_candidate_images() {
   prepare_portable_images "$candidate_env" "$candidate_metadata" "$release_dir" "$state_file" true
 }
 
+managed_image_mappings() {
+  awk -F= -v field="$2" '
+    $1 == "CI_FLEET_CONTROLLER_IMAGE" {controller=$2}
+    $1 == "CI_FLEET_CONTROLLER_" field {controller_id=$2}
+    $1 == "CI_FLEET_RUNNER_IMAGE" {runner=$2}
+    $1 == "CI_FLEET_RUNNER_" field {runner_id=$2}
+    END {if (controller && controller_id && runner && runner_id) {print controller " " controller_id; print runner " " runner_id}}
+  ' "$1"
+}
+
 managed_images_match() {
   local environment=${1:-$candidate_env} release=${2:-} digest expected_engine image provenance
   if portable_managed_images "$environment" "$release"; then
@@ -1087,13 +1086,7 @@ managed_images_match() {
   local -a expected_images=()
   expected_engine=$(awk -F= '$1 == "CI_FLEET_ENGINE_REF" {print $2}' "$environment")
   [[ "$expected_engine" =~ ^[0-9a-f]{40}$ ]] || return 1
-  mapfile -t expected_images < <(awk -F= '
-    $1 == "CI_FLEET_CONTROLLER_IMAGE" {controller=$2}
-    $1 == "CI_FLEET_CONTROLLER_IMAGE_DIGEST" {controller_digest=$2}
-    $1 == "CI_FLEET_RUNNER_IMAGE" {runner=$2}
-    $1 == "CI_FLEET_RUNNER_IMAGE_DIGEST" {runner_digest=$2}
-    END {if (controller && controller_digest && runner && runner_digest) {print controller " " controller_digest; print runner " " runner_digest}}
-  ' "$environment")
+  mapfile -t expected_images < <(managed_image_mappings "$environment" IMAGE_DIGEST)
   [[ ${#expected_images[@]} == 2 ]] || return 1
   for expected in "${expected_images[@]}"; do
     read -r image digest <<<"$expected"
@@ -1110,7 +1103,7 @@ managed_image_ids_configured() {
 }
 
 systemd_matches() {
-  local expected_manager manager_commit unit
+  local expected_manager manager_commit
   expected_manager=$manager_releases/$engine_ref
   local current_manager
   current_manager=$(manager_release_from_raw_pointer || true)
@@ -1123,22 +1116,7 @@ systemd_matches() {
   manager_release_complete "$expected_manager" "$manager_commit" "$status_reporting_required" "$status_reporting_configured" || return 1
   release_tree_permissions_trusted "$expected_manager" || return 1
   [[ "$current_manager" == "$expected_manager" ]] || return 1
-  for unit in "${unit_names[@]}"; do
-    [[ -f "$systemd_dir/$unit" ]] || return 1
-    cmp -s "$release_dir/host/systemd/$unit" "$systemd_dir/$unit" || return 1
-  done
-  for unit in "${timer_names[@]}"; do
-    systemctl is-enabled --quiet "$unit" || return 1
-    systemctl is-active --quiet "$unit" || return 1
-  done
-  if [[ -x "$release_dir/scripts/capacity-sample.sh" ]]; then
-    for unit in "${capacity_unit_names[@]}"; do
-      [[ -f "$systemd_dir/$unit" ]] && cmp -s "$release_dir/host/systemd/$unit" "$systemd_dir/$unit" || return 1
-    done
-    systemctl is-enabled --quiet ci-fleet-capacity.timer && systemctl is-active --quiet ci-fleet-capacity.timer || return 1
-  else
-    for unit in "${capacity_unit_names[@]}"; do [[ ! -e "$systemd_dir/$unit" ]] || return 1; done
-  fi
+  mandatory_timers_active "$release_dir"
 }
 
 docker_daemon_config_trusted() {
@@ -1330,7 +1308,7 @@ drift_count() {
   runtime_matches "$target_state" || { note 'DRIFT controller_runtime'; count=$((count + 1)); }
   local runner_total=0
   if [[ "$target_state" != active ]]; then
-    runner_total=$(managed_runner_total_count) || die 'could not verify managed runner inventory'
+    runner_total=$(managed_runner_count --all) || die 'could not verify managed runner inventory'
   fi
   if [[ "$runner_total" != 0 ]]; then
     note 'DRIFT managed_runners'
@@ -1468,7 +1446,7 @@ build_candidate() {
     local prior_proof=$state_file
     [[ ! -f "$checkpoint_dir/install-state.json" ]] || prior_proof=$checkpoint_dir/install-state.json
     if ! prepare_portable_images "$candidate_env" "$candidate_metadata" "$release_dir" "$prior_proof"; then
-      build_managed_images "$release_dir" "$candidate_env" true || return 1
+      build_managed_images "$release_dir" "$candidate_env" || return 1
     fi
     portable_image_objects_match "$candidate_env" "$release_dir" || return 1
     compose "$release_dir" "$candidate_env" config --quiet
@@ -1476,7 +1454,7 @@ build_candidate() {
   fi
   compose "$release_dir" "$candidate_env" config --quiet
   if ! managed_images_match "$candidate_env" && ! managed_image_objects_match "$candidate_env"; then
-    build_managed_images "$release_dir" "$candidate_env" true
+    build_managed_images "$release_dir" "$candidate_env"
   fi
 }
 
@@ -1860,18 +1838,10 @@ make_checkpoint() {
   done
   : >"$checkpoint_dir/enabled-timers"
   : >"$checkpoint_dir/active-timers"
-  for timer in "${timer_names[@]}"; do
+  for timer in "${timer_names[@]}" ci-fleet-capacity.timer "${optional_unit_names[@]}"; do
+    [[ "$timer" == *.timer ]] || continue
     if systemctl is-enabled --quiet "$timer" 2>/dev/null; then printf '%s\n' "$timer" >>"$checkpoint_dir/enabled-timers"; fi
     if systemctl is-active --quiet "$timer" 2>/dev/null; then printf '%s\n' "$timer" >>"$checkpoint_dir/active-timers"; fi
-  done
-  if systemctl is-enabled --quiet ci-fleet-capacity.timer 2>/dev/null; then printf '%s\n' ci-fleet-capacity.timer >>"$checkpoint_dir/enabled-timers"; fi
-  if systemctl is-active --quiet ci-fleet-capacity.timer 2>/dev/null; then printf '%s\n' ci-fleet-capacity.timer >>"$checkpoint_dir/active-timers"; fi
-  local opt_name
-  for opt_name in "${optional_unit_names[@]}"; do
-    case "$opt_name" in *.timer)
-      if systemctl is-enabled --quiet "$opt_name" 2>/dev/null; then printf '%s\n' "$opt_name" >>"$checkpoint_dir/enabled-timers"; fi
-      if systemctl is-active --quiet "$opt_name" 2>/dev/null; then printf '%s\n' "$opt_name" >>"$checkpoint_dir/active-timers"; fi
-    ;; esac
   done
   chmod 0600 "$checkpoint_dir/enabled-timers" "$checkpoint_dir/active-timers"
   : >"$checkpoint_dir/.complete"
@@ -2263,22 +2233,9 @@ restore_reviewed_image_tags() {
   local environment=$1 release=${2:-} image identifier mapping
   managed_image_objects_match "$environment" "$release" || return 1
   local -a mappings=()
-  mapfile -t mappings < <(awk -F= '
-    $1 == "CI_FLEET_CONTROLLER_IMAGE" {controller=$2}
-    $1 == "CI_FLEET_CONTROLLER_IMAGE_DIGEST" {controller_digest=$2}
-    $1 == "CI_FLEET_RUNNER_IMAGE" {runner=$2}
-    $1 == "CI_FLEET_RUNNER_IMAGE_DIGEST" {runner_digest=$2}
-    END {if (controller && controller_digest && runner && runner_digest) {print controller " " controller_digest; print runner " " runner_digest}}
-  ' "$environment")
-  if portable_managed_images "$environment" "$release"; then
-    mapfile -t mappings < <(awk -F= '
-      $1 == "CI_FLEET_CONTROLLER_IMAGE" {controller=$2}
-      $1 == "CI_FLEET_CONTROLLER_RUNTIME_IMAGE_ID" {controller_id=$2}
-      $1 == "CI_FLEET_RUNNER_IMAGE" {runner=$2}
-      $1 == "CI_FLEET_RUNNER_RUNTIME_IMAGE_ID" {runner_id=$2}
-      END {if (controller && controller_id && runner && runner_id) {print controller " " controller_id; print runner " " runner_id}}
-    ' "$environment")
-  fi
+  local field=IMAGE_DIGEST
+  if portable_managed_images "$environment" "$release"; then field=RUNTIME_IMAGE_ID; fi
+  mapfile -t mappings < <(managed_image_mappings "$environment" "$field")
   [[ ${#mappings[@]} == 2 ]] || return 1
   for mapping in "${mappings[@]}"; do
     read -r image identifier <<<"$mapping"
@@ -2330,7 +2287,7 @@ rebuild_checkpoint_images() {
     note 'ROLLBACK_IMAGE_REINSTALL_REQUIRED reason=legacy images require retained objects or verified offline import'
     return 1
   fi
-  build_managed_images "$release" "$environment" true || return 1
+  build_managed_images "$release" "$environment" || return 1
   managed_image_objects_match "$environment" "$release"
 }
 
@@ -2827,7 +2784,7 @@ trap on_term TERM
 
 mandatory_timers_active() {
   local timer unit retained
-  retained=$(current_runtime_release)
+  retained=${1:-$(current_runtime_release)}
   [[ -n "$retained" ]] || return 1
   for unit in "${unit_names[@]}"; do
     [[ -f "$systemd_dir/$unit" ]] && cmp -s "$retained/host/systemd/$unit" "$systemd_dir/$unit" || return 1

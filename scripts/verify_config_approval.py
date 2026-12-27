@@ -232,35 +232,14 @@ class GitHub:
         raise Rejected("GitHub API pagination limit reached")
 
     def latest_base_change(self, repository: str, number: int) -> datetime | None:
-        owner, name = repository.split("/")
-        cursor = None
-        latest = None
-        for _ in range(20):
-            query = '''query { repository(owner: %s, name: %s) { pullRequest(number: %d) {
-                timelineItems(first: 100, after: %s, itemTypes: [BASE_REF_CHANGED_EVENT]) {
-                    nodes { ... on BaseRefChangedEvent { createdAt } }
-                    pageInfo { hasNextPage endCursor }
-                }
-            } } }''' % (json.dumps(owner), json.dumps(name), number, json.dumps(cursor))
-            result = self.get("/graphql", query)
-            require(isinstance(result, dict) and not result.get("errors"), "PR base history is unavailable")
-            timeline = result["data"]["repository"]["pullRequest"]["timelineItems"]
-            nodes = timeline["nodes"]
-            require(isinstance(nodes, list) and len(nodes) <= 100, "invalid PR base history")
-            for node in nodes:
-                changed = evidence_timestamp(node["createdAt"])
-                latest = changed if latest is None else max(latest, changed)
-            page = timeline["pageInfo"]
-            require(type(page.get("hasNextPage")) is bool, "incomplete PR base history")
-            if not page["hasNextPage"]:
-                return latest
-            following = page.get("endCursor")
-            require(isinstance(following, str) and bool(following) and following != cursor, "invalid PR base history cursor")
-            cursor = following
-        raise Rejected("PR base history pagination limit reached")
+        events = self.pull_request_nodes(repository, number, "timelineItems",
+                                         "... on BaseRefChangedEvent { createdAt }", "BASE_REF_CHANGED_EVENT")
+        return max((evidence_timestamp(event["createdAt"]) for event in events), default=None)
 
     def pull_request_nodes(self, repository: str, number: int, connection: str, fields: str,
                            item_type: str | None = None) -> list[dict[str, Any]]:
+        history = item_type == "BASE_REF_CHANGED_EVENT"
+        label = "PR base history" if history else "PR review evidence"
         owner, name = repository.split("/")
         cursor = None
         items = []
@@ -270,19 +249,20 @@ class GitHub:
             } } }''' % (json.dumps(owner), json.dumps(name), number, connection, json.dumps(cursor),
                         "" if item_type is None else ", itemTypes: [" + item_type + "]", fields)
             result = self.get("/graphql", query)
-            require(isinstance(result, dict) and not result.get("errors"), "PR review evidence is unavailable")
+            require(isinstance(result, dict) and not result.get("errors"), f"{label} is unavailable")
             collection = result["data"]["repository"]["pullRequest"][connection]
             nodes, page = collection["nodes"], collection["pageInfo"]
             require(isinstance(nodes, list) and len(nodes) <= 100
-                    and all(isinstance(node, dict) for node in nodes), "invalid PR review evidence")
+                    and all(isinstance(node, dict) for node in nodes), f"invalid {label}")
             items.extend(nodes)
-            require(type(page.get("hasNextPage")) is bool, "incomplete PR review evidence")
+            require(type(page.get("hasNextPage")) is bool, f"incomplete {label}")
             if not page["hasNextPage"]:
                 return items
             following = page.get("endCursor")
-            require(isinstance(following, str) and bool(following) and following != cursor, "invalid PR review cursor")
+            require(isinstance(following, str) and bool(following) and following != cursor,
+                    "invalid PR base history cursor" if history else "invalid PR review cursor")
             cursor = following
-        raise Rejected("PR review evidence pagination limit reached")
+        raise Rejected(f"{label} pagination limit reached")
 
 
 def evidence_timestamp(timestamp: Any) -> datetime:

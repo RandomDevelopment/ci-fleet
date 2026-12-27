@@ -57,13 +57,13 @@ var errUnsafeJobHistory = errors.New("unsafe job history")
 
 func jobHistoryAbsent(err error) bool { return errors.Is(err, unix.ENOENT) }
 
-func jobNoACL(fd int) error {
+func noACL(fd int) bool {
 	for _, attribute := range []string{"system.posix_acl_access", "system.posix_acl_default"} {
 		if _, err := unix.Fgetxattr(fd, attribute, nil); err != unix.ENODATA && err != unix.ENOTSUP {
-			return errUnsafeJobHistory
+			return false
 		}
 	}
-	return nil
+	return true
 }
 
 func openJobDirectory(path string) (*os.File, error) {
@@ -92,8 +92,8 @@ func openJobDirectory(path string) (*os.File, error) {
 		}
 		mode := stat.Mode & 07777
 		if stat.Uid != 0 || (mode&0022 != 0 && !(current == "/tmp" && mode&01000 != 0)) ||
-			(i == len(parts)-2 && (mode != 0750 || jobNoACL(fd) != nil)) ||
-			(i == len(parts)-1 && (mode != 0700 || jobNoACL(fd) != nil)) {
+			(i == len(parts)-2 && (mode != 0750 || !noACL(fd))) ||
+			(i == len(parts)-1 && (mode != 0700 || !noACL(fd))) {
 			unix.Close(fd)
 			return nil, errUnsafeJobHistory
 		}
@@ -108,7 +108,7 @@ func openJobFile(dir *os.File, name string, flags int, limit int64) (*os.File, e
 	}
 	var stat unix.Stat_t
 	if err := unix.Fstat(fd, &stat); err != nil || stat.Uid != 0 || stat.Nlink != 1 ||
-		stat.Mode != unix.S_IFREG|0600 || stat.Size > limit || jobNoACL(fd) != nil {
+		stat.Mode != unix.S_IFREG|0600 || stat.Size > limit || !noACL(fd) {
 		unix.Close(fd)
 		return nil, errUnsafeJobHistory
 	}
@@ -187,7 +187,7 @@ func openJobHistory(path, controller, scaleSet string) (_ *jobHistory, err error
 		if readErr != nil {
 			return nil, readErr
 		}
-		if err := decodeJobJSON(payload, &h.state); err != nil || h.state.Version != 1 ||
+		if !decodeStrictJSON(payload, &h.state) || h.state.Version != 1 ||
 			h.state.Gaps == nil || h.state.Slots < 0 || h.state.Slots > jobSlots ||
 			h.state.Records < 0 || h.state.Records > h.state.Slots {
 			return nil, errUnsafeJobHistory
@@ -257,16 +257,10 @@ func (h *jobHistory) close() {
 	h.dir.Close()
 }
 
-func decodeJobJSON(payload []byte, target any) error {
+func decodeStrictJSON(payload []byte, target any) bool {
 	decoder := json.NewDecoder(bytes.NewReader(payload))
 	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(target); err != nil {
-		return err
-	}
-	if decoder.Decode(new(any)) != io.EOF {
-		return errUnsafeJobHistory
-	}
-	return nil
+	return decoder.Decode(target) == nil && decoder.Decode(new(any)) == io.EOF
 }
 
 func (h *jobHistory) load(size int64) error {
@@ -287,7 +281,7 @@ func (h *jobHistory) load(size int64) error {
 		if length != 0 {
 			key := ""
 			if length <= jobSlotBytes-8 && crc32.ChecksumIEEE(frame[8:8+length]) == binary.LittleEndian.Uint32(frame[4:]) &&
-				decodeJobJSON(frame[8:8+length], &record) == nil && record.SeenAt > 0 {
+				decodeStrictJSON(frame[8:8+length], &record) && record.SeenAt > 0 {
 				key = jobKey(record)
 			}
 			if _, duplicate := h.index[key]; key == "" || duplicate {

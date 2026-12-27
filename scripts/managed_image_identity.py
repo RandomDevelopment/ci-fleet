@@ -40,7 +40,7 @@ import tempfile
 import time
 from urllib.parse import quote, urlencode
 
-from desired_state import parse_env, render_env
+from desired_state import parse_env_lines, render_env
 
 CAPABILITY = "portable_managed_image_ids"
 CHUNK = 128 * 1024
@@ -746,21 +746,9 @@ def _publish_scratch(environment, metadata, values, document):
             Path(temporary).unlink(missing_ok=True)
 
 
-class EnvironmentInput:
-    """Give the existing environment parser already protected, bounded bytes."""
-    def __init__(self, raw):
-        self.raw = raw
-
-    def read_text(self, *, encoding):
-        return self.raw.decode(encoding)
-
-    def __str__(self):
-        return "candidate environment"
-
-
 def prepare(args):
     env_raw = protected_read(args.environment)
-    values = parse_env(EnvironmentInput(env_raw), allow_unknown=True)
+    values = parse_env_lines(env_raw.decode("utf-8").splitlines(), "candidate environment", allow_unknown=True)
     metadata = json_value(protected_read(args.metadata), MAX_STATE)
     require(isinstance(metadata, dict), "candidate metadata must be an object")
     architecture = {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine())

@@ -98,6 +98,7 @@ bash "$temporary/recovery.sh"
   printf 'set -Eeuo pipefail\n'
   sed -n '/^managed_image_objects_match() {/,/^}/p' "$repo_root/scripts/install-worker-controller.sh"
   sed -n '/^checkpoint_images_reproducible() {/,/^}/p' "$repo_root/scripts/install-worker-controller.sh"
+  sed -n '/^managed_image_mappings() {/,/^}/p' "$repo_root/scripts/install-worker-controller.sh"
   sed -n '/^restore_reviewed_image_tags() {/,/^}/p' "$repo_root/scripts/install-worker-controller.sh"
   sed -n '/^preflight_checkpoint_images() {/,/^}/p' "$repo_root/scripts/install-worker-controller.sh"
   sed -n '/^rebuild_checkpoint_images() {/,/^}/p' "$repo_root/scripts/install-worker-controller.sh"
@@ -158,17 +159,6 @@ if rebuild_checkpoint_images "$root/reviewed" "$root/checkpoint.env"; then exit 
 TEST
 } >"$temporary/rebuild.sh"
 bash "$temporary/rebuild.sh" "$repo_root" "$temporary"
-{
-  printf 'set -Eeuo pipefail\n'
-  sed -n '/^build_managed_images() {/,/^}/p' "$repo_root/scripts/install-worker-controller.sh"
-  cat <<'TEST'
-root=$1
-mkdir -p "$root/older-release/scripts"
-printf 'printf "older-release-contract %%s %%s\\n" "$1" "$2"\n' >"$root/older-release/scripts/build-managed-images.sh"
-[[ $(build_managed_images "$root/older-release" old-env) == "older-release-contract $root/older-release old-env" ]]
-TEST
-} >"$temporary/release-build.sh"
-bash "$temporary/release-build.sh" "$temporary"
 python3 - "$repo_root" "$temporary" <<'PYTHON'
 import copy
 import json

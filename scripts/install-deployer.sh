@@ -1247,21 +1247,8 @@ print(d.get("escalation","none"), f"{val:.3f}", sep="\t")' <<<"$stop_status_json
   transaction_committed=0
 }
 
-finalize_committed_rollback() {
-  local marker=$rollback_commit_file retired journal_root=${transaction_dir%/*}
-  local final_adapter_path final_adapter_sha final_credential_provider final_credential_ref
-  rollback_commit_marker_safe "$marker" || block 'application rollback commit marker is unsafe'
-  secure_file "$active_policy" 'active policy' || return
-  secure_file "$state_file" 'deployer install state' || return
-  final_adapter_path=$(awk '$0 ~ /^ADAPTER_PATH=/ {sub(/^ADAPTER_PATH=/, ""); print}' "$active_policy")
-  final_adapter_sha=$(awk '$0 ~ /^ADAPTER_SHA256=/ {sub(/^ADAPTER_SHA256=/, ""); print}' "$active_policy")
-  inside "$final_adapter_path" "$etc_root/adapters" || return
-  [[ ! -L "$final_adapter_path" && -f "$final_adapter_path" && $(stat -c '%u:%a' "$final_adapter_path") == "$expected_uid:700" ]] || return
-  [[ $(sha256sum "$final_adapter_path" | cut -d' ' -f1) == "$final_adapter_sha" ]] || return
-  final_credential_provider=$(awk '$0 ~ /^CREDENTIAL_PROVIDER=/ {sub(/^CREDENTIAL_PROVIDER=/, ""); print}' "$active_policy")
-  final_credential_ref=$(awk '$0 ~ /^CREDENTIAL_REF=/ {sub(/^CREDENTIAL_REF=/, ""); print}' "$active_policy")
-  credential_reference_safe "$final_credential_provider" "$final_credential_ref" 'committed rollback policy' || return
-  python3 - "$state_file" "$active_policy" "$etc_root/adapters" "$etc_root/credentials" "$repo_root/scripts" <<'PY' >/dev/null 2>&1 || return
+rollback_policy_matches_state() {
+  python3 - "$1" "$2" "$etc_root/adapters" "$etc_root/credentials" "$repo_root/scripts" <<'PY' >/dev/null 2>&1
 import json, re, sys
 try:
     state = json.load(open(sys.argv[1], encoding='utf-8'))
@@ -1303,6 +1290,23 @@ else:
     ok = ok and bool(re.fullmatch(r'external:[a-z0-9][a-z0-9-]{0,31}:[A-Za-z0-9._/-]{1,128}', policy.get('CREDENTIAL_REF','')))
 raise SystemExit(0 if ok else 1)
 PY
+}
+
+finalize_committed_rollback() {
+  local marker=$rollback_commit_file retired journal_root=${transaction_dir%/*}
+  local final_adapter_path final_adapter_sha final_credential_provider final_credential_ref
+  rollback_commit_marker_safe "$marker" || block 'application rollback commit marker is unsafe'
+  secure_file "$active_policy" 'active policy' || return
+  secure_file "$state_file" 'deployer install state' || return
+  final_adapter_path=$(awk '$0 ~ /^ADAPTER_PATH=/ {sub(/^ADAPTER_PATH=/, ""); print}' "$active_policy")
+  final_adapter_sha=$(awk '$0 ~ /^ADAPTER_SHA256=/ {sub(/^ADAPTER_SHA256=/, ""); print}' "$active_policy")
+  inside "$final_adapter_path" "$etc_root/adapters" || return
+  [[ ! -L "$final_adapter_path" && -f "$final_adapter_path" && $(stat -c '%u:%a' "$final_adapter_path") == "$expected_uid:700" ]] || return
+  [[ $(sha256sum "$final_adapter_path" | cut -d' ' -f1) == "$final_adapter_sha" ]] || return
+  final_credential_provider=$(awk '$0 ~ /^CREDENTIAL_PROVIDER=/ {sub(/^CREDENTIAL_PROVIDER=/, ""); print}' "$active_policy")
+  final_credential_ref=$(awk '$0 ~ /^CREDENTIAL_REF=/ {sub(/^CREDENTIAL_REF=/, ""); print}' "$active_policy")
+  credential_reference_safe "$final_credential_provider" "$final_credential_ref" 'committed rollback policy' || return
+  rollback_policy_matches_state "$state_file" "$active_policy" || return
   local -A final_policy=()
   parse_file "$active_policy" final_policy 'committed rollback policy' "$config_keys"
   core_ref=${final_policy[CORE_REF]}
@@ -1465,48 +1469,7 @@ load_deployed_snapshot() {
   deployed_credential_scope=$(awk '$0 ~ /^CREDENTIAL_SCOPE=/ {sub(/^CREDENTIAL_SCOPE=/, ""); print}' "$deployed_snapshot_policy")
   deployed_environment=$(awk '$0 ~ /^ENVIRONMENT=/ {sub(/^ENVIRONMENT=/, ""); print}' "$deployed_snapshot_policy")
   [[ $deployed_credential_scope == "$deployed_environment" ]] || block 'deployed rollback credential scope does not match its environment'
-  python3 - "$deployed_snapshot_state" "$deployed_snapshot_policy" "$etc_root/adapters" "$etc_root/credentials" "$repo_root/scripts" <<'PY' >/dev/null 2>&1 || block 'deployed rollback snapshot state and policy do not cross-validate'
-import json, re, sys
-try:
-    state = json.load(open(sys.argv[1], encoding='utf-8'))
-except (OSError, ValueError):
-    raise SystemExit(1)
-policy = {}
-allowed = {"SCHEMA_VERSION","CORE_REF","ENVIRONMENT","TARGET_ID","DEPLOYER_IDENTITY","DOCKER_SOCKET","ADAPTER_PATH","ADAPTER_SHA256","CREDENTIAL_PROVIDER","CREDENTIAL_REF","CREDENTIAL_SCOPE","APPROVAL_PROVIDER","APPROVAL_EVIDENCE_PATH","APPROVAL_CAPABILITY_EVIDENCE_PATH","PRODUCTION_AUTHORIZATION_EVIDENCE_PATH","CHECKPOINT_EVIDENCE_PATH","SOURCE_COMMIT","ARTIFACT_IMAGE","NETWORK_HOST","MIN_DISK_GIB","REQUIRE_COMPOSE","ROLLBACK_EXCLUSIVE_SERVICES","ROLLBACK_STOP_TIMEOUT_SECONDS","ROLLBACK_STOP_SIGNAL"}
-try:
-    for line in open(sys.argv[2], encoding='utf-8'):
-        line = line.rstrip('\n')
-        if not line or line.startswith('#'):
-            continue
-        key, sep, value = line.partition('=')
-        if not sep or key in policy or key not in allowed:
-            raise SystemExit(1)
-        policy[key] = value
-except OSError:
-    raise SystemExit(1)
-sys.path.insert(0, sys.argv[5])
-try:
-    from deployer_adapter import parse_rollback_stop_policy
-    parse_rollback_stop_policy(policy)
-except Exception:
-    raise SystemExit(1)
-sha = re.compile(r'^[0-9a-f]{40}$')
-pairs = (('core_ref','CORE_REF'), ('environment','ENVIRONMENT'), ('target','TARGET_ID'), ('source_commit','SOURCE_COMMIT'), ('artifact','ARTIFACT_IMAGE'), ('deployer_identity','DEPLOYER_IDENTITY'))
-ok = (policy.get('SCHEMA_VERSION') == '1'
-      and all(state.get(k) and state.get(k) == policy.get(p) for k, p in pairs)
-      and bool(sha.match(state['core_ref'])) and bool(sha.match(state['source_commit']))
-      and bool(re.search(r'@sha256:[0-9a-f]{64}$', state['artifact'])))
-ok = ok and all(policy.get(k) for k in ('ADAPTER_PATH','ADAPTER_SHA256','CREDENTIAL_PROVIDER','CREDENTIAL_REF','CREDENTIAL_SCOPE'))
-ok = ok and bool(re.fullmatch(r'[0-9a-f]{64}', policy.get('ADAPTER_SHA256','')))
-ok = ok and policy.get('ADAPTER_PATH','').startswith(sys.argv[3] + '/')
-ok = ok and policy.get('CREDENTIAL_PROVIDER') in ('file','external')
-ok = ok and policy.get('CREDENTIAL_SCOPE') == policy.get('ENVIRONMENT')
-if policy.get('CREDENTIAL_PROVIDER') == 'file':
-    ok = ok and policy.get('CREDENTIAL_REF','').startswith(sys.argv[4] + '/')
-else:
-    ok = ok and bool(re.fullmatch(r'external:[a-z0-9][a-z0-9-]{0,31}:[A-Za-z0-9._/-]{1,128}', policy.get('CREDENTIAL_REF','')))
-raise SystemExit(0 if ok else 1)
-PY
+  rollback_policy_matches_state "$deployed_snapshot_state" "$deployed_snapshot_policy" || block 'deployed rollback snapshot state and policy do not cross-validate'
   deployed_core_ref=$(awk '$0 ~ /^CORE_REF=/ {sub(/^CORE_REF=/, ""); print}' "$deployed_snapshot_policy")
   release_complete "$releases/$deployed_core_ref" || {
     [[ ${1:-} == repair && $deployed_core_ref == "$core_ref" ]] || block 'deployed rollback core release is incomplete'
@@ -1820,17 +1783,10 @@ PY
     policy_adapter_operation "$active_policy" health 'active policy' || block 'active deployer health check failed'
     health=healthy; report NO_CHANGE no none "$(rollback_available)"; return
   fi
-  if [[ -L "$current" ]]; then
+  if [[ -L "$current" && "$mode" != repair ]]; then
     old_release=$(readlink -m "$current")
-    if [[ "$mode" == repair ]]; then
-      # Repair must not trust or execute a damaged old release; the validated
-      # checkout replaces it transactionally below. Upgrade and install still
-      # require a complete active release.
-      release_complete "$old_release" || true
-    else
-      release_complete "$old_release" || block 'active deployer release is incomplete'
-      policy_adapter_operation "$active_policy" health 'active policy' || block 'active deployer is unhealthy; recover or roll back before replacement'
-    fi
+    release_complete "$old_release" || block 'active deployer release is incomplete'
+    policy_adapter_operation "$active_policy" health 'active policy' || block 'active deployer is unhealthy; recover or roll back before replacement'
   fi
   reject_mixed_role
   credential_reference_safe "${cfg[CREDENTIAL_PROVIDER]}" "${cfg[CREDENTIAL_REF]}" 'candidate policy'

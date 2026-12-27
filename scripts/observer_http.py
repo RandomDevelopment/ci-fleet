@@ -1,13 +1,18 @@
 """Bounded HTTP transport for authenticated, loopback-only observation views."""
 
+import grp
+import hmac
 from http import HTTPStatus
+import os
+from pathlib import Path
 import re
 import socket
 from socketserver import BaseServer, ThreadingTCPServer
+import sys
 from threading import BoundedSemaphore
 import time
 
-from endpoint_snapshot_store import encode_json
+from endpoint_snapshot_store import encode_json, read_endpoint
 
 
 MAX_HEADERS = 16 * 1024
@@ -145,3 +150,51 @@ def send_response(connection, status, content_type, body, *, head):
                f"Content-Length: {len(body)}\r\n").encode("ascii") + NO_STORE + extra + b"\r\n"
     connection.settimeout(IO_SECONDS)
     connection.sendall(headers if head else headers + body)
+
+
+class SnapshotObserver:
+    def __init__(self, base, gid, bearer):
+        self.base, self.gid = base, gid
+        self.bearer = "Bearer " + bearer
+        self.styles = Path(__file__).with_name("tester_observer.css").read_bytes()
+
+    def _authenticated(self, headers):
+        return hmac.compare_digest(headers.get("authorization", ""), self.bearer)
+
+    def _response(self, method, target, headers):
+        if method not in {"GET", "HEAD"}:
+            raise RequestError(405, "method_not_allowed")
+        if target == self.css_path:
+            return 200, "text/css; charset=utf-8", self.styles
+        if target not in {"/", self.api_path}:
+            raise RequestError(404, "not_found")
+        try:
+            snapshot = read_endpoint(self.base, self.gid)
+            snapshot = self.current_snapshot(snapshot)
+        except (OSError, TypeError, ValueError):
+            if target == self.api_path:
+                raise RequestError(503, "observation_unavailable") from None
+            snapshot = None
+        if target == "/":
+            return 200, HTML, self.page(snapshot)
+        return 200, JSON, encode_json(snapshot)
+
+
+def serve_activated(role, group, make_observer, *, port=80):
+    try:
+        if (os.geteuid() == 0 or os.environ.pop("LISTEN_PID", "") != str(os.getpid())
+                or os.environ.pop("LISTEN_FDS", "") != "1"):
+            raise ValueError
+        credential = Path(os.environ["CREDENTIALS_DIRECTORY"]) / "backend-bearer"
+        with credential.open("rb") as stream:
+            bearer = stream.read(44).decode("ascii")
+        observer = make_observer(grp.getgrnam(group).gr_gid, bearer)
+        with socket.socket(fileno=3) as listener:
+            if listener.getsockname() != ("127.0.0.1", port):
+                raise ValueError
+            with ObserverServer(listener, observer) as server:
+                server.serve_forever()
+    except (OSError, ValueError, KeyError):
+        print(f"{role}_observer_unavailable", file=sys.stderr)
+        return 1
+    return 0
