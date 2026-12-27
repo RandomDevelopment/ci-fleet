@@ -46,6 +46,8 @@ validation_command python-compile python3 -m py_compile \
   scripts/fixtures/fake-bootstrap-curl.py \
   scripts/verify_config_approval.py \
   scripts/test_config_approval.py \
+  scripts/test_delivery_policy.py \
+  scripts/validate_delivery_policy.py \
   scripts/local_validation_executor.py \
   scripts/test_local_validation_executor.py \
   scripts/cleanup_networks.py \
