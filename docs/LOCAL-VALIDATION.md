@@ -142,6 +142,12 @@ and policy. See [validation tests](../scripts/test_local_validation.py) for
 ancestry, release tags, mutation detection and environment isolation.
 The [pinned scanner](../scripts/scan_committed_secrets.py) checks the entire
 proposed history, including material removed before the final commit.
+The scanner checks every path in each proposed tree and always includes the
+selected head, even for an empty range. It uses one Git batch reader per
+range and caches matching line numbers for up to 1,024 blob IDs per invocation.
+The scanner works as a single file extracted from the trusted revision. It
+discards inherited Git settings and ignores replacement refs, grafts and global
+or system configuration even when run directly.
 
 These checks prevent persistent substitution between stages. They do not
 sandbox candidate code with root or Docker access, detect a file changed and
@@ -300,6 +306,12 @@ configuration runs use the pinned public fixtures. It reads prior files from Git
 blobs, not from mutable temporary files belonging to another run. Initialized adopters
 must pass strict policy; public fictional fixtures remain non-strict in the
 engine's embedded-template tests.
+
+The configuration stage parses each shell script under `scripts/` separately
+with Bash, runs ShellCheck and compiles all Python scripts there. These checks
+include subdirectories. Script discovery errors fail the stage. Every nonzero
+base must contain a committed `fleet.json`. A missing file fails validation
+even if the current configuration passes its static checks.
 
 A merged or squash commit must obtain its own full configuration result with
 its first parent as base and `--reviewed-head` naming the original reviewed head.

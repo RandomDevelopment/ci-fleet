@@ -9,6 +9,7 @@ import re
 import stat
 import subprocess
 import sys
+from functools import lru_cache
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -53,16 +54,15 @@ def scan_blob(batch: subprocess.Popen, oid: bytes) -> list[int]:
 def main() -> int:
     args = parse_args()
     repository = args.repository.resolve()
-    git_root = Path(
-        subprocess.run(
-            ["git", "-C", str(repository), "rev-parse", "--show-toplevel"],
-            check=True,
-            stdout=subprocess.PIPE,
-            text=True,
-        ).stdout.strip()
-    ).resolve()
-    if not repository.is_relative_to(git_root):
-        raise ValueError("scan directory is outside the Git worktree")
+    # CI extracts this file alone from the trusted commit.
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    env.update(GIT_NO_REPLACE_OBJECTS="1", GIT_GRAFT_FILE="/dev/null",
+               GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_SYSTEM="/dev/null",
+               GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0",
+               GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="advice.graftFileDeprecated", GIT_CONFIG_VALUE_0="false")
+    git = ["git", "-C", str(repository)]
+    if subprocess.check_output([*git, "rev-parse", "--is-inside-work-tree"], env=env).strip() != b"true":
+        raise ValueError("secret scanning requires a Git worktree")
     if args.commit is not None and not re.fullmatch(r"[0-9a-f]{40}", args.commit):
         print("--commit must be a full lowercase commit SHA", file=sys.stderr)
         return 2
@@ -71,22 +71,20 @@ def main() -> int:
         return 2
     commits: list[str | None] = [args.commit]
     if args.commit_range:
-        commits = subprocess.run(
-            ["git", "-C", str(repository), "rev-list", "--reverse", args.commit_range],
-            check=True,
-            stdout=subprocess.PIPE,
-            text=True,
-        ).stdout.splitlines()
+        commits = subprocess.check_output([*git, "rev-list", "--reverse", args.commit_range], env=env, text=True).splitlines()
         selected_head = args.commit_range.rsplit("..", 1)[-1]
         if selected_head not in commits:
             commits.append(selected_head)
     findings: set[str] = set()
-    git = ["git", "-C", str(repository)]
-    matches: dict[bytes, list[int]] = {}
-    with subprocess.Popen([*git, "cat-file", "--batch"], stdin=subprocess.PIPE, stdout=subprocess.PIPE) as batch:
+    with subprocess.Popen([*git, "cat-file", "--batch"], env=env, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as batch:
+        # Cache only line numbers. Every path still needs its own policy check.
+        @lru_cache(maxsize=1024)
+        def blob_lines(oid: bytes) -> list[int]:
+            return scan_blob(batch, oid)
+
         for commit in commits:
             listing = ["ls-tree", "-rz", commit] if commit else ["ls-files", "-sz"]
-            tracked = subprocess.check_output([*git, *listing]).split(b"\0")
+            tracked = subprocess.check_output([*git, *listing], env=env).split(b"\0")
             prefix = f"{commit}:" if args.commit_range else ""
             for entry in tracked:
                 if not entry:
@@ -105,9 +103,7 @@ def main() -> int:
                     part.lower() in FORBIDDEN_DIRECTORIES for part in Path(relative).parts[:-1]
                 ):
                     findings.add(f"{prefix}{relative}: forbidden secret-bearing path")
-                if oid not in matches:
-                    matches[oid] = scan_blob(batch, oid)
-                for line in matches[oid]:
+                for line in blob_lines(oid):
                     findings.add(f"{prefix}{relative}:{line}")
                 if commit is None:
                     working_path = repository / relative
