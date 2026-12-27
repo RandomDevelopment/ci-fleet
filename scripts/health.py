@@ -1009,7 +1009,7 @@ def record_capacity(path: Path, snapshot: dict[str, Any], *, run: Runner = _run,
     sample = {"timestamp": timestamp, "pool": pool_id, "host": host, "runners": runners}
     if _sample_values(sample, timestamp) is None:
         raise ValueError("capacity sample is invalid")
-    if dirty or len(retained) >= CAPACITY_COMPACT_SAMPLES:
+    if dirty:
         _write_capacity(path, (retained + [sample])[-CAPACITY_MAX_SAMPLES:])
         index["count"] = min(len(retained) + 1, CAPACITY_MAX_SAMPLES)
     else:
