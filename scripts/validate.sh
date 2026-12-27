@@ -27,10 +27,13 @@ validation_command python-compile python3 -m py_compile \
   scripts/test_validation_tasks.py \
   scripts/fixture_manifest.py \
   scripts/test_fixture_manifest.py \
+  scripts/check_artifact_export.py \
   scripts/test_validation_images.py \
   .github/actions/plan/plan.py \
   .github/actions/plan/compare.py \
   .github/actions/plan/test_plan.py \
+  scripts/test_project_workflow.py \
+  scripts/check_project_workflow.py \
   scripts/desired_state.py \
   scripts/managed_image_identity.py \
   tests/test_managed_image_identity.py \
@@ -43,6 +46,8 @@ validation_command python-compile python3 -m py_compile \
   scripts/fixtures/fake-bootstrap-curl.py \
   scripts/verify_config_approval.py \
   scripts/test_config_approval.py \
+  scripts/test_delivery_policy.py \
+  scripts/validate_delivery_policy.py \
   scripts/local_validation_executor.py \
   scripts/test_local_validation_executor.py \
   scripts/cleanup_networks.py \
