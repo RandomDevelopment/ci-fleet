@@ -130,20 +130,6 @@ for inventory_error in 1 7; do
   fi
   grep -Fq 'isolated-role systemd unit inventory could not be inspected' "$tmp/inventory-rejection.out"
 done
-mkdir -p "$root/var/lib/ci-fleet-deployer-container-credentials"
-if run --check >/dev/null 2>&1; then
-  echo "retained deployer credentials were accepted by the status receiver" >&2; exit 1
-fi
-rmdir "$root/var/lib/ci-fleet-deployer-container-credentials"
-
-for form in directory symlink; do
-  if [[ $form == directory ]]; then mkdir "$root/opt/ci-fleet-deployer"; else ln -s /missing "$root/opt/ci-fleet-deployer"; fi
-  if run --check >/dev/null 2>&1; then
-    echo "retained deployer install root was accepted by the status receiver" >&2; exit 1
-  fi
-  if [[ $form == directory ]]; then rmdir "$root/opt/ci-fleet-deployer"; else rm "$root/opt/ci-fleet-deployer"; fi
-done
-
 for inventory in FAKE_SYSTEMD_UNIT_FILES FAKE_SYSTEMD_LOADED_UNITS; do
   for role_unit in ci-fleet-deployer.service ci-fleet-deployer-health.timer ci-fleet-deployer-adapter-transient.service; do
     export "$inventory=$role_unit loaded"
@@ -181,6 +167,23 @@ test "$(FAKE_ISOLATED_INVENTORY_EMPTY=1 run --install --ref "$first")" = NO_CHAN
 assert_systemd_mode
 test "$(readlink "$root/opt/ci-fleet-status/current")" = "releases/$first"
 test -f "$root/opt/ci-fleet-status/current/status_receiver.py"
+test "$(run --check)" = "CHECK_OK $first"
+mkdir -p "$root/var/lib/ci-fleet-deployer-container-credentials"
+if output=$(run --check 2>&1); then
+  echo "retained deployer credentials were accepted by the status receiver" >&2; exit 1
+fi
+grep -Fq 'deployer host state is present' <<<"$output"
+rmdir "$root/var/lib/ci-fleet-deployer-container-credentials"
+
+for form in directory symlink; do
+  if [[ $form == directory ]]; then mkdir "$root/opt/ci-fleet-deployer"; else ln -s /missing "$root/opt/ci-fleet-deployer"; fi
+  if output=$(run --check 2>&1); then
+    echo "retained deployer install root was accepted by the status receiver" >&2; exit 1
+  fi
+  grep -Fq 'deployer host state is present' <<<"$output"
+  if [[ $form == directory ]]; then rmdir "$root/opt/ci-fleet-deployer"; else rm "$root/opt/ci-fleet-deployer"; fi
+done
+
 external="$tmp/external/$first"
 mkdir -p "$external"
 cp "$source_tree/scripts/status_receiver.py" "$source_tree/scripts/status_auth.py" "$external/"

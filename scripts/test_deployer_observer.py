@@ -195,13 +195,18 @@ class DeployerObserverTests(unittest.TestCase):
         self.write(audit, original + f"time={utc(NOW - 300)} environment=other target=??? result=consumed\n")
         self.assertEqual(self.publish()["deployed"], snapshot.evidence("unconfirmed"))
 
-    def test_damaged_runtime_and_unsupported_retained_policy_are_unverified(self):
+    def test_damaged_runtime_is_unverified(self):
         self.write(self.release / "scripts/deployer-runtime.sh", "exit 102\n", 0o755)
+        self.assertIsNone(self.publish()["runtime_revision"])
+
+    def test_unsupported_retained_policy_is_unverified(self):
+        self.completed_deploy()
+        self.assertEqual(self.publish()["last_known_good"]["status"], "retained")
         retained = self.policy_for(RETAINED)
         retained["UNSUPPORTED_POLICY_KEY"] = "private-unrecognized-value"
         self.pair(self.state / "last-known-good.json", self.state / "last-known-good-policy.conf", retained)
         result = self.publish()
-        self.assertIsNone(result["runtime_revision"])
+        self.assertEqual(result["runtime_revision"], RELEASE)
         self.assertEqual(result["last_known_good"]["status"], "unconfirmed")
         self.assertEqual(result["last_known_good"]["identity"]["source_commit"], RETAINED)
         self.assertIn("last_known_good_unverified", result["blockers"])
