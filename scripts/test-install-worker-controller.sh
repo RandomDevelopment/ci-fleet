@@ -88,7 +88,7 @@ state=${FAKE_DOCKER_STATE:?}
 status_file=${FAKE_CONTROLLER_STATUS_FILE:-}
 paused_state=${FAKE_PAUSED_STATE:-}
 stopped_state=${FAKE_STOPPED_CONTROLLER_STATE:-}
-controller_id=$(printf 'a%.0s' {1..64})
+printf -v controller_id 'a%.0s' {1..64}
 image_paths() {
   if [[ $image == "${FAKE_RUNNER_IMAGE:-}"-staged-* || $image == "${FAKE_RUNNER_IMAGE:-}" || $image == "${FAKE_PRIOR_RUNNER_IMAGE:-}" || $image == "${FAKE_PREVIOUS_RUNNER_IMAGE:-}" ]]; then
     image_kind=runner
@@ -507,7 +507,7 @@ cp "$repo_root/scripts/fixtures/systemd-inventory.sh" "$fake_bin/"
 cat >"$fake_bin/systemctl" <<'EOF'
 #!/usr/bin/env bash
 [[ -z "${FAKE_SYSTEMCTL_LOG:-}" ]] || printf '%s\n' "$*" >>"$FAKE_SYSTEMCTL_LOG"
-source "$(dirname "$0")/systemd-inventory.sh"
+source "${0%/*}/systemd-inventory.sh"
 if [[ -n "${FAKE_FAIL_CAPACITY_STOP_ONCE:-}" && -f "$FAKE_FAIL_CAPACITY_STOP_ONCE" && "$*" == 'stop ci-fleet-capacity.service' ]]; then
   rm -f "$FAKE_FAIL_CAPACITY_STOP_ONCE"
   exit 96
@@ -591,23 +591,17 @@ fi
 exit 0
 EOF
 
-cat >"$fake_bin/stat" <<'EOF'
+owner_bin=$tmp/wrong-owner
+mkdir "$owner_bin"
+cat >"$owner_bin/stat" <<'EOF'
 #!/usr/bin/env bash
-if [[ -n "${FAKE_WRONG_HOST_CONFIG_OWNER:-}" && "${1:-}" == -c && "${2:-}" == %u && "${3:-}" == "$FAKE_WRONG_HOST_CONFIG_OWNER" ]]; then
-  printf '99999\n'
-  exit 0
-fi
-if [[ -n "${FAKE_WRONG_INSTALL_STATE_OWNER:-}" && "${1:-}" == -c && "${2:-}" == %u && "${3:-}" == "$FAKE_WRONG_INSTALL_STATE_OWNER" ]]; then
-  printf '99999\n'
-  exit 0
-fi
-if [[ -n "${FAKE_WRONG_SOURCE_INSTALLER_OWNER:-}" && "${1:-}" == -c && "${2:-}" == %u && "${3:-}" == "$FAKE_WRONG_SOURCE_INSTALLER_OWNER" ]]; then
+if [[ ${1:-} == -c && ${2:-} == %u && ${3:-} == "${FAKE_WRONG_OWNER:?}" ]]; then
   printf '99999\n'
   exit 0
 fi
 exec "$FAKE_REAL_STAT" "$@"
 EOF
-chmod 700 "$fake_bin/docker" "$fake_bin/systemctl" "$fake_bin/stat"
+chmod 700 "$fake_bin/docker" "$fake_bin/systemctl" "$owner_bin/stat"
 
 cat >"$fake_bin/systemd-run" <<'EOF'
 #!/usr/bin/env bash
@@ -792,10 +786,10 @@ IFS=: read -ra path_dirs <<< "$PATH"
 for dir in "${path_dirs[@]}"; do
   [[ -d "$dir" ]] || continue
   for entry in "$dir"/*; do
-    base=$(basename "$entry")
+    base=${entry##*/}
     [[ "$base" == openssl ]] && continue
-    [[ -e "$no_ssl_dir/$base" ]] || ln -sf "$entry" "$no_ssl_dir/$base" 2>/dev/null
-  done
+    [[ -e "$no_ssl_dir/$base" ]] || printf '%s\0' "$entry"
+  done | xargs -0r ln -sf -t "$no_ssl_dir" --
 done
 export NO_SSL_PATH="$no_ssl_dir"
 
@@ -1108,9 +1102,7 @@ mv "$root/etc/os-release.missing" "$root/etc/os-release"
 rm -rf "$staged_checkpoint"
 expect_failure 'secret-bearing files are forbidden' "$installer" --check "${base_args[@]}" --ref "$forbidden_ref"
 expect_failure 'possible committed secret detected' "$installer" --check "${base_args[@]}" --ref "$secret_ref"
-export FAKE_WRONG_HOST_CONFIG_OWNER=$host_config
-expect_failure 'host configuration must be owned by root' "$installer" --install "${base_args[@]}" --ref "$ref_one"
-unset FAKE_WRONG_HOST_CONFIG_OWNER
+PATH="$owner_bin:$PATH" FAKE_WRONG_OWNER=$host_config expect_failure 'host configuration must be owned by root' "$installer" --install "${base_args[@]}" --ref "$ref_one"
 expect_failure 'managed installs require the default' "$installer" --check "${base_args[@]}" --ref "$ref_one" --host-config "$tmp/custom-host.env"
 
 # A controller must never install onto a deployer host.
@@ -1347,9 +1339,7 @@ unset FAKE_FAIL_RUNNER_TAG_ONCE
 grep -Fq 'ROLLBACK_RESTORED' "$fresh_publication_output" || fail "fresh publication failure did not verify recovery: $(<"$fresh_publication_output")"
 [[ ! -e "$FAKE_RUNNER_IMAGE_ID_STATE" && ! -e "$FAKE_CONTROLLER_IMAGE_ID_STATE" && ! -e "$FAKE_DOCKER_STATE" ]] || fail 'fresh publication failure retained canonical tags or controller activation'
 [[ ! -e "$root/etc/ci-fleet/ci-fleet.env" && ! -e "$root/var/lib/ci-fleet/install-state.json" ]] || fail 'fresh publication failure retained installation state'
-export FAKE_WRONG_SOURCE_INSTALLER_OWNER=$installer
-first=$(expect_success "$installer" --install "${base_args[@]}" --ref "$ref_one")
-unset FAKE_WRONG_SOURCE_INSTALLER_OWNER
+first=$(PATH="$owner_bin:$PATH" FAKE_WRONG_OWNER=$installer expect_success "$installer" --install "${base_args[@]}" --ref "$ref_one")
 fresh_checkpoint=$(awk '$1 == "CHECKPOINT_CREATED" {sub(/^path=/, "", $2); print $2; exit}' <<<"$first")
 expect_success env DOCKER_CONTEXT=default "$installer" --check "${base_args[@]}" --ref "$ref_one"
 grep -Fq 'CONVERGED mode=install' <<<"$first" || fail 'fresh install did not converge'
@@ -2854,9 +2844,7 @@ manual_health_result=0
 "$repo_root/scripts/healthcheck.sh" >/dev/null || manual_health_result=$?
 ((manual_health_result < 2)) || fail 'manual healthcheck did not source rendered capacity'
 unset FAKE_REQUIRE_LOCAL_DOCKER_ENDPOINT
-export FAKE_WRONG_INSTALL_STATE_OWNER=$install_state
-expect_failure 'install state must be owned by root with mode 0600' env CI_FLEET_INSTALL_STATE_FILE="$install_state" CI_FLEET_INSTALLER="$installer" "$repo_root/scripts/check-installed-state.sh"
-unset FAKE_WRONG_INSTALL_STATE_OWNER
+PATH="$owner_bin:$PATH" FAKE_WRONG_OWNER=$install_state expect_failure 'install state must be owned by root with mode 0600' env CI_FLEET_INSTALL_STATE_FILE="$install_state" CI_FLEET_INSTALLER="$installer" "$repo_root/scripts/check-installed-state.sh"
 expect_success env CI_FLEET_INSTALL_STATE_FILE="$install_state" CI_FLEET_INSTALLER="$installer" "$repo_root/scripts/check-installed-state.sh" >/dev/null
 
 remote_reconciler=$tmp/fake-remote-reconciler
