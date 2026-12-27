@@ -1385,10 +1385,12 @@ class PolicyExecutionTests(unittest.TestCase):
                                        side_effect=lambda p: not dangling if str(p) == marker else exists(p)), \
                                  patch("local_validate.Path.is_symlink", autospec=True,
                                        side_effect=lambda p: dangling if str(p) == marker else is_symlink(p)), \
+                                 patch("local_validate.checkout") as checkout, \
                                  patch("local_validate.run") as stage, \
                                  patch("local_validate.load_executor") as supervisor, \
                                  patch("sys.stderr", io.StringIO()):
                                 self.assertEqual(local_validate.validate(args), 1)
+                            checkout.assert_not_called()
                             stage.assert_not_called()
                             supervisor.assert_not_called()
                             report = json.loads((output / "result.json").read_text())
