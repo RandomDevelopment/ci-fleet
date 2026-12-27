@@ -14,9 +14,9 @@ Declare the policy before observing a larger workload:
 - the configured instance, scale set, routing label, runner group, Docker socket group, and per-runner limits remain unchanged;
 - no managed runner, project job resource, unrelated running container, controller OOM, or current-boot kernel OOM evidence may exist;
 - Docker filesystem use stays below `CI_FLEET_DISK_WARN_PERCENT` (80 by default);
-- reserve 1 CPU and 512 MiB for the controller, 1 CPU and 1 GiB for Docker overhead, and the greater of 1 CPU/15% plus 2 GiB/20% for the operating system;
+- reserve 1 CPU and 512 MiB for the controller, 1 CPU and 128 MiB for the Docker socket proxy when configured, 1 CPU and 1 GiB for Docker overhead, and the greater of 1 CPU/15% plus 2 GiB/20% for the operating system;
 - admit `target MAX × CI_FLEET_RUNNER_CPUS` and `target MAX × CI_FLEET_RUNNER_MEMORY_MIB` only when the allocation and reserves fit; and
-- require currently available memory to cover all target runners plus controller and Docker reservations.
+- require currently available memory to cover all target runners plus controller, proxy and Docker reservations.
 
 Project containers use the host Docker daemon as siblings of the runner container. The separately authorized live proof must therefore observe whole-host CPU, memory, disk, collisions, and cleanup.
 
@@ -81,7 +81,7 @@ Do not recreate runner jobs, remove volumes, or touch unrelated Docker resources
 
 ## 5. Verify effective state
 
-Require one running controller, restart count zero, one intended scale set, the unchanged routing label and runner group, no idle runner, and the exact reviewed target MAX.
+For controllers using the shared Docker socket, require exactly one healthy Compose proxy. Older controllers using the host socket directly must have no proxy. Require one running controller, restart count zero, one intended scale set, the unchanged routing label and runner group, no idle runner, and the exact reviewed target MAX.
 
 Run:
 

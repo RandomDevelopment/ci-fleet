@@ -148,6 +148,17 @@ job_network_count=$(docker network ls -q --filter label=ci-fleet.repository | wc
 # Docker Compose always labels its resources even when a project omits optional
 # ci-fleet labels. Only the controller's committed Compose project may remain.
 compose_container_ids=$(docker ps -aq --filter label=com.docker.compose.project) || die 'Compose container residue could not be inspected'
+proxy=ci-fleet-docker-socket-proxy-1
+proxy_required=0
+if grep -q '^DOCKER_HOST=' <<<"$controller_env"; then
+  endpoint=$(effective_value DOCKER_HOST)
+  case "$endpoint" in
+    unix:///run/ci-fleet/locks/docker.sock) proxy_required=1 ;;
+    unix:///var/run/docker.sock|unix:///run/docker.sock) ;;
+    *) die 'unsupported Docker endpoint' ;;
+  esac
+fi
+compose_proxy_count=0
 compose_controller_count=0
 while IFS= read -r id; do
   [[ -n "$id" ]] || continue
@@ -156,9 +167,19 @@ while IFS= read -r id; do
   service=$(docker inspect --format '{{index .Config.Labels "com.docker.compose.service"}}' "$id" 2>/dev/null) || die 'Compose container service could not be inspected'
   resource_name=$(docker inspect --format '{{.Name}}' "$id" 2>/dev/null) || die 'Compose container name could not be inspected'
   resource_name=${resource_name#/}
-  [[ "$service" == controller && "$resource_name" == "$controller" ]] || die 'unexpected Compose container residue exists'
-  compose_controller_count=$((compose_controller_count + 1))
+  if [[ "$service" == controller && "$resource_name" == "$controller" ]]; then
+    compose_controller_count=$((compose_controller_count + 1))
+  elif [[ "$service" == docker-socket-proxy && "$resource_name" == "$proxy" ]]; then
+    compose_proxy_count=$((compose_proxy_count + 1))
+    status=$(docker inspect --format '{{.State.Status}}' "$id") || die 'proxy state could not be inspected'
+    [[ "$status" == running ]] || die 'proxy must be running'
+    health=$(docker inspect --format '{{.State.Health.Status}}' "$id") || die 'proxy health could not be inspected'
+    [[ "$health" == healthy ]] || die 'proxy must be healthy'
+  else
+    die 'unexpected Compose container residue exists'
+  fi
 done <<<"$compose_container_ids"
+((compose_proxy_count == proxy_required)) || die 'Compose proxy count does not match controller configuration'
 ((compose_controller_count == 1)) || die 'committed controller Compose container is missing or duplicated'
 
 compose_volume_names=$(docker volume ls -q --filter label=com.docker.compose.project) || die 'Compose volume residue could not be inspected'
@@ -182,9 +203,11 @@ while IFS= read -r name; do
 done <<<"$compose_network_names"
 ((compose_network_count == 1)) || die 'committed controller Compose network is missing or duplicated'
 
+running_names=$(docker ps --format '{{.Names}}') || die 'running containers could not be inspected'
 while IFS= read -r running_name; do
+  if [[ "$proxy_required" == 1 && "$running_name" == "$proxy" ]]; then continue; fi
   [[ -z "$running_name" || "$running_name" == "$controller" ]] || die 'unrelated running Docker workload exists'
-done < <(docker ps --format '{{.Names}}')
+done <<<"$running_names"
 
 if ! oom_evidence=$(dmesg --level=err,crit,alert,emerg 2>/dev/null); then
   die 'kernel OOM evidence could not be inspected'
@@ -203,8 +226,8 @@ total_memory_mib=$((10#$total_memory_mib))
 available_memory_mib=$((10#$available_memory_mib))
 
 # Fixed reservations match deploy/compose.yaml and the documented capacity policy.
-controller_cpu_millicpus=1000
-controller_memory_mib=512
+controller_cpu_millicpus=$((1000 + proxy_required * 1000))
+controller_memory_mib=$((512 + proxy_required * 128))
 docker_cpu_reserve_millicpus=1000
 docker_memory_reserve_mib=1024
 total_cpu_millicpus=$((logical_cpus * 1000))

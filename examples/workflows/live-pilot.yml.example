@@ -47,6 +47,9 @@ jobs:
           test "$(docker run --rm -v "$name:/proof:ro" --entrypoint /bin/bash ci-fleet-runner:dev -c 'cat /proof/result')" = pilot-ok
           cleanup
           trap - EXIT
-          test -z "$(docker ps -aq --filter "name=^/${name}$")"
-          test -z "$(docker volume ls -q --filter "name=^${name}$")"
-          test -z "$(docker network ls -q --filter "name=^${name}$")"
+          remaining=$(docker ps -aq --filter "name=^/${name}$")
+          test -z "$remaining"
+          remaining=$(docker volume ls -q --filter "name=^${name}$")
+          test -z "$remaining"
+          remaining=$(docker network ls -q --filter "name=^${name}$")
+          test -z "$remaining"

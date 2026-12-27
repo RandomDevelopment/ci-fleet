@@ -19,12 +19,20 @@ case "${1:-}" in
     ;;
   inspect)
     args="$*"
-    if [[ "$args" == *'.State.Status'* ]]; then
+    if [[ ${!#} == proxy-* ]]; then
+      FAKE_COMPOSE_SERVICE=docker-socket-proxy
+      FAKE_CONTROLLER_STATE=${FAKE_PROXY_STATE:-running}
+      FAKE_COMPOSE_CONTAINER_NAME=${FAKE_PROXY_NAME:-ci-fleet-docker-socket-proxy-1}
+    fi
+    if [[ "$args" == *'.State.Health.Status'* ]]; then
+      echo "${FAKE_PROXY_HEALTH:-healthy}"
+    elif [[ "$args" == *'.State.Status'* ]]; then
       printf '%s\n' "${FAKE_CONTROLLER_STATE:-running}"
     elif [[ "$args" == *'.State.OOMKilled'* ]]; then
       printf '%s\n' "${FAKE_CONTROLLER_OOM:-false}"
     elif [[ "$args" == *'.Config.Env'* ]]; then
       printf '%s\n' \
+        "DOCKER_HOST=${FAKE_DOCKER_HOST:-unix:///run/ci-fleet/locks/docker.sock}" \
         "CI_FLEET_GITHUB_URL=${CI_FLEET_GITHUB_URL}" \
         "CI_FLEET_SCALE_SET_NAME=${CI_FLEET_SCALE_SET_NAME}" \
         "CI_FLEET_LABELS=${CI_FLEET_LABELS}" \
@@ -50,10 +58,13 @@ case "${1:-}" in
     args="$*"
     if [[ "$args" == *'--format'* ]]; then
       printf '%s\n' "${CI_FLEET_CONTROLLER_CONTAINER:-ci-fleet-controller-1}"
+      if ((FAKE_PROXIES)); then echo ci-fleet-docker-socket-proxy-1; fi
+      [[ ${FAIL_RUNNING_LIST:-0} == 0 ]] || exit 17
       [[ -z "${FAKE_UNRELATED_CONTAINER:-}" ]] || printf '%s\n' "$FAKE_UNRELATED_CONTAINER"
     elif [[ "$args" == *'label=ci-fleet.repository'* ]]; then
       for ((i=0; i<${FAKE_ACTIVE_JOBS:-0}; i++)); do printf 'job-%s\n' "$i"; done
     elif [[ "$args" == *'label=com.docker.compose.project'* ]]; then
+      for ((i=0; i<FAKE_PROXIES; i++)); do echo "proxy-$i"; done
       for ((i=0; i<${FAKE_COMPOSE_CONTAINERS:-0}; i++)); do printf 'compose-container-%s\n' "$i"; done
     elif [[ "$args" == *'io.randomdevelopment.ci-fleet.managed=true'* ]]; then
       for ((i=0; i<${FAKE_MANAGED_RUNNERS:-0}; i++)); do printf 'runner-%s\n' "$i"; done
@@ -163,7 +174,7 @@ reset_fixture() {
   export FAKE_EFFECTIVE_MIN=0 FAKE_EFFECTIVE_MAX=1
   export FAKE_TOTAL_CPUS=16 FAKE_TOTAL_MEMORY_MIB=32768 FAKE_AVAILABLE_MEMORY_MIB=30000 FAKE_DISK_USED=5
   export FAKE_MANAGED_RUNNERS=0 FAKE_ACTIVE_JOBS=0 FAKE_JOB_VOLUMES=0 FAKE_JOB_NETWORKS=0
-  export FAKE_COMPOSE_CONTAINERS=1 FAKE_COMPOSE_VOLUMES=0 FAKE_COMPOSE_NETWORKS=1 FAKE_COMPOSE_PROJECT=ci-fleet
+  export FAKE_PROXIES=1 FAKE_COMPOSE_CONTAINERS=1 FAKE_COMPOSE_VOLUMES=0 FAKE_COMPOSE_NETWORKS=1 FAKE_COMPOSE_PROJECT=ci-fleet
   export FAKE_COMPOSE_CONTAINER_PROJECT=ci-fleet FAKE_COMPOSE_VOLUME_PROJECT=ci-fleet FAKE_COMPOSE_NETWORK_PROJECT=ci-fleet
   export FAKE_COMPOSE_SERVICE=controller FAKE_COMPOSE_CONTAINER_NAME=ci-fleet-controller-1
   export FAKE_COMPOSE_NETWORK_LABEL=default FAKE_COMPOSE_NETWORK_NAME=ci-fleet_default
@@ -178,8 +189,19 @@ CI_FLEET_MAX_RUNNERS=2 expect_failure 'CI_FLEET_MAX_RUNNERS must be 1 for the pi
 
 valid=$(expect_success "$repo_root/scripts/capacity-preflight.sh" --phase pre-change --target-max 2)
 grep -Fq 'CAPACITY_PREFLIGHT_OK phase=pre-change target_max=2 configured_max=1 effective_max=1' <<<"$valid" || fail 'valid MAX=2 pre-change summary missing'
-grep -Fq 'cpu_budget_millicpus=' <<<"$valid" || fail 'safe CPU budget missing'
-grep -Fq 'memory_budget_mib=' <<<"$valid" || fail 'safe memory budget missing'
+grep -Fq 'cpu_budget_millicpus=13400/' <<<"$valid" || fail 'safe CPU budget missing'
+grep -Fq 'memory_budget_mib=24602/32768 available_required_mib=18048 ' <<<"$valid" || fail 'safe memory budget missing'
+
+gate=("$repo_root/scripts/capacity-preflight.sh" --phase pre-change --target-max 2)
+FAKE_PROXIES=0 FAKE_DOCKER_HOST=unix:///var/run/docker.sock expect_success "${gate[@]}" >/dev/null
+FAKE_PROXIES=0 expect_failure 'proxy count' "${gate[@]}"
+FAKE_PROXIES=2 expect_failure 'proxy count' "${gate[@]}"
+FAKE_PROXY_NAME=rogue expect_failure 'unexpected Compose container' "${gate[@]}"
+FAKE_PROXY_STATE=paused expect_failure "proxy must be running" "${gate[@]}"
+FAKE_PROXIES=0 FAKE_DOCKER_HOST=tcp://example.invalid expect_failure "unsupported Docker endpoint" "${gate[@]}"
+FAKE_DOCKER_HOST=$'unix:///run/ci-fleet/locks/docker.sock\nDOCKER_HOST=unix:///var/run/docker.sock' expect_failure "DOCKER_HOST must occur exactly once" "${gate[@]}"
+FAKE_PROXY_HEALTH=unhealthy expect_failure 'proxy must be healthy' "${gate[@]}"
+FAIL_RUNNING_LIST=1 expect_failure 'running containers could not be inspected' "${gate[@]}"
 
 FAKE_TOTAL_CPUS=10 expect_failure 'CPU capacity is insufficient' "$repo_root/scripts/capacity-preflight.sh" --phase pre-change --target-max 2
 FAKE_TOTAL_MEMORY_MIB=20000 FAKE_AVAILABLE_MEMORY_MIB=18000 expect_failure 'memory capacity is insufficient' "$repo_root/scripts/capacity-preflight.sh" --phase pre-change --target-max 2
@@ -225,5 +247,18 @@ grep -Fq 'Require the restored PREVIOUS_MAX' "$repo_root/docs/CAPACITY-PROMOTION
 if grep -Fq 'one-runner state' "$repo_root/docs/CAPACITY-PROMOTION.md"; then fail 'generic capacity procedure still requires the pilot state'; fi
 grep -Fq 'target-way overlap' "$repo_root/docs/CAPACITY-PROMOTION.md" || fail 'capacity proof does not require exercising the full reviewed target'
 if grep -Riq --exclude='test-capacity-preflight.sh' 'docker system prune' "$repo_root/scripts"; then fail 'unrestricted prune exists in scripts'; fi
+
+# Run the pilot's final assertions with each inventory unavailable in turn.
+pilot_checks=$(sed -n '/^          trap - EXIT/,$p' "$repo_root/examples/workflows/live-pilot.yml.example")
+run_pilot_checks() {
+  failed=$1 bash -eu -c '
+    name=fixture
+    docker() { [[ $1 != "$failed" ]]; }
+    '"$pilot_checks"
+}
+run_pilot_checks none
+for failed in ps volume network; do
+  if run_pilot_checks "$failed"; then fail "pilot accepted a failed $failed inventory"; fi
+done
 
 printf 'Capacity preflight tests passed.\n'
