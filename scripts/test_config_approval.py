@@ -208,13 +208,14 @@ class ApprovalTests(unittest.TestCase):
 
     def test_review_decisions_are_independent_current_and_not_dismissed(self):
         review_path = f"{PREFIX}/pulls/8/reviews"
+        policy = dict(POLICY, reviewer_ids=[201, 202])
         for field, changed in (("commit_id", "4" * 40), ("user", {"id": 201}), ("user", {"id": 999}),
                                ("state", "DISMISSED"), ("state", "CHANGES_REQUESTED"), ("state", "COMMENTED")):
             with self.subTest(field=field, changed=changed):
                 data = evidence()
                 data[review_path][0][field] = changed
                 with self.assertRaises(Rejected):
-                    verify(FixtureAPI(data), POLICY, REPOSITORY, COMMIT, TREE)
+                    verify(FixtureAPI(data), policy, REPOSITORY, COMMIT, TREE)
         for state, commit_id in (("DISMISSED", HEAD), ("CHANGES_REQUESTED", HEAD), ("APPROVED", "4" * 40)):
             data = evidence()
             data[review_path].append({"id": 901, "user": {"id": 202}, "state": state, "commit_id": commit_id,
@@ -827,7 +828,7 @@ note() {{ printf '%s\n' "$*"; }}
                 self.path.write_text(json.dumps(value))
                 with self.assertRaises(Rejected):
                     read_policy(self.path, os.getuid())
-        self.path.write_text('{"schema_version":1,"schema_version":1}')
+        self.path.write_text('{"schema_version":1,' + json.dumps(POLICY)[1:])
         with self.assertRaises(Rejected):
             read_policy(self.path, os.getuid())
 

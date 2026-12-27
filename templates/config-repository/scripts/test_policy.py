@@ -112,8 +112,9 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         for prior in (None, {name: {**pending[name], "engine_ref": "b" * 40}},
                       {name: {**pending[name], "required_status_reporting": False}}):
-            result = self.rollout_cli(previous, current, active, pending, prior, pending)
+            result = self.rollout_cli(previous, current, active, pending, prior)
             self.assertNotEqual(result.returncode, 0)
+            self.assertIn("previous integrated sidecar", result.stderr)
 
     def test_manager_bootstrap_retains_active_and_pending_through_image_introduction(self):
         previous, name, active, pending = self.pending_rollout()
@@ -736,11 +737,11 @@ class PolicyTests(unittest.TestCase):
         self.assertNotIn("status_reporting", controller)
 
     def test_managed_image_ids_reject_identical_controller_and_runner(self) -> None:
-        config = reference_config()
         for architecture in ("amd64", "arm64"):
+            config = reference_config()
             images = next(iter(config["managed_images"].values()))
             images[architecture] = {"controller": "sha256:" + "3" * 64, "runner": "sha256:" + "3" * 64}
-            self.assert_rejected(config, "image IDs must differ", strict=True)
+            self.assert_rejected(config, f".{architecture}: controller and runner image IDs must differ", strict=True)
 
     def test_managed_image_ids_require_an_architecture_key(self) -> None:
         config = copy.deepcopy(reference_config())
@@ -1056,6 +1057,7 @@ class PolicyTests(unittest.TestCase):
 
     def test_new_controller_cannot_introduce_status_reporting(self) -> None:
         previous = reference_config()
+        first_controller(previous).pop("docker_network_policy", None)
         current = copy.deepcopy(previous)
         controller = copy.deepcopy(first_controller(current))
         controller["scale_set_name"] = "example-ci-02-scale"
@@ -1066,10 +1068,11 @@ class PolicyTests(unittest.TestCase):
         current["controllers"]["example-ci-02"] = controller
         validation = Validation()
         validate_transition(previous, current, {}, validation)
-        self.assertTrue(any("new controller" in error for error in validation.errors), validation.errors)
+        self.assertTrue(any("example-ci-02.status_reporting: must be omitted from a new controller" in error for error in validation.errors), validation.errors)
 
     def test_rollout_evidence_is_scoped_to_its_controller(self) -> None:
         previous = reference_config()
+        first_controller(previous).pop("docker_network_policy", None)
         second = copy.deepcopy(first_controller(previous))
         second["scale_set_name"] = "example-ci-02-scale"
         previous["controllers"]["example-ci-02"] = second
@@ -1086,7 +1089,7 @@ class PolicyTests(unittest.TestCase):
                 "required_status_reporting": False,
             },
         }, validation)
-        self.assertTrue(any("for this controller" in error for error in validation.errors), validation.errors)
+        self.assertTrue(any("example-ci-02.status_reporting: requires status-reporting configuration capability evidence for this controller" in error for error in validation.errors), validation.errors)
 
     def test_rollout_evidence_requires_controller_mapping(self) -> None:
         validation = Validation()
@@ -1414,8 +1417,11 @@ class PolicyTests(unittest.TestCase):
             subprocess.run(["git", "init", "-q", str(repository)], check=True)
             target = "ghp_" + "x" * 20
             (repository / target).write_text("clean\n", encoding="utf-8")
-            (repository / "secret-link").symlink_to(target)
+            link = repository / "secret-link"
+            link.symlink_to(target)
             subprocess.run(["git", "-C", str(repository), "add", "."], check=True)
+            link.unlink()
+            link.symlink_to("clean-target")
             result = self.run_scanner(repository)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("secret-link:1", result.stderr)
@@ -1544,14 +1550,7 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(errors_for(config, strict=True), [])
 
     def test_private_address_pool_exception_is_narrow_and_documented(self) -> None:
-        repository_root = ROOT.parents[1]
-        for path in (
-            repository_root / "AGENTS.md",
-            repository_root / "README.md",
-            repository_root / "docs" / "DESIRED-STATE.md",
-            ROOT / "AGENTS.md",
-            ROOT / "README.md",
-        ):
+        for path in (ROOT / "AGENTS.md", ROOT / "README.md"):
             with self.subTest(path=path):
                 text = path.read_text(encoding="utf-8")
                 self.assertIn("default_address_pools[].base", text)

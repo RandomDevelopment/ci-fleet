@@ -11,10 +11,14 @@ trap 'rm -rf "$temporary_directory"' EXIT
 if templates/config-repository/scripts/init.sh \
   --organization test-company \
   --project test-app \
-  --output "${temporary_directory}/missing-engine.json"; then
+  --architecture amd64 \
+  --controller-image-digest "sha256:$(printf '3%.0s' {1..64})" \
+  --runner-image-digest "sha256:$(printf '4%.0s' {1..64})" \
+  --output "${temporary_directory}/missing-engine.json" 2>"$temporary_directory/missing-engine.err"; then
   echo 'initializer accepted a missing engine revision' >&2
   exit 1
 fi
+grep -Fq -- 'required: --engine-ref' "$temporary_directory/missing-engine.err"
 test ! -e "${temporary_directory}/missing-engine.json"
 if templates/config-repository/scripts/init.sh \
   --organization test-company \

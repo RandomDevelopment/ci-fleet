@@ -582,6 +582,18 @@ exit 0
         git("add", "."); git("commit", "-m", "feat: initialize fictional configuration")
         return repo, fleet, git
 
+    def test_configuration_checks_the_second_shell_script(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            repo, _, git = self.configuration_fixture(Path(temporary))
+            (repo / "scripts/validate.sh").write_text("if then\n")
+            (repo / "scripts/init.py").write_text("if invalid\n")  # The later compile step must not run.
+            result = subprocess.run(["bash", str(ROOT / "scripts/validate-configuration.sh")], cwd=repo,
+                                    env={**os.environ, "CI_FLEET_VALIDATION_ROOT": str(repo),
+                                         "CI_FLEET_VALIDATION_BASE": git("rev-parse", "HEAD")},
+                                    capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("scripts/validate.sh", result.stderr)
+
     def test_pinned_configuration_validator_rejects_candidate_bypass(self):
         with tempfile.TemporaryDirectory() as temporary:
             repo, fleet, git = self.configuration_fixture(Path(temporary))

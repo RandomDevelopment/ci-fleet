@@ -305,8 +305,16 @@ class DesiredStateTests(unittest.TestCase):
         with self.assertRaisesRegex(DesiredStateError, "must be an object"):
             self.render(value)
 
+    def test_private_address_pool_exception_in_engine_guides(self):
+        for path in (ROOT / "AGENTS.md", ROOT / "README.md", ROOT / "docs/DESIRED-STATE.md"):
+            with self.subTest(path=path):
+                text = path.read_text(encoding="utf-8")
+                self.assertIn("default_address_pools[].base", text)
+                self.assertIn("host addresses", text.lower())
+
     def test_docker_network_policy_requires_capacity_for_reserve(self) -> None:
         value = config()
+        value["runner_pools"]["trusted-ci"]["capacity_budget"] = 2
         value["controllers"]["example-ci-01"]["max_runners"] = 2
         value["controllers"]["example-ci-01"]["docker_network_policy"] = {
             "networks_per_runner": 1,
@@ -316,7 +324,7 @@ class DesiredStateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "fleet.json"
             path.write_text(json.dumps(value), encoding="utf-8")
-            with self.assertRaisesRegex(DesiredStateError, "capacity"):
+            with self.assertRaisesRegex(DesiredStateError, "network capacity cannot satisfy"):
                 load_and_validate_config(path)
 
     def test_docker_network_policy_reserves_controller_compose_subnet(self) -> None:
