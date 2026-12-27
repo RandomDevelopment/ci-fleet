@@ -103,10 +103,11 @@ func TestDiskUnknownEvidenceRestartAndClock(t *testing.T) {
 		})
 	}
 	d := admittedDisk()
+	d.now = func() time.Time { return time.Unix(1002, 0) }
 	if !d.check() {
 		t.Fatal("initial")
 	}
-	d.now = func() time.Time { return time.Unix(999, 0) }
+	d.now = func() time.Time { return time.Unix(1001, 0) }
 	if d.check() {
 		t.Fatal("backward clock admitted")
 	}
@@ -136,13 +137,28 @@ func TestDiskMultipleFilesystemsPreserveKnownBlockerAndUnknown(t *testing.T) {
 
 func TestDiskStatusPublicationDoesNotRefreshMeasurement(t *testing.T) {
 	d := admittedDisk()
-	d.check()
+	if !d.check() {
+		t.Fatal("initial probe failed")
+	}
+	d.now = func() time.Time { return time.Unix(1010, 0) }
+	d.read = func() (diskMeasurement, error) {
+		t.Fatal("publication refreshed probe")
+		return diskMeasurement{}, nil
+	}
 	before := *d.snapshot().ObservedAt
 	s := &Scaler{disk: d, runners: newRunnerState(), logger: slog.New(slog.DiscardHandler), config: Config{StatusFile: t.TempDir() + "/status.json"}}
 	s.writeStatus()
 	s.writeStatus()
-	if *d.snapshot().ObservedAt != before {
-		t.Fatal("publication refreshed probe")
+	data, err := os.ReadFile(s.config.StatusFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var status controllerStatus
+	if err := json.Unmarshal(data, &status); err != nil {
+		t.Fatal(err)
+	}
+	if stamp := status.DiskAdmission.ObservedAt; stamp == nil || *stamp != before {
+		t.Fatal("publication changed the observation time")
 	}
 }
 
@@ -174,24 +190,43 @@ func TestDiskProtectedRead(t *testing.T) {
 		return
 	}
 	for _, mode := range []os.FileMode{0644, 0666} {
-		_ = os.Chmod(path, mode)
+		if err := os.Chmod(path, mode); err != nil {
+			t.Fatal(err)
+		}
 		if _, err := readDiskMeasurement(dir); err == nil {
 			t.Fatal("unsafe mode")
 		}
 	}
-	_ = os.Chmod(path, 0600)
-	_ = os.Link(path, path+".link")
+	if err := os.Chmod(path, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(path, path+".link"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := readDiskMeasurement(dir); err == nil {
 		t.Fatal("hardlink")
 	}
-	_ = os.Remove(path + ".link")
-	_ = os.Remove(path)
-	_ = os.Symlink("missing", path)
+	if err := os.Remove(path + ".link"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := readDiskMeasurement(dir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(path, path+".target"); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(path+".target", path); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := readDiskMeasurement(dir); err == nil {
 		t.Fatal("symlink")
 	}
-	_ = os.Remove(path)
-	_ = syscall.Mkfifo(path, 0600)
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Mkfifo(path, 0600); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := readDiskMeasurement(dir); err == nil {
 		t.Fatal("fifo")
 	}
