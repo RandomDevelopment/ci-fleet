@@ -513,9 +513,12 @@ case "$1 $2" in
   'buildx version') printf 'github.com/docker/buildx %s fixture\\n' "$TEST_BUILDX_VERSION" ;;
   'buildx inspect') printf 'BuildKit version: v0.35.2\\n' ;;
   'compose -f')
-    [[ -n ${CI_FLEET_RUNNER_IMAGE_DIGEST:-} ]] || exit 1
+    [[ -n ${CI_FLEET_RUNNER_IMAGE_DIGEST:-} && -n ${CI_FLEET_CONTROLLER_IMAGE_DIGEST:-} ]] || exit 1
+    [[ -n ${CI_FLEET_RUNNER_RUNTIME_IMAGE_ID:-} && -n ${CI_FLEET_CONTROLLER_RUNTIME_IMAGE_ID:-} ]] || exit 1
     if [[ "$*" == *'--format json' ]]; then
-      printf '{"services":{"controller":{"environment":{"CI_FLEET_RUNNER_IMAGE":"%s"}}}}\\n' "$CI_FLEET_RUNNER_IMAGE_DIGEST"
+      [[ "$CI_FLEET_RUNNER_RUNTIME_IMAGE_ID" != "$CI_FLEET_RUNNER_IMAGE_DIGEST" &&
+         "$CI_FLEET_CONTROLLER_RUNTIME_IMAGE_ID" != "$CI_FLEET_CONTROLLER_IMAGE_DIGEST" ]] || exit 1
+      printf '{"services":{"controller":{"image":"%s","environment":{"CI_FLEET_RUNNER_IMAGE":"%s"}},"docker-socket-proxy":{"image":"%s"}}}\\n' "$CI_FLEET_CONTROLLER_RUNTIME_IMAGE_ID" "$CI_FLEET_RUNNER_RUNTIME_IMAGE_ID" "$CI_FLEET_CONTROLLER_RUNTIME_IMAGE_ID"
     fi ;;
   'info ') [[ $TEST_CLEANUP_FAILURE != info ]] || exit 1 ;;
   'inspect '*) [[ $TEST_CLEANUP_FAILURE != container-query && $TEST_CLEANUP_FAILURE != absent ]] || exit 1 ;;

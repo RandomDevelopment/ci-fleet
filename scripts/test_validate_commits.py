@@ -376,15 +376,11 @@ class CliTests(unittest.TestCase):
             check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         )
 
-    def _commit(self, directory: str, message: str, allow_merge_failure: bool = False) -> str:
-        result = subprocess.run(
+    def _commit(self, directory: str, message: str) -> str:
+        subprocess.run(
             ["git", "-C", directory, "commit", "--allow-empty", "-m", message],
-            capture_output=True, text=True, env=self._git_env(),
+            check=True, capture_output=True, text=True, env=self._git_env(),
         )
-        if result.returncode != 0 and allow_merge_failure:
-            # A single-parent commit cannot be created with merge semantics;
-            # callers use this to fake a merge-shaped subject.
-            raise AssertionError(f"unexpected commit failure: {result.stderr}")
         return subprocess.run(
             ["git", "-C", directory, "rev-parse", "HEAD"], check=True,
             stdout=subprocess.PIPE, text=True,
@@ -479,7 +475,7 @@ class CliTests(unittest.TestCase):
             self._commit(directory, "feat: base commit")
             fake_merge_sha = self._commit(directory, "Merge definitely not conventional")
             self.assertFalse(vc.is_true_merge_commit(fake_merge_sha, directory))
-            errors = vc.validate_message("Merge definitely not conventional", sha=fake_merge_sha)
+            errors = vc.validate_message("Merge definitely not conventional", sha=fake_merge_sha, workspace=directory)
             self.assertTrue(errors, "single-parent 'Merge ...' commit must not be exempt")
 
     def test_actual_git_revert_requires_a_conventional_subject(self) -> None:
@@ -762,21 +758,12 @@ class CliTests(unittest.TestCase):
     def test_release_version_cannot_regress_from_later_main_tag(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             self._init_repo(directory)
-            base_sha = self._commit(directory, "chore: bootstrap")
-            subprocess.run(["git", "-C", directory, "tag", "v1.0.0"], check=True)
-            historical_sha = self._commit(directory, "fix: historical patch")
-            latest_sha = self._commit(directory, "feat: later release")
-            subprocess.run(
-                ["git", "-C", directory, "tag", "v1.1.0", latest_sha], check=True,
-            )
-            subprocess.run(
-                ["git", "-C", directory, "branch", "origin/main", latest_sha], check=True,
-            )
-            result = vc.check_required_bump(
-                "v1.0.1", base_sha, historical_sha, directory,
-                main_ref="origin/main",
-            )
-            self.assertTrue(result, "a new stable version must exceed every release on main")
+            latest_sha = self._commit(directory, "feat: latest release")
+            subprocess.run(["git", "-C", directory, "tag", "v1.1.0"], check=True)
+            head = self._commit(directory, "fix: patch after release")
+            result = vc.check_required_bump("v1.0.1", latest_sha, head, directory, main_ref="HEAD")
+            self.assertIn("does not exceed the latest released '1.1.0'", " ".join(result))
+            self.assertEqual(vc.check_required_bump("v1.1.1", latest_sha, head, directory, main_ref="HEAD"), [])
 
 
 class LowercaseDescriptionTests(unittest.TestCase):
@@ -892,9 +879,9 @@ class ExistingHistoryComplianceTests(unittest.TestCase):
             # bytecode drift") landed after the cutoff via squash merges and
             # are grandfathered here.
             header = message.splitlines()[0]
-            if vc.MERGE_RE.match(header) or header in self.GRANDFATHERED_SUBJECTS or header in self.PUBLISHED_OVERLONG_SQUASH_SUBJECTS:
+            if header in self.GRANDFATHERED_SUBJECTS or header in self.PUBLISHED_OVERLONG_SQUASH_SUBJECTS:
                 continue
-            errors = vc.validate_message(message)
+            errors = vc.validate_message(message, sha=sha, workspace=str(ROOT))
             if errors:
                 failures.append(f"{sha[:8]} {message.splitlines()[0]}: {errors}")
         self.assertEqual(
