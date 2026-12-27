@@ -29,6 +29,7 @@ TASKS = [
     ('fixture-manifest', ['python3', 'scripts/test_fixture_manifest.py'], False),
     ('validation-images', ['python3', 'scripts/test_validation_images.py'], False),
     ('task-plan', ['python3', '.github/actions/plan/test_plan.py'], False),
+    ('project-workflow', ['python3', 'scripts/test_project_workflow.py'], False),
     ('runner-update', ['python3', 'scripts/test_update_actions_runner.py'], False),
     ('dependabot-patch', ['python3', 'scripts/test_verify_dependabot_patch.py'], False),
     ('desired-state', ['python3', 'scripts/test_desired_state.py'], False),

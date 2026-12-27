@@ -27,10 +27,13 @@ validation_command python-compile python3 -m py_compile \
   scripts/test_validation_tasks.py \
   scripts/fixture_manifest.py \
   scripts/test_fixture_manifest.py \
+  scripts/check_artifact_export.py \
   scripts/test_validation_images.py \
   .github/actions/plan/plan.py \
   .github/actions/plan/compare.py \
   .github/actions/plan/test_plan.py \
+  scripts/test_project_workflow.py \
+  scripts/check_project_workflow.py \
   scripts/desired_state.py \
   scripts/test_engine_contract.py \
   scripts/engine_contract.py \
