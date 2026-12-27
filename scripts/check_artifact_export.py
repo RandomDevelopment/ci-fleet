@@ -87,6 +87,7 @@ class ArtifactExportTests(unittest.TestCase):
         # The runner supplies these defaults from the pinned action.yml.
         inputs = {"archive": "true", "overwrite": "false", "compression-level": "6", **step["with"]}
         self.assertEqual(inputs["path"], "${{ runner.temp }}/local-validation/")
+        self.assertEqual(inputs["retention-days"], "7")
         inputs["name"] = inputs["name"].replace("${{ github.run_id }}", "7").replace("${{ github.run_attempt }}", "2")
         return inputs
 
