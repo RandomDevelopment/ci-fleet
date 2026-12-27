@@ -84,20 +84,21 @@ grep -Fq 'live bootstrap requires --config-repo' "$tmp/missing-config.err" || fa
 [[ ! -e $missing_config_root ]] || fail 'missing desired state wrote local state'
 duplicate_root=$tmp/duplicate-root
 for second in acme-org/second-repo=101 acme-org/example-repo=102; do
-  if CI_FLEET_TESTING=1 CI_FLEET_ROOT_PREFIX=$duplicate_root "$bootstrap" --organization acme-org --instance example-ci-01 \
-    --config-repository acme-org/config --runner-group example-ci-experimental --allow-repository acme-org/example-repo=101 --allow-repository "$second" >/dev/null 2>&1; then fail 'non-bijective repository mapping was accepted'; fi
+  if CI_FLEET_TESTING=1 CI_FLEET_ROOT_PREFIX=$duplicate_root "$bootstrap" --dry-run --organization acme-org --instance example-ci-01 \
+    --config-repository acme-org/config --runner-group example-ci-experimental --allow-repository acme-org/example-repo=101 --allow-repository "$second" >"$tmp/mapping.err" 2>&1; then fail 'non-bijective repository mapping was accepted'; fi
+  grep -Fq 'repository names and IDs must have a one-to-one mapping' "$tmp/mapping.err" || fail 'mapping rejected outside uniqueness check'
   [[ ! -e $duplicate_root ]] || fail 'duplicate repository mapping wrote host state'
 done
-if "$bootstrap" --dry-run --organization acme-org --instance example-ci-01 --runner-group Default --allow-repository acme-org/example-repo >/dev/null 2>&1; then
+if "$bootstrap" --dry-run --organization acme-org --instance example-ci-01 --config-repository acme-org/config --runner-group default --allow-repository acme-org/example-repo=101 >"$tmp/default-group.err" 2>&1; then
   fail 'default runner group was accepted'
 fi
+grep -Fq 'runner group must be a lowercase schema-v3 slug and non-default' "$tmp/default-group.err" || fail 'default group rejected outside group validation'
 if "$bootstrap" --dry-run --organization acme-org --instance example.ci --config-repository acme-org/config --runner-group example-ci-experimental --allow-repository acme-org/example-repo=101 >/dev/null 2>&1; then
   fail 'instance outside the installer contract was accepted'
 fi
 if "$bootstrap" --dry-run --organization Acme-org --instance example-ci-01 --config-repository Acme-org/config --runner-group example-ci-experimental --allow-repository Acme-org/example-repo=101 >/dev/null 2>&1; then fail 'mixed-case organization was accepted'; fi
 if "$bootstrap" --dry-run --organization acme-org --instance example-ci-01 --config-repository acme-org/config --runner-group example_group --allow-repository acme-org/example-repo=101 >/dev/null 2>&1; then fail 'runner group outside schema-v3 slug contract was accepted'; fi
 if "$bootstrap" --dry-run --organization acme-organization --instance example-instance --config-repository acme-organization/config --runner-group example-group --allow-repository acme-organization/repo=101 >/dev/null 2>&1; then fail 'overlong generated App name was accepted'; fi
-if "$bootstrap" --dry-run --organization acme-org --instance example-ci-01 --config-repository acme-org/config --runner-group example-ci-experimental --allow-repository acme-org/example-repo=101 --bind ::1 --callback-host ::1 >/dev/null 2>&1; then fail 'unsupported IPv6 callback was accepted'; fi
 install_mismatch_root=$tmp/install-mismatch-root
 if CI_FLEET_TESTING=1 CI_FLEET_ROOT_PREFIX=$install_mismatch_root "$bootstrap" --organization acme-org --instance example-ci-01 --config-repository acme-org/config --runner-group example-ci-experimental --allow-repository acme-org/example-repo=101 --install --config-repo acme-org/other --config-ref 1111111111111111111111111111111111111111 >/dev/null 2>&1; then fail 'mismatched installer configuration repository was accepted'; fi
 [[ ! -e $install_mismatch_root ]] || fail 'mismatched installer repository wrote local state before rejection'
@@ -165,27 +166,31 @@ if CI_FLEET_TESTING=1 CI_FLEET_ROOT_PREFIX=$routing_root "$bootstrap" --organiza
   --config-repo "$config_checkout" --config-ref "$config_ref" >"$tmp/registration-retry.out" 2>"$tmp/registration-retry.err"; then fail 'uncertain registration was retried'; fi
 grep -Fq 'registration outcome is uncertain' "$tmp/registration-retry.err" || fail 'uncertain registration did not require owner reconciliation'
 if grep -Fq CALLBACK_SOCKET "$tmp/registration-retry.out"; then fail 'uncertain registration exposed another portal'; fi
-if "$bootstrap" --dry-run --organization acme-org --instance example-ci-01 --runner-group example-ci-experimental \
-  --allow-repository acme-org/example-repo --bind 10.0.0.1 --callback-host 10.0.0.1 >/dev/null 2>&1; then
-  fail 'plaintext non-loopback callback was accepted'
-fi
-if "$bootstrap" --dry-run --organization acme-org --instance example-ci-01 --runner-group example-ci-experimental \
-  --allow-repository acme-org/example-repo --bind 0.0.0.0 --callback-host 0.0.0.0 >/dev/null 2>&1; then
-  fail 'unspecified callback bind was accepted'
-fi
+for option in --bind --callback-host; do
+  for address in 10.0.0.1 0.0.0.0 ::1; do
+    if "$bootstrap" --dry-run --organization acme-org --instance example-ci-01 --config-repository acme-org/config \
+      --runner-group example-ci-experimental --allow-repository acme-org/example-repo=101 \
+      "$option" "$address" >"$tmp/callback-bind.err" 2>&1; then
+      fail "unsupported callback was accepted: $option $address"
+    fi
+    grep -Fq 'callback bind/host must both be IPv4 loopback' "$tmp/callback-bind.err" || fail "wrong callback rejection for $option $address"
+  done
+done
 unsafe_root=$tmp/unsafe-root
 mkdir -p "$unsafe_root/etc" "$tmp/redirected"
 ln -s "$tmp/redirected" "$unsafe_root/etc/ci-fleet"
 if CI_FLEET_TESTING=1 CI_FLEET_ROOT_PREFIX=$unsafe_root "$bootstrap" --check --organization acme-org --instance example-ci-01 \
-  --config-repository acme-org/config --runner-group example-ci-experimental --allow-repository acme-org/example-repo=101 >/dev/null 2>&1; then
+  --config-repository acme-org/config --runner-group example-ci-experimental --allow-repository acme-org/example-repo=101 >"$tmp/rejection.err" 2>&1; then
   fail 'symlinked protected directory was accepted'
 fi
+grep -Fq 'protected directory is unsafe' "$tmp/rejection.err" || fail 'expected protected directory is unsafe'
 unsafe_state_root=$tmp/unsafe-state-root
 mkdir -p "$unsafe_state_root/etc/ci-fleet/secrets"
 chmod 700 "$unsafe_state_root/etc/ci-fleet" "$unsafe_state_root/etc/ci-fleet/secrets"
 mkdir "$unsafe_state_root/etc/ci-fleet/bootstrap-app.env"
-if CI_FLEET_TESTING=1 CI_FLEET_ROOT_PREFIX=$unsafe_state_root "$bootstrap" --organization acme-org --instance example-ci-01 \
-  --config-repository acme-org/config --runner-group example-ci-experimental --allow-repository acme-org/example-repo=101 >/dev/null 2>&1; then fail 'unsafe bootstrap state was accepted'; fi
+if CI_FLEET_TESTING=1 CI_FLEET_ROOT_PREFIX=$unsafe_state_root "$bootstrap" --config-repo "$config_checkout" --config-ref "$config_ref" --organization acme-org --instance example-ci-01 \
+  --config-repository acme-org/config --runner-group example-ci-experimental --allow-repository acme-org/example-repo=101 >"$tmp/rejection.err" 2>&1; then fail 'unsafe bootstrap state was accepted'; fi
+grep -Fq 'existing bootstrap state is unsafe' "$tmp/rejection.err" || fail 'expected existing bootstrap state is unsafe'
 [[ ! -e $unsafe_state_root/etc/ci-fleet/secrets/github-app.pem ]] || fail 'unsafe bootstrap state was rejected after credential mutation'
 dual_record_root=$tmp/dual-record-root
 mkdir -p "$dual_record_root/etc/ci-fleet/secrets"
@@ -194,8 +199,9 @@ printf '%s\n' '{"id":1,"client_id":"Iv1.pending","pem":"pending","slug":"pending
 printf '%s\n' '{"id":2,"client_id":"Iv1.recovery","pem":"recovery","slug":"recovery"}' >"$dual_record_root/etc/ci-fleet/bootstrap-recovery.json"
 chmod 600 "$dual_record_root/etc/ci-fleet/bootstrap-recovery.pending" "$dual_record_root/etc/ci-fleet/bootstrap-recovery.json"
 dual_before=$(sha256sum "$dual_record_root/etc/ci-fleet/bootstrap-recovery.pending" "$dual_record_root/etc/ci-fleet/bootstrap-recovery.json")
-if CI_FLEET_TESTING=1 CI_FLEET_ROOT_PREFIX=$dual_record_root "$bootstrap" --organization acme-org --instance example-ci-01 \
-  --config-repository acme-org/config --runner-group example-ci-experimental --allow-repository acme-org/example-repo=101 >/dev/null 2>&1; then fail 'ambiguous dual recovery records were accepted'; fi
+if CI_FLEET_TESTING=1 CI_FLEET_ROOT_PREFIX=$dual_record_root "$bootstrap" --config-repo "$config_checkout" --config-ref "$config_ref" --organization acme-org --instance example-ci-01 \
+  --config-repository acme-org/config --runner-group example-ci-experimental --allow-repository acme-org/example-repo=101 >"$tmp/rejection.err" 2>&1; then fail 'ambiguous dual recovery records were accepted'; fi
+grep -Fq 'pending and recovery records both exist' "$tmp/rejection.err" || fail 'expected pending and recovery records both exist'
 [[ $(sha256sum "$dual_record_root/etc/ci-fleet/bootstrap-recovery.pending" "$dual_record_root/etc/ci-fleet/bootstrap-recovery.json") == "$dual_before" ]] || fail 'ambiguous recovery records were overwritten'
 
 # Mock the GitHub API while exercising the complete local callback, conversion, persistence,
@@ -311,8 +317,9 @@ PATH="$fake_bin:$PATH" CI_FLEET_TESTING=1 CI_FLEET_ROOT_PREFIX=$live_root "$boot
 [[ $(sha256sum "$host_env" "$pem") == "$before" ]] || fail 'check mode changed credentials'
 grep -Fq 'CREDENTIALS_VERIFIED' "$tmp/check.out" || fail 'check mode did not verify persisted credentials'
 [[ $(grep -c '^POST runner-group-create$' "$tmp/api.log") == "$post_rollback_create_count" ]] || fail 'check mode mutated the runner group'
-PATH="$fake_bin:$PATH" CI_FLEET_TESTING=1 CI_FLEET_ROOT_PREFIX=$live_root bash -x "$bootstrap" --check --organization acme-org --instance example-ci-01 \
+PATH="$fake_bin:$PATH" CI_FLEET_TESTING=1 CI_FLEET_ROOT_PREFIX=$live_root bash -x "$CI_FLEET_FIXTURE_BOOTSTRAP" --check --organization acme-org --instance example-ci-01 \
   --config-repository acme-org/config --runner-group example-ci-experimental --allow-repository acme-org/example-repo=101 >"$tmp/traced.out" 2>"$tmp/traced.err"
+grep -Fq '+ set +x' "$tmp/traced.err" || fail 'bootstrap did not disable inherited tracing'
 if grep -Fq -e fixture-installation-token-value -e eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9 "$tmp/traced.out" "$tmp/traced.err"; then fail 'inherited shell tracing exposed credentials'; fi
 
 # A durably captured callback resumes without registering another App, including a custom name.
