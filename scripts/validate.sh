@@ -193,6 +193,13 @@ case ${CI_FLEET_IMAGE_COMPARISON:-required} in
   *) printf 'invalid image comparison selection\n' >&2; exit 2 ;;
 esac
 validation_command apt-cache-e2e python3 scripts/test_apt_cache_e2e.py "${cache_args[@]}"
+if [[ -n ${CI_FLEET_VALIDATION_CONTEXT:-} && -f scripts/discover_managed_images.py ]]; then
+  # Reserve two extra native builds for proposed changes to discovery itself.
+  discovery_change=$(git diff --name-only --no-renames refs/remotes/origin/main...HEAD -- scripts/discover_managed_images.py)
+  if [[ -n $discovery_change ]]; then
+    validation_command native-image-discovery python3 -I -B scripts/test_discover_managed_images.py --native
+  fi
+fi
 validation_command deployer-ingress unshare --mount --propagation private python3 scripts/test_deployer_ingress.py
 validation_command cleanup-e2e bash scripts/test-cleanup-e2e.sh
 CI_FLEET_INSTANCE=${CI_FLEET_VALIDATION_ID:-validation} validation_command runner-cleanup scripts/cleanup.sh

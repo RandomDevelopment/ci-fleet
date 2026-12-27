@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""Exercise discovery with synthetic Buildx responses and real in-memory image exports."""
+"""Test discovery offline, or run the native comparison on a disposable validation worker."""
 import hashlib
 import json
 from pathlib import Path
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -14,7 +15,6 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path[:0] = [str(ROOT / "scripts"), str(ROOT / "tests")]
 import discover_managed_images as discovery
-from buildx_pin import parse_pins
 from test_managed_image_identity import ARCH, ENGINE, SECRET, FakeDocker, Image
 
 
@@ -38,8 +38,7 @@ class DiscoveryTests(unittest.TestCase):
         self.report = {}
         self.round = 0
         self.changed = False
-        self.buildx = parse_pins((self.source / "runner/Dockerfile").read_text()).client_version
-        _, self.backend, self.epoch = discovery.build_pins(self.source)
+        self.buildx, _, self.backend, self.epoch = discovery.build_pins(self.source)
 
     def docker(self, *args, **kwargs):
         if args[:2] == ("buildx", "version"):
@@ -95,6 +94,34 @@ class DiscoveryTests(unittest.TestCase):
         for role in ("controller", "runner"):
             self.assertEqual(self.report["images"][role], Image(salt=role).runtime)
             self.assertEqual((self.output / (role + ".tar")).read_bytes(), Image(salt=role).bytes())
+
+    def test_pre_package_buildx_pin(self):
+        # f22446d predates the runner's Buildx package arguments.
+        runner = self.source / "runner/Dockerfile"
+        runner.write_text("FROM fixture\n")
+        helper = self.source / "scripts/build-managed-images.sh"
+        check = r"""[[ "$version" == v0.32.1 ]] || { printf 'reviewed Docker Buildx v0.32.1 is required\n' >&2; exit 1; }"""
+        body = helper.read_text()
+        for checks in ("", check + "\n" + check):
+            helper.write_text(checks + "\n" + body)
+            with self.assertRaisesRegex(ValueError, "Buildx"):
+                self.build()
+        helper.write_text(check + "\n" + body)
+        runner.write_text((ROOT / "runner/Dockerfile").read_text())
+        with self.assertRaisesRegex(ValueError, "conflicting Buildx"):
+            self.build()
+        runner.write_text("ARG BUILDX_VERSION=0.32.1-1~debian.13~trixie\n")
+        with self.assertRaisesRegex(ValueError, "BUILDX_SHA256"):
+            self.build()
+        runner.write_text("FROM fixture\n")
+        self.buildx = "v0.32.2"
+        with self.assertRaisesRegex(ValueError, "v0.32.1"):
+            self.build()
+        self.assertEqual(self.round, 0)
+        self.buildx = "v0.32.1"
+        self.manifest.unlink()
+        self.build()
+        self.assertEqual(self.round, 2)
 
     def test_legacy_rejects_different_runtime_ids(self):
         self.manifest.write_text('{"schema_version":1,"capabilities":{"portable_managed_image_ids":false}}')
@@ -177,6 +204,45 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(untag, ("image", "rm", build[build.index("--tag") + 1]))
         self.assertEqual(remove, ("buildx", "rm", "--force", build[build.index("--builder") + 1]))
 
+    def test_interrupted_create_cleans_only_its_private_builder(self):
+        def interrupt(*args, **kwargs):
+            if args[:2] == ("buildx", "create"):
+                path = Path(kwargs["buildx_config"]) / args[args.index("--name") + 1]
+                path.touch()
+                raise SystemExit(143)
+            if args[:2] == ("buildx", "rm"):
+                (Path(kwargs["buildx_config"]) / args[-1]).unlink()
+            return self.docker(*args, **kwargs)
+        self.cli.side_effect = interrupt
+        with self.assertRaises(SystemExit):
+            self.build()
+        create, remove = self.cli.call_args_list[-2:]
+        self.assertEqual(remove.args, ("buildx", "rm", "--force", create.args[create.args.index("--name") + 1]))
+        self.assertFalse(Path(create.kwargs["buildx_config"]).exists())
+
+
+def native_build():
+    # The validation checkout has a local seed remote. Build its pinned public main.
+    engine = discovery.git(ROOT, "rev-parse", "refs/remotes/origin/main")
+    architecture = {"x86_64": "amd64", "aarch64": "arm64"}[discovery.platform.machine()]
+    report = {}
+    with tempfile.TemporaryDirectory() as directory:
+        output = Path(directory)
+        source = output / "engine"
+        discovery.checkout(ROOT, source, engine, [engine])
+        discovery.build(source, engine, architecture, output, report)
+        if len(report["rounds"]) != 2 or set(report["images"]) != {"controller", "runner"}:
+            raise ValueError("native discovery did not compare both image pairs")
+        for role in report["images"]:
+            archive = output / (role + ".tar")
+            with archive.open("rb") as stream:
+                if hashlib.file_digest(stream, "sha256").hexdigest() != report["archives"][archive.name]:
+                    raise ValueError("native discovery archive checksum mismatch")
+
 
 if __name__ == "__main__":
-    unittest.main()
+    if sys.argv[1:] == ["--native"]:
+        signal.signal(signal.SIGTERM, discovery.terminate)
+        native_build()
+    else:
+        unittest.main()

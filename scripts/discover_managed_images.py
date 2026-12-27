@@ -3,6 +3,7 @@
 
 import argparse
 from contextlib import contextmanager, ExitStack
+from functools import partial
 import hashlib
 import json
 import os
@@ -19,7 +20,7 @@ import uuid
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from buildx_pin import require_buildx
+from buildx_pin import parse_pins
 from desired_state import load_engine_capabilities
 from engine_contract import verify_ancestry
 from local_validate import checkout, git, output_directory
@@ -51,18 +52,31 @@ def build_pins(source):
         if path.resolve(strict=True) != path or not path.is_file():
             raise ValueError(f"{relative} must be a regular file in the selected source")
     helper = (source / "scripts/build-managed-images.sh").read_text()
+    runner = (source / "runner/Dockerfile").read_text()
+    # Before the runner packaged Buildx, only the managed build helper pinned it.
+    checks = re.findall(r'^\[\[ "\$version".*$', helper, re.M)
+    legacy = r"""[[ "$version" == v0.32.1 ]] || { printf 'reviewed Docker Buildx v0.32.1 is required\n' >&2; exit 1; }"""
+    packaged = "BUILDX_" in runner
+    if (checks or not packaged) and checks != [legacy]:
+        raise ValueError("missing or ambiguous legacy Buildx version check")
+    client = parse_pins(runner).client_version if packaged else "v0.32.1"
+    if checks and client != "v0.32.1":
+        raise ValueError("conflicting Buildx versions in runner and build helper")
     pins = re.findall(r"^managed_buildkit=(.*)$", helper, re.M)
     pin = re.fullmatch(r"'(moby/buildkit:(v[0-9]+\.[0-9]+\.[0-9]+)@sha256:[a-f0-9]{64})'", pins[0]) if len(pins) == 1 else None
     epochs = re.findall(r"--build-arg SOURCE_DATE_EPOCH=([1-9][0-9]*)\s", helper)
     if not pin or len(epochs) != 2 or epochs[0] != epochs[1]:
         raise ValueError("expected one reviewed BuildKit digest and matching build epochs")
-    return pin[1], pin[2], epochs[0]
+    return client, pin[1], pin[2], epochs[0]
 
 
-def docker(*args, log=None):
+def docker(*args, log=None, buildx_config=None):
     # Buildx and the content verifier must use the same local daemon.
+    env = {"PATH": os.environ["PATH"], "HOME": os.environ["HOME"]}
+    if buildx_config:
+        env["BUILDX_CONFIG"] = buildx_config
     result = subprocess.run(["docker", "--host", "unix://" + identity.SOCKET_PATH, *args],
-                            env={"PATH": os.environ["PATH"], "HOME": os.environ["HOME"]},
+                            env=env,
                             stdout=subprocess.PIPE if log is None else log, stderr=log, check=True, text=True)
     return result.stdout.strip() if log is None else ""
 
@@ -86,9 +100,10 @@ def build(source, engine, architecture, output, report):
         portable = False
     else:
         portable = identity.CAPABILITY in load_engine_capabilities(manifest)
-    backend, backend_version, epoch = build_pins(source)
+    required, backend, backend_version, epoch = build_pins(source)
     version = docker("buildx", "version")
-    require_buildx(version, source)
+    if version.split()[1:2] != [required]:
+        raise ValueError(f"reviewed Docker Buildx {required} is required")
     if (platform.system() != "Linux" or {"x86_64": "amd64", "aarch64": "arm64"}.get(platform.machine()) != architecture
             or docker("version", "--format", "{{.Server.Os}}/{{.Server.Arch}}") != "linux/" + architecture):
         raise ValueError("native Linux builder and daemon required")
@@ -103,9 +118,11 @@ def build(source, engine, architecture, output, report):
         records = {}
         report["rounds"].append(records)
         with (output / f"build-{number}.log").open("xb") as log, ExitStack() as cleanup:
-            docker("buildx", "create", "--name", builder, "--driver", "docker-container", "--driver-opt", "image=" + backend)
-            cleanup.callback(docker, "buildx", "rm", "--force", builder)
-            details = docker("buildx", "inspect", "--bootstrap", "--timeout", "180s", builder)
+            # Isolate builder metadata so cleanup can cover even an interrupted create.
+            buildx = partial(docker, "buildx", buildx_config=cleanup.enter_context(tempfile.TemporaryDirectory()))
+            cleanup.callback(buildx, "rm", "--force", builder)
+            buildx("create", "--name", builder, "--driver", "docker-container", "--driver-opt", "image=" + backend)
+            details = buildx("inspect", "--bootstrap", "--timeout", "180s", builder)
             (output / f"builder-{number}.txt").write_text(details + "\n")
             if re.findall(r"^\s*BuildKit version:\s*(\S+)", details, re.M) != [backend_version]:
                 raise ValueError("BuildKit version differs from selected backend")
@@ -115,7 +132,7 @@ def build(source, engine, architecture, output, report):
                     "--build-arg", "CI_FLEET_VERSION=" + engine[:12], "--file", str(source / "controller/Dockerfile"), str(source)]
                 # A failed or interrupted load may already have created its unique tag.
                 cleanup.callback(docker, "image", "rm", tag)
-                docker("buildx", "build", "--builder", builder, "--no-cache", "--load", "--provenance=false",
+                buildx("build", "--builder", builder, "--no-cache", "--load", "--provenance=false",
                        "--sbom=false", "--build-arg", "CI_FLEET_COMMIT=" + engine, "--build-arg",
                        "SOURCE_DATE_EPOCH=" + epoch, "--tag", tag, *context, log=log)
                 archive = output / (role + ".tar") if number == 2 else None
@@ -157,15 +174,16 @@ def discover(args):
         (output / "report.json").write_text(json.dumps(report, sort_keys=True, indent=2) + "\n")
 
 
+def terminate(signum, _frame):
+    raise SystemExit(128 + signum)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--repository", type=Path, required=True)
     parser.add_argument("--engine", required=True)
     parser.add_argument("--architecture", choices=("amd64", "arm64"), required=True)
     parser.add_argument("--output", type=Path, required=True)
-
-    def terminate(signum, _frame):
-        raise SystemExit(128 + signum)
 
     signal.signal(signal.SIGTERM, terminate)
     try:

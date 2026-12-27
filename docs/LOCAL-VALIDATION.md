@@ -210,7 +210,12 @@ This selects a fixture group only and is incomplete acceptance evidence.
 
 The container stage builds one direct runner/controller pair with the pinned
 managed BuildKit backend and controlled arguments. It reuses that pair for the
-APT cache comparison. Only known documentation-only changes can omit the
+APT cache comparison. When a branch changes `scripts/discover_managed_images.py`
+relative to its merge base with `origin/main`, the full suite also runs the
+native discovery comparison on its pinned main revision. It builds both roles
+twice, checks the retained archives and removes the temporary evidence. The
+offline tests cover the public origin and approval checks separately.
+Only known documentation-only changes can omit the
 expensive managed-pair comparison; all other inputs, unknown paths and initial
 history include it. The report records this selection; `apt-cache-commands.log` retains the package
 and image command output and timings without command arguments. Container builds,

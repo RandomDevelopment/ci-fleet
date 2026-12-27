@@ -270,8 +270,10 @@ This developer evidence grants no installation or rollout authority. The
 caller controls opt-in, verifies the installed tool artifacts, retains the
 trusted command revision and decides who may read the evidence.
 
-Managed builds require the exact Docker Buildx client version pinned in the
-selected engine's `runner/Dockerfile`. Read-only checks, manager staging,
+Discovery requires the exact Docker Buildx version in the selected engine's
+`runner/Dockerfile`. Engines that predate the runner package pins must have
+the historical v0.32.1 check in `scripts/build-managed-images.sh`. Incomplete
+or conflicting pins fail before builder creation. Read-only checks, manager staging,
 maintenance that reuses matching images, uninstall and retained-image rollback
 do not require that plugin. Rollback that must rebuild requires the version
 pinned by the engine being rebuilt. Host tool installation or upgrade remains
