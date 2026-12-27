@@ -165,6 +165,9 @@ class SnapshotTests(unittest.TestCase):
                  {**sample, "timestamp": NOW - 30, "runners": []},
                  {**sample, "timestamp": NOW - snapshot.CAPACITY_PERIOD - 1},
                  {**sample, "timestamp": NOW, "runners": [{"job_id": 123}]}]
+        for field, invalid in (("cpu_percent", True), ("memory_used_bytes", 1.5), ("memory_limit_bytes", -1)):
+            bad_runner = {**sample["runners"][0], field: invalid}
+            lines.append({**sample, "runners": [*sample["runners"], bad_runner]})
         docs["capacity"] = {"history": ("malformed\n" + "".join(json.dumps(v) + "\n" for v in lines)).encode()}
         capacity = self.build(docs)["sources"]["capacity"]
         self.assertEqual(capacity["observed_at"], NOW - 5)
@@ -173,6 +176,8 @@ class SnapshotTests(unittest.TestCase):
         metrics = capacity["data"]["metrics"]
         self.assertEqual(metrics["host_swap_used_bytes"], {"p50": 0, "p95": 0})
         self.assertEqual(metrics["runner_cpu_percent"], {"p50": 250, "p95": 250})
+        self.assertEqual(metrics["runner_memory_used_bytes"], {"p50": 5, "p95": 5})
+        self.assertEqual(metrics["runner_memory_limit_bytes"], {"p50": 10, "p95": 10})
         self.assertNotIn("host_cpu_percent", metrics)
         self.assertNotIn("host_disk_used_bytes_other", metrics)
         docs["capacity"]["history"] += (json.dumps({**sample, "timestamp": NOW + 1}) + "\n").encode()
