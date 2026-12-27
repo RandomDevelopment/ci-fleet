@@ -135,6 +135,10 @@ def parse_env(path: Path, *, allow_unknown: bool) -> dict[str, str]:
         lines = path.read_text(encoding="utf-8").splitlines()
     except FileNotFoundError as exc:
         raise DesiredStateError(f"host configuration does not exist: {path}") from exc
+    return parse_env_lines(lines, str(path), allow_unknown=allow_unknown)
+
+
+def parse_env_lines(lines: list[str], path: str, *, allow_unknown: bool) -> dict[str, str]:
     values: dict[str, str] = {}
     for number, raw in enumerate(lines, start=1):
         line = raw.strip()

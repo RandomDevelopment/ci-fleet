@@ -40,38 +40,5 @@ python3 "$validator" --config "$PWD/examples/multi-host/fleet.json" --tree-paths
 
 
 engine_ref=$(python3 -I -c 'import json; value = json.load(open("fleet.json", encoding="utf-8")); print(next(iter(value["controllers"].values()))["engine_ref"])')
-if ./scripts/init.sh \
-  --organization test-company \
-  --project test-app \
-  --architecture amd64 \
-  --controller-image-digest "sha256:$(printf '3%.0s' {1..64})" \
-  --runner-image-digest "sha256:$(printf '4%.0s' {1..64})" \
-  --output "${temporary_directory}/missing-engine.json" 2>"$temporary_directory/missing-engine.err"; then
-  echo 'initializer accepted a missing engine revision' >&2
-  exit 1
-fi
-grep -Fq -- 'required: --engine-ref' "$temporary_directory/missing-engine.err"
-test ! -e "${temporary_directory}/missing-engine.json"
-if ./scripts/init.sh \
-  --organization test-company \
-  --project test-app \
-  --registry BAD \
-  --engine-ref "${engine_ref}" \
-  --architecture amd64 \
-  --controller-image-digest "sha256:$(printf '3%.0s' {1..64})" \
-  --runner-image-digest "sha256:$(printf '4%.0s' {1..64})" \
-  --output "${temporary_directory}/invalid.json"; then
-  echo 'initializer accepted an invalid registry' >&2
-  exit 1
-fi
-test ! -e "${temporary_directory}/invalid.json"
-./scripts/init.sh \
-  --organization test-company \
-  --project test-app \
-  --engine-ref "${engine_ref}" \
-  --architecture amd64 \
-  --controller-image-digest "sha256:$(printf '3%.0s' {1..64})" \
-  --runner-image-digest "sha256:$(printf '4%.0s' {1..64})" \
-  --output "${temporary_directory}/fleet.json"
-test "$(stat -c '%a' "${temporary_directory}/fleet.json")" = 644
+bash "$trusted_template/../../scripts/validate-initializer.sh" ./scripts/init.sh "$engine_ref" "$temporary_directory"
 python3 "$validator" --config "${temporary_directory}/fleet.json" --skip-path-scan

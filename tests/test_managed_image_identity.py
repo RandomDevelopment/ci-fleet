@@ -17,6 +17,7 @@ import unittest
 from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import desired_state
 import managed_image_identity as identity
 
 ENGINE = "a" * 40
@@ -648,7 +649,7 @@ class FileAndPreparationTests(unittest.TestCase):
 
     def test_both_roles_then_private_scratch_publication_preserves_policy(self):
         result = self.run_prepare()
-        values = identity.parse_env(self.env, allow_unknown=True)
+        values = desired_state.parse_env(self.env, allow_unknown=True)
         for name, image in zip(identity.ROLES, self.images.values()):
             self.assertEqual(values["CI_FLEET_" + name.upper() + "_IMAGE_DIGEST"], image.config)
             self.assertEqual(values["CI_FLEET_" + name.upper() + "_RUNTIME_IMAGE_ID"], image.runtime)
@@ -691,7 +692,7 @@ class FileAndPreparationTests(unittest.TestCase):
 
     def test_check_only_rejects_preexisting_runtime_field_drift_without_hydration(self):
         self.run_prepare()
-        values = identity.parse_env(self.env, allow_unknown=True)
+        values = desired_state.parse_env(self.env, allow_unknown=True)
         values["CI_FLEET_RUNNER_RUNTIME_IMAGE_ID"] = "sha256:" + "f" * 64
         self.env.write_text(identity.render_env(values))
         self.args.check_only = True

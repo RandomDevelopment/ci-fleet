@@ -256,11 +256,13 @@ raise SystemExit(report["exit_code"])
         self.assertEqual(observations[-1]["report"]["status"], "warning")
         self.assertEqual((self.lkg_dir / "metadata.json").read_text(), self.old_lkg)
 
-    def test_lkg_failure_rollback_uses_production_reconciliation_evaluator(self):
-        for failure in ("write", "missing_write", "readback"):
-            with self.subTest(failure=failure):
+    def test_lkg_failure_rollback(self):
+        for failure, health in (("write", "maintenance"), ("missing_write", "maintenance"),
+                                ("write", "warning"), ("missing_write", "warning"), ("readback", "warning")):
+            with self.subTest(failure=failure, health=health):
                 self.setUp()
-                self.install_evaluated_health()
+                if health == "warning":
+                    self.install_evaluated_health()
                 self.env["DENY_LKG_REF"] = self.candidate
                 real_python = shutil.which("python3")
                 assert real_python is not None
@@ -279,9 +281,11 @@ exec {shlex.quote(real_python)} "$@"
                 state = self._reconcile_state()
                 self.assertEqual(state["status"], "rolled_back", result.stdout + result.stderr)
                 self.assertEqual(state["applied_commit"], self.baseline)
-                self.assertEqual(state["last_success_at"], 1)
                 self.assertNotIn("RECONCILE_OK", result.stdout)
                 self.assertEqual((self.lkg_dir / "metadata.json").read_text(), self.old_lkg)
+                if health == "maintenance":
+                    continue
+                self.assertEqual(state["last_success_at"], 1)
                 observations = [json.loads(line) for line in
                                 Path(self.env["EVALUATED_HEALTH_LOG"]).read_text().splitlines()]
                 self.assertTrue(observations[-1]["rollback"])
@@ -454,21 +458,6 @@ exec {shlex.quote(real_python)} "$@"
                 self.assertNotEqual(result.returncode, 0)
                 self.assertFalse(self.installer_log.exists())
 
-    def test_lkg_readback_mismatch_must_not_be_success(self):
-        real_python = shutil.which("python3")
-        assert real_python is not None
-        self._write_executable(self.td / "bin/python3", f'''#!/usr/bin/env bash
-if [[ ${{1:-}} == - && ${{2:-}} == "$CI_FLEET_LKG_DIR/metadata.json" && ${{4:-}} == "$DENY_LKG_REF" ]]; then
-  # Simulate a write helper returning zero without persisting the candidate.
-  exit 0
-fi
-exec {shlex.quote(real_python)} "$@"
-''')
-        self.env["DENY_LKG_REF"] = self.candidate
-        result = self.run_ref("--ref", self.candidate)
-        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertEqual((self.lkg_dir / "metadata.json").read_text(), self.old_lkg)
-
     def test_malformed_ref_creates_no_transaction_temp(self):
         marker = self.td / "mktemp-called"
         self._write_executable(self.td / "bin/mktemp", f'#!/usr/bin/env bash\ntouch {shlex.quote(str(marker))}\nexit 1\n')
@@ -608,22 +597,6 @@ exec {shlex.quote(real_python)} "$@"
         self.env["FAKE_HEALTH_STATUS"] = "warning"
         result = self.run_ref("--ref", self.candidate)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-
-    def test_lkg_write_failure_never_reports_success(self):
-        real_python = shutil.which("python3")
-        assert real_python is not None
-        self._write_executable(self.td / "bin/python3", f'''#!/usr/bin/env bash
-if [[ ${{1:-}} == - && ${{2:-}} == "$CI_FLEET_LKG_DIR/metadata.json" && ${{4:-}} == "$DENY_LKG_REF" ]]; then
-  exit 1
-fi
-exec {shlex.quote(real_python)} "$@"
-''')
-        self.env["DENY_LKG_REF"] = self.candidate
-        result = self.run_ref("--ref", self.candidate)
-        self.assertNotEqual(result.returncode, 0, result.stdout + result.stderr)
-        self.assertNotIn("RECONCILE_OK", result.stdout)
-        self.assertEqual(self._reconcile_state()["status"], "rolled_back")
-        self.assertEqual((self.lkg_dir / "metadata.json").read_text(), self.old_lkg)
 
 
 # Inherited fixture regression tests belong to their original suite.

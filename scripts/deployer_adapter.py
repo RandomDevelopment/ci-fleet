@@ -501,8 +501,7 @@ class Policy:
 
     def _require_no_active_service_container(self, service: str, ignore_id: str | None = None) -> None:
         for item in list_owned_containers(self.backend, self.labels):
-            cid = item.get("Id")
-            require(isinstance(cid, str) and bool(cid), "invalid owned container identity")
+            cid = item["Id"]
             if ignore_id and cid == ignore_id:
                 continue
             matches, conflict = container_matches_service(item, self.prefix, service, self.labels)
@@ -528,8 +527,7 @@ class Policy:
         active_counts = {svc: 0 for svc in self.exclusive_services}
         verified_ids: list[str] = []
         for item in list_owned_containers(self.backend, self.labels):
-            cid = item.get("Id")
-            require(isinstance(cid, str) and bool(cid), "invalid owned container identity")
+            cid = item["Id"]
             info = self.owned("containers", cid)
             require(info.get("Id") == cid, "rollback container identity changed during inspection")
             active = container_active(info)
@@ -1474,14 +1472,12 @@ def stop_exclusive_services(policy_path: Path, journal_path: Path, *,
         for item in inventory:
             matches, conflict = container_matches_service(item, prefix, svc, expected_labels)
             if conflict:
-                cid = item.get("Id") if isinstance(item.get("Id"), str) else "unknown"
+                cid = item["Id"]
                 return emit_failure("ambiguous_service_identity", service=svc, container_id=cid,
                                     exit_code=3, status_label="blocked", extra={"containers": [cid]})
             if not matches:
                 continue
-            cid = item.get("Id")
-            if not isinstance(cid, str) or not cid:
-                return emit_failure("invalid_container_identity", service=svc, exit_code=3, status_label="blocked")
+            cid = item["Id"]
             try:
                 info = backend.inspect("containers", cid)
             except (ValueError, KeyError, OSError, json.JSONDecodeError, http.client.HTTPException):
@@ -1755,12 +1751,10 @@ def stop_exclusive_services(policy_path: Path, journal_path: Path, *,
             matches, conflict = container_matches_service(item, prefix, svc, expected_labels)
             if conflict:
                 return emit_failure("ambiguous_service_identity", service=svc,
-                                    container_id=str(item.get("Id", "unknown")), escalation=state["escalation"])
+                                    container_id=item["Id"], escalation=state["escalation"])
             if not matches:
                 continue
-            cid = item.get("Id")
-            if not isinstance(cid, str) or not cid:
-                return emit_failure("invalid_container_identity", service=svc, escalation=state["escalation"])
+            cid = item["Id"]
             try:
                 info = backend.inspect("containers", cid)
             except (ValueError, OSError, json.JSONDecodeError, http.client.HTTPException):

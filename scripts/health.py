@@ -454,24 +454,21 @@ def _docker_network_headroom(run: Runner, values: dict[str, str], *, docker_ok: 
                 network_legacy = True
         if network_legacy and name != "bridge":
             legacy_networks += 1
-    used = 0
-    for intervals in occupied:
-        end = -1
-        for start, stop in sorted(intervals):
-            if start > end:
-                used += stop - start + 1
-            elif stop > end:
-                used += stop - end
-            end = max(end, stop)
-    bridge_used = 0
-    for intervals in bridge_occupied:
-        end = -1
-        for start, stop in sorted(intervals):
-            if start > end:
-                bridge_used += stop - start + 1
-            elif stop > end:
-                bridge_used += stop - end
-            end = max(end, stop)
+
+    def count_used(groups):
+        used = 0
+        for intervals in groups:
+            end = -1
+            for start, stop in sorted(intervals):
+                if start > end:
+                    used += stop - start + 1
+                elif stop > end:
+                    used += stop - end
+                end = max(end, stop)
+        return used
+
+    used = count_used(occupied)
+    bridge_used = count_used(bridge_occupied)
     free = max(configured - used, 0)
     policy_max = 0 if values.get("CI_FLEET_CONTROLLER_STATE") == "disabled" else configured_max
     required = policy_max * networks_per_runner + reserve + 1
@@ -575,13 +572,6 @@ def _memory_details(root: Path, *, strict: bool = False) -> tuple[dict[str, int]
         {"total_bytes": values.get("MemTotal", 0), "available_bytes": values.get("MemAvailable", 0)},
         {"total_bytes": swap_total, "used_bytes": max(0, swap_total - values.get("SwapFree", 0))},
     )
-
-
-def _memory(root: Path) -> tuple[int, int]:
-    memory, swap = _memory_details(root)
-    available = round(100 * memory["available_bytes"] / max(memory["total_bytes"], 1))
-    swap_used = round(100 * swap["used_bytes"] / max(swap["total_bytes"], 1)) if swap["total_bytes"] else 0
-    return available, swap_used
 
 
 def _cpu(root: Path) -> dict[str, float | int | None]:
@@ -688,8 +678,9 @@ def _docker_socket_proxy(run: Runner, controller_name: str) -> str:
 
 def collect_snapshot(values: dict[str, str], *, root: Path = Path("/"), run: Runner = _run) -> dict[str, Any]:
     docker_root = values.get("CI_FLEET_DOCKER_ROOT", "/var/lib/docker")
-    available, swap = _memory(root)
     memory, swap_metrics = _memory_details(root)
+    available = round(100 * memory["available_bytes"] / max(memory["total_bytes"], 1))
+    swap = round(100 * swap_metrics["used_bytes"] / max(swap_metrics["total_bytes"], 1)) if swap_metrics["total_bytes"] else 0
     loads = os.getloadavg()
     docker_ok = run(["docker", "info"]).returncode == 0
     controller_name = values.get("CI_FLEET_CONTROLLER_CONTAINER", "ci-fleet-controller-1")
@@ -963,10 +954,7 @@ def _update_cpu_baseline(path: Path, timestamp: int, cpu: dict[str, Any]) -> dic
     current = {"timestamp": timestamp, "total_ticks": cpu.get("total_ticks"), "idle_ticks": cpu.get("idle_ticks")}
     if any(type(current[name]) is not int or current[name] < 0 for name in current) or current["idle_ticks"] > current["total_ticks"]:
         raise ValueError("current CPU counters are invalid")
-    temporary = baseline.with_suffix(baseline.suffix + ".tmp")
-    temporary.write_text(json.dumps(current, separators=(",", ":"), sort_keys=True) + "\n")
-    os.chmod(temporary, 0o600)
-    temporary.replace(baseline)
+    _write_capacity_json(baseline, current)
     if previous and 0 < timestamp - previous["timestamp"] <= 120 and current["total_ticks"] >= previous["total_ticks"] and current["idle_ticks"] >= previous["idle_ticks"]:
         return previous
     return None
@@ -994,7 +982,8 @@ def record_capacity(path: Path, snapshot: dict[str, Any], *, run: Runner = _run,
                  "expires_at": min((sample["timestamp"] + CAPACITY_RETENTION_SECONDS + 1 for sample in retained), default=timestamp + 3600)}
     cpu = snapshot["cpu"]
     previous_host = _update_cpu_baseline(path, timestamp, cpu)
-    if snapshot.get("runners", {}).get("current", 0) < 1:
+    runners = _runner_capacity(run, snapshot["controller_id"]) if snapshot.get("runners", {}).get("current", 0) >= 1 else []
+    if not runners:
         if dirty:
             _write_capacity(path, retained[-CAPACITY_MAX_SAMPLES:])
             index["count"] = min(len(retained), CAPACITY_MAX_SAMPLES)
@@ -1017,15 +1006,6 @@ def record_capacity(path: Path, snapshot: dict[str, Any], *, run: Runner = _run,
         idle_delta = cpu["idle_ticks"] - previous_host["idle_ticks"]
         if total_delta > 0 and 0 <= idle_delta <= total_delta:
             host["cpu_percent"] = round(100 * (total_delta - idle_delta) / total_delta, 1)
-    runners = _runner_capacity(run, snapshot["controller_id"])
-    if not runners:
-        if dirty:
-            _write_capacity(path, retained[-CAPACITY_MAX_SAMPLES:])
-            index["count"] = min(len(retained), CAPACITY_MAX_SAMPLES)
-        if cached:
-            index["size"] = path.stat().st_size if path.exists() else 0
-            _write_capacity_json(index_path, index)
-        return False
     sample = {"timestamp": timestamp, "pool": pool_id, "host": host, "runners": runners}
     if _sample_values(sample, timestamp) is None:
         raise ValueError("capacity sample is invalid")

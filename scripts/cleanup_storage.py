@@ -233,11 +233,9 @@ def protected_images(usage: dict | None = None) -> set[str]:
             reference = values.get(name)
             if reference and reference != "absent":
                 protected.add(reference)
-    # Resolve policy semantics from the retained runtime source, never digest syntax.
-    for path in files:
+        # Resolve policy semantics from the retained runtime source, never digest syntax.
         if path.name not in {"ci-fleet.env", "image-env"}:
             continue
-        values = parse_env(path, allow_unknown=True)
         revision = values.get("CI_FLEET_ENGINE_REF", "")
         state = (coordination.host_path("/var/lib/ci-fleet/install-state.json")
                  if path == current else path.parent / "install-state.json")
@@ -464,8 +462,8 @@ def cleanup_storage(*, apply: bool, usage: dict | None = None, observe=None) -> 
         if reason == "eligible":
             eligible.append(image)
         print(f"{'ELIGIBLE' if reason == 'eligible' else 'KEEP'} image {image['Id']} {reason}")
-    for record in usage["BuildCache"]:
-        reason = cache_reason(record, now)
+    cache_reasons = [cache_reason(record, now) for record in usage["BuildCache"]]
+    for record, reason in zip(usage["BuildCache"], cache_reasons):
         print(f"{'ELIGIBLE' if reason.startswith('eligible') else 'KEEP'} build-cache {record['ID']} {reason}")
     if not apply or used < START_PERCENT:
         print("KEEP storage dry-run-or-below-trigger")
@@ -490,7 +488,6 @@ def cleanup_storage(*, apply: bool, usage: dict | None = None, observe=None) -> 
             raise ValueError("invalid Docker image reference")
         mutate("image", "rm", "--no-prune", "--", *(aliases or [identity]), timeout=max(0.1, deadline - time.monotonic()))
         print(f"REMOVE image {identity}", flush=True)
-    cache_reasons = [cache_reason(record, now) for record in usage["BuildCache"]]
     cache_unknown = any(reason in {"unknown-last-use", "active-or-unknown-use"} and record.get("InUse") is not True
                         for record, reason in zip(usage["BuildCache"], cache_reasons))
     if disk_percent() > TARGET_PERCENT and time.monotonic() < deadline and not cache_unknown and "eligible-subject-to-cache-reserve" in cache_reasons:

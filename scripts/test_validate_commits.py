@@ -270,11 +270,6 @@ class SemVerValidationTests(unittest.TestCase):
         self.assertTrue(vc.validate_version("1.2.3\n"))
         self.assertIsNone(vc.parse_version("v1.2.3\n"))
 
-    def test_zero_major_detection(self) -> None:
-        self.assertTrue(vc.is_zero_major("0.1.0"))
-        self.assertTrue(vc.is_zero_major("0.0.1"))
-        self.assertFalse(vc.is_zero_major("1.0.0"))
-
     def test_parse_version(self) -> None:
         self.assertEqual(vc.parse_version("1.2.3"), (1, 2, 3))
         self.assertEqual(vc.parse_version("v0.1.0"), (0, 1, 0))

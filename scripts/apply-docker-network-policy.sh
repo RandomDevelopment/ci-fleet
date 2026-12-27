@@ -377,7 +377,7 @@ resume_after_failed_drain() {
   fi
   if ((resume_failed == 0 && health_failed == 0)) && [[ "$removal_checkpoint_started" == true ]]; then
     restored_generation=$(file_generation "$daemon_config") || resume_failed=1
-    ((resume_failed != 0)) || set_verified_generation "$restored_generation" clear-removal || resume_failed=1
+    ((resume_failed != 0)) || set_verified_generation "$restored_generation" || resume_failed=1
   fi
   if ((resume_failed == 0 && health_failed == 0)) && [[ "$apply_checkpoint_started" == true ]]; then
     set_verified_generation "$prior_verified_generation" rollback-reapply || resume_failed=1
@@ -623,12 +623,6 @@ if action == "rollback-adoption":
     state.pop("prior_bip_present", None)
     state.pop("removal_managed_bip", None)
     state.pop("removal_managed_bip_present", None)
-elif action in ("clear-removal", "clear-removal-release-bip"):
-    state.pop("phase", None)
-    state.pop("removal_managed_default_address_pools", None)
-    state.pop("removal_managed_bip", None)
-    state.pop("removal_managed_bip_present", None)
-    state.pop("bip_adoption_pending", None)
 elif action in ("reapply-pending", "rollback-complete"):
     state["phase"] = action
     state.pop("removal_managed_default_address_pools", None)
@@ -660,7 +654,7 @@ if generation:
     state.pop("removal_managed_bip", None)
     state.pop("removal_managed_bip_present", None)
     state.pop("bip_adoption_pending", None)
-    if action in ("release-bip", "clear-removal-release-bip"):
+    if action == "release-bip":
         state.pop("bip_managed", None)
         state.pop("prior_bip", None)
         state.pop("prior_bip_present", None)
@@ -1236,7 +1230,7 @@ PY
       daemon_policy_matches "$managed_daemon" "$bip_managed_before" || failed=1
     fi
     if ((failed == 0)) && [[ "$cancelling_first_apply" != true ]]; then
-      set_verified_generation "$prior_verified_generation" clear-removal || failed=1
+      set_verified_generation "$prior_verified_generation" || failed=1
     fi
     return "$failed"
   }
@@ -1383,7 +1377,6 @@ PY
 
 managed_before=false
 prior_verified_generation=
-apply_removal_pending=false
 checkpoint_prior_present=
 checkpoint_prior_mode=
 if [[ -e "$state_file" ]]; then
@@ -1463,13 +1456,13 @@ if state["prior_present"]:
 elif state["prior_mode"] is not None:
     raise SystemExit(1)
 print(
-    f"{generation or ''}|{'true' if phase == 'removal-pending' else 'false'}|"
+    f"{generation or ''}|"
     f"{'true' if state['prior_present'] else 'false'}|{state['prior_mode'] or ''}|{phase or ''}|"
     f"{'true' if bip_managed else 'false'}|{'true' if state.get('bip_adoption_pending') is True else 'false'}"
 )
 PY
   ) || { rm -rf "$work_dir"; die 'network-policy checkpoint state is invalid'; }
-  IFS='|' read -r prior_verified_generation apply_removal_pending checkpoint_prior_present checkpoint_prior_mode apply_phase bip_managed_before bip_adoption_pending_before <<<"$apply_checkpoint_state"
+  IFS='|' read -r prior_verified_generation checkpoint_prior_present checkpoint_prior_mode apply_phase bip_managed_before bip_adoption_pending_before <<<"$apply_checkpoint_state"
   managed_before=true
   [[ "$checkpoint_phase" != verified ]] || clear_recovery_artifacts || { rm -rf "$work_dir"; die 'failed to clear obsolete network-policy recovery data'; }
 fi
@@ -1629,18 +1622,8 @@ PY
   fi
 }
 
-if [[ "$managed_before" == true ]]; then
-  if [[ -n "$interrupted_recovery" ]]; then
-    transaction_recovery=$interrupted_recovery
-  else
-    recovery_daemon=
-    if [[ "$apply_removal_pending" == true ]]; then
-      recovery_daemon=$rollback_source
-    elif [[ "$snapshot_present" == true ]]; then
-      recovery_daemon=$backup_dir/$backup_name
-    fi
-    transaction_recovery=$(persist_recovery "$recovery_daemon" "$prior_env") || die 'failed to persist network-policy transaction recovery'
-  fi
+if [[ -n "$interrupted_recovery" ]]; then
+  transaction_recovery=$interrupted_recovery
 else
   recovery_daemon=
   [[ "$snapshot_present" != true ]] || recovery_daemon=$backup_dir/$backup_name
@@ -1819,11 +1802,7 @@ fi
 daemon_policy_matches "$staging_daemon" "$touch_bip" || fail_after_apply "daemon.json changed after network-policy verification"
 verified_generation=$(file_generation "$daemon_config") || fail_after_apply "failed to identify verified daemon.json generation"
 verified_action=
-if [[ "$apply_removal_pending" == true && "$bip_managed_before" == true && "$desired_bip_configured" != true ]]; then
-  verified_action=clear-removal-release-bip
-elif [[ "$apply_removal_pending" == true ]]; then
-  verified_action=clear-removal
-elif [[ "$bip_managed_before" == true && "$desired_bip_configured" != true ]]; then
+if [[ "$bip_managed_before" == true && "$desired_bip_configured" != true ]]; then
   verified_action=release-bip
 fi
 set_verified_generation "$verified_generation" "$verified_action" || fail_after_apply "failed to record verified daemon.json generation"

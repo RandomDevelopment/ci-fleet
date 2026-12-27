@@ -503,26 +503,11 @@ PY
 esac
 EOF
 
+cp "$repo_root/scripts/fixtures/systemd-inventory.sh" "$fake_bin/"
 cat >"$fake_bin/systemctl" <<'EOF'
 #!/usr/bin/env bash
 [[ -z "${FAKE_SYSTEMCTL_LOG:-}" ]] || printf '%s\n' "$*" >>"$FAKE_SYSTEMCTL_LOG"
-if [[ $1 == list-unit-files || $1 == list-units ]]; then
-  case "$1" in
-    list-unit-files)
-      printf '%s\n' "${FAKE_SYSTEMD_UNIT_FILES:-}"
-      [[ ${FAKE_SYSTEMD_UNIT_FILES_EXIT:-0} == 0 ]] || { printf 'inventory inspection failed\n' >&2; exit "$FAKE_SYSTEMD_UNIT_FILES_EXIT"; }
-      ;;
-    list-units)
-      printf '%s\n' "${FAKE_SYSTEMD_LOADED_UNITS:-}"
-      [[ ${FAKE_SYSTEMD_LOADED_UNITS_EXIT:-0} == 0 ]] || { printf 'inventory inspection failed\n' >&2; exit "$FAKE_SYSTEMD_LOADED_UNITS_EXIT"; }
-      ;;
-  esac
-  if [[ -n ${FAKE_ISOLATED_INVENTORY_ERROR:-} ]]; then printf 'inventory inspection failed\n' >&2; exit "$FAKE_ISOLATED_INVENTORY_ERROR"; fi
-  if [[ ${FAKE_ISOLATED_INVENTORY_EMPTY:-0} == 1 ]]; then [[ $1 != list-unit-files ]] || exit 1; exit 0; fi
-  printf 'ci-fleet-health.service static\nci-fleet-status-receiver.service static\n'
-  if [[ -n ${FAKE_ISOLATED_UNIT:-} && ${FAKE_ISOLATED_UNIT_KIND:-$1} == "$1" ]]; then printf '%s static\n' "$FAKE_ISOLATED_UNIT"; fi
-  exit 0
-fi
+source "$(dirname "$0")/systemd-inventory.sh"
 if [[ -n "${FAKE_FAIL_CAPACITY_STOP_ONCE:-}" && -f "$FAKE_FAIL_CAPACITY_STOP_ONCE" && "$*" == 'stop ci-fleet-capacity.service' ]]; then
   rm -f "$FAKE_FAIL_CAPACITY_STOP_ONCE"
   exit 96
@@ -1502,13 +1487,14 @@ assert value["default-address-pools"] == [{"base": "10.64.0.0/24", "size": 28}]
 PY
 policy_marker=$root/var/lib/ci-fleet/docker-network-policy/docker-network-policy.json
 python3 -c 'import json, pathlib, sys; path = pathlib.Path(sys.argv[1]); value = json.loads(path.read_text()); value["prior_present"] = "false"; path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n")' "$policy_marker"
-strict_marker_output=$tmp/strict-policy-marker.out
-set +e
-"$installer" --check "${base_args[@]}" --ref "$ref_one" >"$strict_marker_output" 2>&1
-strict_marker_status=$?
-set -e
-[[ "$strict_marker_status" == 3 ]] || fail "string prior_present marker drift returned $strict_marker_status instead of 3: $(<"$strict_marker_output")"
-grep -Fq 'DRIFT docker_network_policy' "$strict_marker_output" || fail "string prior_present marker drift was not reported: $(<"$strict_marker_output")"
+assert_policy_drift() {
+  local label=$1 output=$tmp/policy-drift.out status=0
+  "$installer" --check "${base_args[@]}" --ref "$ref_one" >"$output" 2>&1 || status=$?
+  if [[ $# == 3 ]]; then chmod "$2" "$3"; fi
+  [[ "$status" == 3 ]] || fail "$label drift returned $status instead of 3: $(<"$output")"
+  grep -Fq 'DRIFT docker_network_policy' "$output" || fail "$label drift was not reported: $(<"$output")"
+}
+assert_policy_drift 'string prior_present marker'
 python3 -c 'import json, pathlib, sys; path = pathlib.Path(sys.argv[1]); value = json.loads(path.read_text()); value["prior_present"] = False; path.write_text(json.dumps(value, indent=2, sort_keys=True) + "\n")' "$policy_marker"
 
 python3 - "$policy_marker" <<'PY'
@@ -1530,14 +1516,7 @@ PY
 
 policy_checkpoint_dir=$(dirname "$policy_marker")
 chmod 0770 "$policy_checkpoint_dir"
-untrusted_checkpoint_output=$tmp/untrusted-policy-checkpoint.out
-set +e
-"$installer" --check "${base_args[@]}" --ref "$ref_one" >"$untrusted_checkpoint_output" 2>&1
-untrusted_checkpoint_status=$?
-set -e
-chmod 0700 "$policy_checkpoint_dir"
-[[ "$untrusted_checkpoint_status" == 3 ]] || fail "group-writable policy checkpoint drift returned $untrusted_checkpoint_status instead of 3: $(<"$untrusted_checkpoint_output")"
-grep -Fq 'DRIFT docker_network_policy' "$untrusted_checkpoint_output" || fail "group-writable policy checkpoint drift was not reported: $(<"$untrusted_checkpoint_output")"
+assert_policy_drift 'group-writable policy checkpoint' 0700 "$policy_checkpoint_dir"
 
 assert_single_policy_transaction() {
   local log=$1
@@ -1579,27 +1558,14 @@ cp "$managed_marker_snapshot" "$policy_marker"
 unset FAKE_COMPOSE_LOG
 
 chmod 0660 "$daemon_config"
-untrusted_daemon_output=$tmp/untrusted-daemon-metadata.out
-set +e
-"$installer" --check "${base_args[@]}" --ref "$ref_one" >"$untrusted_daemon_output" 2>&1
-untrusted_daemon_status=$?
-set -e
-[[ "$untrusted_daemon_status" == 3 ]] || fail "group-writable daemon.json drift returned $untrusted_daemon_status instead of 3: $(<"$untrusted_daemon_output")"
-grep -Fq 'DRIFT docker_network_policy' "$untrusted_daemon_output" || fail "group-writable daemon.json drift was not reported: $(<"$untrusted_daemon_output")"
+assert_policy_drift 'group-writable daemon.json'
 cmp -s "$managed_daemon_snapshot" "$daemon_config" || fail 'daemon metadata fixture changed daemon.json bytes'
 cmp -s "$managed_marker_snapshot" "$policy_marker" || fail 'daemon metadata fixture changed the verified policy generation'
 chmod 0600 "$daemon_config"
 
 daemon_config_dir=$(dirname "$daemon_config")
 chmod 0770 "$daemon_config_dir"
-untrusted_daemon_parent_output=$tmp/untrusted-daemon-parent.out
-set +e
-"$installer" --check "${base_args[@]}" --ref "$ref_one" >"$untrusted_daemon_parent_output" 2>&1
-untrusted_daemon_parent_status=$?
-set -e
-chmod 0755 "$daemon_config_dir"
-[[ "$untrusted_daemon_parent_status" == 3 ]] || fail "group-writable daemon config parent drift returned $untrusted_daemon_parent_status instead of 3: $(<"$untrusted_daemon_parent_output")"
-grep -Fq 'DRIFT docker_network_policy' "$untrusted_daemon_parent_output" || fail "group-writable daemon config parent drift was not reported: $(<"$untrusted_daemon_parent_output")"
+assert_policy_drift 'group-writable daemon config parent' 0755 "$daemon_config_dir"
 cmp -s "$managed_daemon_snapshot" "$daemon_config" || fail 'daemon parent metadata fixture changed daemon.json bytes'
 cmp -s "$managed_marker_snapshot" "$policy_marker" || fail 'daemon parent metadata fixture changed the verified policy generation'
 [[ ${CI_FLEET_TEST_STOP_AFTER_UNTRUSTED_DAEMON_PARENT:-0} != 1 ]] || { printf 'UNTRUSTED_DAEMON_PARENT_REGRESSION_OK\n'; exit 0; }
@@ -2489,33 +2455,34 @@ cp -a "$tmp/manager-healthcheck.sh" "$manager_health"
 rm -rf "$manager_cache"
 [[ ${CI_FLEET_TEST_STOP_AFTER_BYTECODE_REPAIR:-0} != 1 ]] || { printf 'BYTECODE_REPAIR_REGRESSION_OK\n'; exit 0; }
 initial_manager=$(readlink -f "$root/opt/ci-fleet/manager/current")
-assert_uninstall_manager_rejected_without_mutation() {
-  local label=$1 expected=$2 snapshot=$tmp/uninstall-manager-$1-snapshot output=$tmp/uninstall-manager-$1.out
-  export FAKE_COMPOSE_LOG=$tmp/uninstall-manager-$1-compose.log
-  export FAKE_SYSTEMCTL_LOG=$tmp/uninstall-manager-$1-systemctl.log
-  export FAKE_MV_LOG=$tmp/uninstall-manager-$1-mv.log
+assert_rejected_without_mutation() {
+  local label=$1 expected=$2 snapshot=$tmp/$1-snapshot output=$tmp/$1.out
+  shift 2
+  export FAKE_COMPOSE_LOG=$tmp/$1-compose.log
+  export FAKE_SYSTEMCTL_LOG=$tmp/$1-systemctl.log
+  export FAKE_MV_LOG=$tmp/$1-mv.log
   : >"$FAKE_COMPOSE_LOG"
   : >"$FAKE_SYSTEMCTL_LOG"
   : >"$FAKE_MV_LOG"
   "$REAL_PYTHON3" "$repo_root/scripts/fixture_manifest.py" "$root" >"$snapshot"
-  if "$installer" --uninstall >"$output" 2>&1; then fail "invalid uninstall manager pointer was accepted: $label"; fi
-  grep -Fq "$expected" "$output" || fail "invalid uninstall manager pointer returned the wrong error: $label: $(<"$output")"
-  "$REAL_PYTHON3" "$repo_root/scripts/fixture_manifest.py" "$root" | cmp -s "$snapshot" - || fail "invalid uninstall manager pointer mutated host files: $label"
-  if grep -Eq '^(stop|build|up|down|rm|pause|unpause|kill|container-rm|image-(tag|rm))\|' "$FAKE_COMPOSE_LOG"; then fail "invalid uninstall manager pointer caused a Compose or Docker mutation: $label"; fi
-  if grep -Eq '^(enable|disable|start|stop|daemon-reload)( |$)' "$FAKE_SYSTEMCTL_LOG"; then fail "invalid uninstall manager pointer caused a systemd mutation: $label"; fi
-  [[ ! -s "$FAKE_MV_LOG" ]] || fail "invalid uninstall manager pointer replaced a link: $label"
+  if "$installer" "$@" >"$output" 2>&1; then fail "installer accepted invalid input: $label"; fi
+  grep -Fq "$expected" "$output" || fail "installer returned the wrong error: $label: $(<"$output")"
+  "$REAL_PYTHON3" "$repo_root/scripts/fixture_manifest.py" "$root" | cmp -s "$snapshot" - || fail "installer mutated host files: $label"
+  if grep -Eq '^(stop|build|up|down|rm|pause|unpause|kill|container-rm|image-(tag|rm))\|' "$FAKE_COMPOSE_LOG"; then fail "installer caused a Compose or Docker mutation: $label"; fi
+  if grep -Eq '^(enable|disable|start|stop|daemon-reload)( |$)' "$FAKE_SYSTEMCTL_LOG"; then fail "installer caused a systemd mutation: $label"; fi
+  [[ ! -s "$FAKE_MV_LOG" ]] || fail "installer replaced a link: $label"
   rm -rf "$snapshot"
   unset FAKE_COMPOSE_LOG FAKE_SYSTEMCTL_LOG FAKE_MV_LOG
 }
 ln -sfn "$root/opt/ci-fleet/manager/releases/missing" "$root/opt/ci-fleet/manager/current"
-assert_uninstall_manager_rejected_without_mutation present-dangling 'a trusted complete canonical manager release is required to uninstall the running controller'
+assert_rejected_without_mutation present-dangling 'a trusted complete canonical manager release is required to uninstall the running controller' --uninstall
 rm -f "$FAKE_DOCKER_STATE"
 rm -f "$root/opt/ci-fleet/manager/current"
 printf 'not a link\n' >"$root/opt/ci-fleet/manager/current"
-assert_uninstall_manager_rejected_without_mutation absent-file 'manager current pointer is invalid'
+assert_rejected_without_mutation absent-file 'manager current pointer is invalid' --uninstall
 rm -f "$root/opt/ci-fleet/manager/current"
 mkdir "$root/opt/ci-fleet/manager/current"
-assert_uninstall_manager_rejected_without_mutation absent-directory 'manager current pointer is invalid'
+assert_rejected_without_mutation absent-directory 'manager current pointer is invalid' --uninstall
 rmdir "$root/opt/ci-fleet/manager/current"
 ln -sfn "$root/opt/ci-fleet/manager/releases/missing" "$root/opt/ci-fleet/manager/current"
 export FAKE_ALL_RUNNER_STATE=$tmp/dangling-manager-uninstall-runner
@@ -2707,40 +2674,18 @@ expect_failure 'ROLLBACK_RESTORED' "$installer" --upgrade "${base_args[@]}" --re
 unset FAKE_FAIL_UP_ONCE
 [[ ! -e "$root/opt/ci-fleet/current" && ! -L "$root/opt/ci-fleet/current" ]] || fail 'rollback did not restore absent current state'
 pointer_checkpoint=$(find "$root/var/lib/ci-fleet/checkpoints" -mindepth 1 -maxdepth 1 -type d ! -name '.checkpoint.staging.*' -printf '%T@ %p\n' | sort -nr | awk 'NR == 1 {print $2}')
-assert_checkpoint_rejected_without_mutation() {
-  local label=$1 expected=$2 snapshot=$tmp/checkpoint-$1-snapshot output=$tmp/checkpoint-$1.out
-  export FAKE_COMPOSE_LOG=$tmp/current-checkpoint-$1-compose.log
-  export FAKE_SYSTEMCTL_LOG=$tmp/current-checkpoint-$1-systemctl.log
-  export FAKE_MV_LOG=$tmp/current-checkpoint-$1-mv.log
-  : >"$FAKE_COMPOSE_LOG"
-  : >"$FAKE_SYSTEMCTL_LOG"
-  : >"$FAKE_MV_LOG"
-  "$REAL_PYTHON3" "$repo_root/scripts/fixture_manifest.py" "$root" >"$snapshot"
-  if "$installer" --rollback >"$output" 2>&1; then
-    fail "invalid checkpoint was accepted: $label"
-  fi
-  grep -Fq "$expected" "$output" || fail "invalid checkpoint returned the wrong error: $label: $(<"$output")"
-  "$REAL_PYTHON3" "$repo_root/scripts/fixture_manifest.py" "$root" | cmp -s "$snapshot" - || fail "invalid checkpoint mutated host files: $label"
-  if grep -Eq '^(stop|build|up|down|rm|pause|unpause|kill|container-rm|image-(tag|rm))\|' "$FAKE_COMPOSE_LOG"; then
-    fail "invalid checkpoint caused a Compose or Docker mutation: $label"
-  fi
-  if grep -Eq '^(enable|disable|start|stop|daemon-reload)( |$)' "$FAKE_SYSTEMCTL_LOG"; then fail "invalid checkpoint caused a systemd mutation: $label"; fi
-  [[ ! -s "$FAKE_MV_LOG" ]] || fail "invalid checkpoint replaced a link: $label"
-  rm -rf "$snapshot"
-  unset FAKE_COMPOSE_LOG FAKE_SYSTEMCTL_LOG FAKE_MV_LOG
-}
 rm -f "$pointer_checkpoint/current-absent"
 printf '%s' '../../mode-invalid-target' >"$pointer_checkpoint/current-link"
 chmod 0644 "$pointer_checkpoint/current-link"
-assert_checkpoint_rejected_without_mutation current-mode 'checkpoint current state is invalid'
+assert_rejected_without_mutation current-mode 'checkpoint current state is invalid' --rollback
 chmod 0600 "$pointer_checkpoint/current-link"
 if [[ $(id -u) == 0 ]]; then
   chown 1 "$pointer_checkpoint/current-link"
-  assert_checkpoint_rejected_without_mutation current-owner 'checkpoint current state is invalid'
+  assert_rejected_without_mutation current-owner 'checkpoint current state is invalid' --rollback
   chown 0 "$pointer_checkpoint/current-link"
 fi
 : >"$pointer_checkpoint/current-link"
-assert_checkpoint_rejected_without_mutation current-empty 'checkpoint current state is invalid'
+assert_rejected_without_mutation current-empty 'checkpoint current state is invalid' --rollback
 python3 - "$pointer_checkpoint/current-link" <<'PY'
 import os
 import sys
@@ -2748,18 +2693,18 @@ import sys
 with open(os.fsencode(sys.argv[1]), "wb") as output:
     output.write(b"x" * 4097)
 PY
-assert_checkpoint_rejected_without_mutation current-excessive 'checkpoint current state is invalid'
+assert_rejected_without_mutation current-excessive 'checkpoint current state is invalid' --rollback
 rm -f "$pointer_checkpoint/current-link"
 mkdir "$pointer_checkpoint/current-link"
-assert_checkpoint_rejected_without_mutation current-type 'checkpoint current state is invalid'
+assert_rejected_without_mutation current-type 'checkpoint current state is invalid' --rollback
 rmdir "$pointer_checkpoint/current-link"
 : >"$pointer_checkpoint/current-absent"
 chmod 0600 "$pointer_checkpoint/current-absent"
 printf '%s' '../../both-target' >"$pointer_checkpoint/current-link"
 chmod 0600 "$pointer_checkpoint/current-link"
-assert_checkpoint_rejected_without_mutation current-both 'checkpoint current state is invalid'
+assert_rejected_without_mutation current-both 'checkpoint current state is invalid' --rollback
 rm -f "$pointer_checkpoint/current-link" "$pointer_checkpoint/current-absent"
-assert_checkpoint_rejected_without_mutation current-neither 'checkpoint current state is invalid'
+assert_rejected_without_mutation current-neither 'checkpoint current state is invalid' --rollback
 : >"$pointer_checkpoint/current-absent"
 chmod 0600 "$pointer_checkpoint/current-absent"
 [[ ${CI_FLEET_TEST_STOP_AFTER_MALFORMED_CURRENT_POINTER:-0} != 1 ]] || { printf 'MALFORMED_CURRENT_POINTER_REGRESSIONS_OK\n'; exit 0; }
@@ -2770,13 +2715,13 @@ rm -f "$fallback_checkpoint/current-link" "$fallback_checkpoint/current-absent" 
 printf '%s\n' "$authority_active_release" >"$fallback_checkpoint/fallback-release"
 chmod 0600 "$fallback_checkpoint/format-version" "$fallback_checkpoint/fallback-release"
 touch "$fallback_checkpoint/.complete"
-assert_checkpoint_rejected_without_mutation fallback-only 'checkpoint fallback release is unsupported'
+assert_rejected_without_mutation fallback-only 'checkpoint fallback release is unsupported' --rollback
 printf '%s\n' "$authority_active_release" >"$fallback_checkpoint/release-target"
 chmod 0600 "$fallback_checkpoint/release-target"
-assert_checkpoint_rejected_without_mutation release-and-fallback 'checkpoint fallback release is unsupported'
+assert_rejected_without_mutation release-and-fallback 'checkpoint fallback release is unsupported' --rollback
 rm -f "$fallback_checkpoint/fallback-release"
 printf '%s\n%s\n' "$authority_active_release" "$authority_active_release" >"$fallback_checkpoint/release-target"
-assert_checkpoint_rejected_without_mutation duplicate-release-target 'checkpoint release target is invalid'
+assert_rejected_without_mutation duplicate-release-target 'checkpoint release target is invalid' --rollback
 rm -rf "$fallback_checkpoint"
 [[ ${CI_FLEET_TEST_STOP_AFTER_FALLBACK_AUTHORITY:-0} != 1 ]] || { printf 'FALLBACK_AUTHORITY_REGRESSIONS_OK\n'; exit 0; }
 format_two_baseline=$tmp/format-two-no-target-baseline
@@ -2811,44 +2756,15 @@ if grep -Eq '^(stop|build|up|down|rm|image-(tag|rm))\|' "$FAKE_COMPOSE_LOG"; the
 rm -f "$root/opt/ci-fleet/current"
 unset FAKE_COMPOSE_LOG
 if [[ $(id -u) == 0 ]]; then
-  live_owner_snapshot=$tmp/live-current-owner-snapshot
-  export FAKE_COMPOSE_LOG=$tmp/live-current-owner-compose.log
-  export FAKE_SYSTEMCTL_LOG=$tmp/live-current-owner-systemctl.log
-  export FAKE_MV_LOG=$tmp/live-current-owner-mv.log
-  : >"$FAKE_COMPOSE_LOG"
-  : >"$FAKE_SYSTEMCTL_LOG"
-  : >"$FAKE_MV_LOG"
   ln -s ../../unavailable-owner-target "$root/opt/ci-fleet/current"
   chown -h 1 "$root/opt/ci-fleet/current"
-  "$REAL_PYTHON3" "$repo_root/scripts/fixture_manifest.py" "$root" >"$live_owner_snapshot"
-  expect_failure 'current pointer is invalid' "$installer" --upgrade "${base_args[@]}" --ref "$absent_pointer_ref"
-  "$REAL_PYTHON3" "$repo_root/scripts/fixture_manifest.py" "$root" | cmp -s "$live_owner_snapshot" - || fail 'wrong-owner live current pointer mutated host files'
-  if grep -Eq '^(stop|build|up|down|rm|pause|unpause|kill|container-rm|image-(tag|rm))\|' "$FAKE_COMPOSE_LOG"; then fail 'wrong-owner live current pointer caused a Compose or Docker mutation'; fi
-  if grep -Eq '^(enable|disable|start|stop|daemon-reload)( |$)' "$FAKE_SYSTEMCTL_LOG"; then fail 'wrong-owner live current pointer caused a systemd mutation'; fi
-  [[ ! -s "$FAKE_MV_LOG" ]] || fail 'wrong-owner live current pointer replaced a link'
+  assert_rejected_without_mutation live-current-owner 'current pointer is invalid' --upgrade "${base_args[@]}" --ref "$absent_pointer_ref"
   chown -h 0 "$root/opt/ci-fleet/current"
   rm -f "$root/opt/ci-fleet/current"
-  rm -rf "$live_owner_snapshot"
-  unset FAKE_COMPOSE_LOG FAKE_SYSTEMCTL_LOG FAKE_MV_LOG
 fi
 manager_ref=$(write_config active 5 5)
 assert_invalid_live_manager() {
-  local label=$1 snapshot=$tmp/manager-$1-snapshot output=$tmp/manager-$1.out
-  export FAKE_COMPOSE_LOG=$tmp/manager-$1-compose.log
-  export FAKE_SYSTEMCTL_LOG=$tmp/manager-$1-systemctl.log
-  export FAKE_MV_LOG=$tmp/manager-$1-mv.log
-  : >"$FAKE_COMPOSE_LOG"
-  : >"$FAKE_SYSTEMCTL_LOG"
-  : >"$FAKE_MV_LOG"
-  "$REAL_PYTHON3" "$repo_root/scripts/fixture_manifest.py" "$root" >"$snapshot"
-  if "$installer" --upgrade "${base_args[@]}" --ref "$manager_ref" >"$output" 2>&1; then fail "invalid manager pointer was accepted: $label"; fi
-  grep -Fq 'manager current pointer is invalid' "$output" || fail "invalid manager pointer returned the wrong error: $label: $(<"$output")"
-  "$REAL_PYTHON3" "$repo_root/scripts/fixture_manifest.py" "$root" | cmp -s "$snapshot" - || fail "invalid manager pointer mutated host files: $label"
-  if grep -Eq '^(stop|build|up|down|rm|pause|unpause|kill|container-rm|image-(tag|rm))\|' "$FAKE_COMPOSE_LOG"; then fail "invalid manager pointer caused a Compose or Docker mutation: $label"; fi
-  if grep -Eq '^(enable|disable|start|stop|daemon-reload)( |$)' "$FAKE_SYSTEMCTL_LOG"; then fail "invalid manager pointer caused a systemd mutation: $label"; fi
-  [[ ! -s "$FAKE_MV_LOG" ]] || fail "invalid manager pointer replaced a link: $label"
-  rm -rf "$snapshot"
-  unset FAKE_COMPOSE_LOG FAKE_SYSTEMCTL_LOG FAKE_MV_LOG
+  assert_rejected_without_mutation "manager-$1" 'manager current pointer is invalid' --upgrade "${base_args[@]}" --ref "$manager_ref"
 }
 manager_dangling_target=$root/opt/ci-fleet/manager/releases/dangling-manager
 ln -sfn "$manager_dangling_target" "$root/opt/ci-fleet/manager/current"
@@ -2909,7 +2825,7 @@ expect_success "$installer" --rollback >/dev/null
 no_release_checkpoint=$(find "$root/var/lib/ci-fleet/checkpoints" -mindepth 1 -maxdepth 1 -type d ! -name '.checkpoint.staging.*' -printf '%T@ %p\n' | sort -nr | awk 'NR == 1 {print $2}')
 printf '%s\n' "$authority_active_release" >"$no_release_checkpoint/manager-target"
 chmod 600 "$no_release_checkpoint/manager-target"
-assert_checkpoint_rejected_without_mutation checkpoint-manager 'checkpoint manager target is invalid'
+assert_rejected_without_mutation checkpoint-manager 'checkpoint manager target is invalid' --rollback
 rm -f "$no_release_checkpoint/manager-target"
 ln -sfn "$authority_active_release" "$root/opt/ci-fleet/current"
 ln -sfn "$root/opt/ci-fleet/manager/releases/$engine_ref" "$root/opt/ci-fleet/manager/current"
