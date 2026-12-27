@@ -104,6 +104,7 @@ The schema-v3 worker-controller installer is implemented as `scripts/install-wor
 - [Standard project CI entrypoint](../examples/project/scripts/ci/run.sh)
 - [Project test Dockerfile](../examples/project/Dockerfile.test)
 - [Isolated Docker Compose configuration](../examples/project/compose.ci.yaml)
+- [Isolated configuration check](../examples/configuration-ci/README.md)
 
 Examples use fictional values and are starting points. Pin reviewed actions and images before production use.
 

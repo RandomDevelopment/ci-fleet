@@ -28,6 +28,8 @@ validation_command python-compile python3 -m py_compile \
   scripts/fixture_manifest.py \
   scripts/test_fixture_manifest.py \
   scripts/test_validation_images.py \
+  scripts/test_configuration_bundle.py \
+  scripts/configuration_bundle.py \
   .github/actions/plan/plan.py \
   .github/actions/plan/compare.py \
   .github/actions/plan/test_plan.py \
