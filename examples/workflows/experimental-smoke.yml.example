@@ -1,5 +1,4 @@
-# Copy into a project as .github/workflows/ci-fleet-experimental.yml.
-# Replace CHECKOUT_COMMIT_SHA with a reviewed immutable commit SHA.
+# Copy into a trusted private project after verifying the lint shard locally.
 
 name: CI Fleet Experimental
 
@@ -16,12 +15,14 @@ concurrency:
 jobs:
   smoke:
     name: Read-only Docker smoke
-    runs-on: [self-hosted, linux, x64, ci-fleet-experimental]
-    timeout-minutes: 30
+    runs-on: docker-ci-experimental
+    timeout-minutes: 5
 
     steps:
       - name: Check out repository
-        uses: actions/checkout@CHECKOUT_COMMIT_SHA
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
-      - name: Run project CI contract
-        run: ./scripts/ci/run.sh fast
+      - name: Run one lint shard
+        run: ./scripts/ci/run.sh lint --shard 1/1

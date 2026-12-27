@@ -20,7 +20,7 @@ controller property in a separate reviewed change, only for controllers whose
 entire daemon holds disposable ordinary-CI images and default-builder cache:
 
 ```json
-"docker_storage_retention": {"exclusive_fleet_daemon": true}
+{"docker_storage_retention": {"exclusive_fleet_daemon": true}}
 ```
 
 For the multi-host example, assess each controller separately. A shared daemon
@@ -283,37 +283,19 @@ Host retirement is an explicit reviewed transition:
 
 Deleting one generic controller must not require application workflow changes. Legacy project-specific hosts should remain only until CI, promotion, and deployment no longer reference them.
 
-## Hard rules
+## Review a change
 
-- Public repositories never receive direct access to the trusted self-hosted runner pool.
-- Every project publishes `scripts/ci/plan.json` and implements `./scripts/ci/run.sh <task> --shard INDEX/TOTAL` in its own Docker-defined test environment.
-- `./scripts/ci/run.sh fast` and `full` remain aggregate developer commands; fleet scheduling expands their named tasks across available workers.
-- Every matrix job has a five-minute hard timeout, while expected test payload targets four minutes or less to reserve startup and reporting time.
-- Application workflows submit all independent jobs; infrastructure configuration alone controls worker capacity.
-- A GitHub runner group is assigned to exactly one runner pool.
-- CI runner pools and deployment host groups are separate trust roles.
-- Production deployment is manual and requires GitHub Environment approval.
-- Controller engine revisions, reusable workflows, and third-party actions are pinned to immutable commits.
-- Configuration contains logical identifiers only. Secret values, private host details, and credentials never enter Git.
-- Promoted artifacts are container image digests; production does not rebuild a different image.
+Use the [schema](fleet.schema.json) for field names and the
+[validator](scripts/validate.py) for relationships between pools, controllers
+and projects. The [policy tests](scripts/test_policy.py) include rejection cases.
 
-`fleet.schema.json` provides editor completion and structural documentation. `scripts/validate.py` is the authoritative dependency-free policy check, including cross-object relationships JSON Schema cannot express clearly.
+Check the real runner-group access separately. Keep public repositories
+off trusted workers and use dedicated hosts for deployment. Require manual
+production approval and promote the tested digest without rebuilding.
 
-## Five-minute parallelism contract
-
-Projects divide their total test-minutes into independent named tasks and deterministic shards. Forty-five test-minutes require at least nine perfectly balanced five-minute jobs in theory. In practice, projects should create additional shards targeting four minutes of test payload so checkout, image preparation, and reporting remain inside the five-minute job ceiling.
-
-```mermaid
-flowchart LR
-  P[plan.json] --> M[GitHub matrix]
-  M --> A[lint]
-  M --> B[unit 1 of 4]
-  M --> C[unit 2 of 4]
-  M --> D[integration 1 of 3]
-  M --> E[other independent shards]
-```
-
-Adding workers reduces wall-clock time only while independent shards remain queued. A genuinely indivisible test longer than five minutes must be optimized, split, or moved into an explicitly slower scheduled class outside ordinary CI.
+Size shards using measured durations. Leave time for checkout and startup.
+Move indivisible work that cannot finish within five minutes to a slower
+scheduled job. Set capacity in the pool, independent of application workflows.
 
 ## Repository map
 
@@ -326,7 +308,6 @@ Adding workers reduces wall-clock time only while independent shards remain queu
 | `scripts/test_policy.py` | Regression tests proving unsafe configurations fail closed |
 | `examples/multi-host/fleet.json` | Fictional two-project, two-location controller topology |
 | `SECURITY.md` | Secret handling and vulnerability reporting |
-| `AGENTS.md` | Non-negotiable rules for humans and coding agents |
 
 ## Public and private boundary
 

@@ -47,6 +47,27 @@ def documents():
 
 
 class SnapshotTests(unittest.TestCase):
+    def test_expiration_depends_on_source_cadence(self):
+        for name in ("controller", "jobs", "capacity"):
+            self.assertEqual(snapshot.STALE_AFTER[name], 120)
+        for name in ("reconciliation", "health"):
+            self.assertEqual(snapshot.STALE_AFTER[name], 900)
+        for name in ("installation", "configuration", "enrollment_owner_confirmation"):
+            self.assertIn(name, snapshot.SOURCE_NAMES)
+            self.assertNotIn(name, snapshot.STALE_AFTER)
+
+    def test_publisher_cli_reports_only_controlled_outcomes(self):
+        args = ["endpoint_snapshot.py", "--controller", CONTROLLER, "--observer-group", "observer"]
+        for error, status, message in ((None, 0, "endpoint_snapshot_published"),
+                                       (store.StoreError("private"), 1, "endpoint_snapshot_unavailable"),
+                                       (snapshot.SnapshotError("private"), 1, "endpoint_snapshot_unavailable")):
+            with self.subTest(error=error), patch("sys.argv", args), patch("grp.getgrnam") as lookup, \
+                    patch.object(snapshot, "publish", side_effect=error) as publish, patch("builtins.print") as output:
+                lookup.return_value.gr_gid = 123
+                self.assertEqual(snapshot.main(), status)
+                publish.assert_called_once_with(CONTROLLER, observer_gid=123)
+                output.assert_called_once_with(message)
+
     def build(self, docs=None, errors=None, **kwargs):
         return snapshot.build_snapshot(CONTROLLER, docs or documents(), errors or {}, now=kwargs.pop("now", NOW), **kwargs)
 

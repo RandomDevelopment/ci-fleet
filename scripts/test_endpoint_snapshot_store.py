@@ -259,6 +259,7 @@ class SnapshotStoreTests(unittest.TestCase):
                 self.assertEqual(self.read(), {"recovered": True})
 
     def test_quota_and_payload_bounds_preserve_incumbent(self) -> None:
+        self.assertEqual(store.MAX_ENDPOINT_BYTES, 64 << 10)
         self.publish({"old": True})
         self.assert_error("too_large", self.publish, {"large": "x" * store.MAX_ENDPOINT_BYTES})
         self.assertEqual(self.read(), {"old": True})

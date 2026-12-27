@@ -41,6 +41,19 @@ def usage():
 
 
 class StorageTests(unittest.TestCase):
+    def test_failed_cleanup_never_waits_for_the_observer_to_finish(self):
+        with patch.object(sys, "argv", ["cleanup", "--apply", "--instance", "fixture"]), \
+                patch.dict(os.environ, {"CI_FLEET_ENDPOINT_UI_ENABLED": "1"}), \
+                patch.object(cleanup, "docker_containers", side_effect=OSError("offline")), \
+                patch.object(cleanup, "Thread") as writer:
+            with self.assertRaisesRegex(OSError, "offline"):
+                cleanup.main()
+            self.assertTrue(writer.call_args.kwargs["daemon"])
+            self.assertIs(writer.call_args.kwargs["target"], cleanup.save_cleanup_diagnostics)
+            self.assertEqual(set(writer.call_args.kwargs["args"][1]), {"cleanup_failed"})
+            writer.return_value.start.assert_called_once()
+            writer.return_value.join.assert_called_once_with(0.1)
+
     def test_cleanup_diagnostic_file_retains_occurrences_without_arbitrary_payloads(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -243,6 +256,8 @@ class StorageTests(unittest.TestCase):
             ({"RepoTags": [], "RepoDigests": ["example@" + IMAGE]}, set(), {"example@" + IMAGE}, "installed-or-checkpoint-release"),
             ({"Labels": {cleanup.PREFIX + "retention": "keep"}}, set(), set(), "explicit-keep"),
             ({"Created": NOW - 30}, set(), set(), "recent-or-unknown-age"),
+            ({"Created": NOW - 7 * 86400 + 1}, set(), set(), "recent-or-unknown-age"),
+            ({"Created": NOW - 7 * 86400}, set(), set(), "eligible"),
             ({"Created": None}, set(), set(), "recent-or-unknown-age"),
             ({"Created": NOW + 1}, set(), set(), "recent-or-unknown-age"),
         ]:
@@ -278,9 +293,14 @@ class StorageTests(unittest.TestCase):
     def test_maintenance_reclaims_then_restores_upgrade_headroom(self):
         output, mutations = self.run_storage(disk=[81, 81, 76, 64])
         self.assertEqual(mutations[0].args, ("image", "rm", "--no-prune", "--", "example:old"))
-        self.assertEqual(mutations[1].args, ("builder", "prune", "--all", "--force", "--filter", "until=168h", "--keep-storage", str(cleanup.CACHE_KEEP_BYTES)))
+        self.assertEqual(mutations[1].args, ("builder", "prune", "--all", "--force", "--filter", "until=168h", "--keep-storage", str(10 * 1024**3)))
         self.assertIn("after=64%", output)
         self.assertNotIn("headroom-insufficient", output)
+
+    def test_retention_starts_at_seventy_and_stops_at_sixty_five(self):
+        _, mutations = self.run_storage(disk=[70, 66, 65, 65])
+        self.assertEqual([call.args[:2] for call in mutations], [("image", "rm")])
+        self.assertLessEqual(mutations[0].kwargs["timeout"], 120)
 
     def test_completed_cache_prune_does_not_claim_reclamation(self):
         # Engine may successfully do nothing because of its cache reserve or
@@ -318,7 +338,7 @@ class StorageTests(unittest.TestCase):
         accounting["Images"] = [image(identity="sha256:" + f"{index:064x}", RepoTags=[]) for index in range(60)]
         accounting["BuildCache"] = [cache(LastUsedAt="invalid")]
         _, mutations = self.run_storage(accounting=accounting, disk=[81] * 100)
-        self.assertEqual(len(mutations), cleanup.MAX_IMAGES)
+        self.assertEqual(len(mutations), 50)
         self.assertTrue(all(call.args[0] == "image" for call in mutations))
 
     def test_classic_builder_parents_do_not_abort_leaf_and_cache_reclamation(self):

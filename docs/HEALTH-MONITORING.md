@@ -12,17 +12,8 @@ sudo cat /var/lib/ci-fleet/health/latest.json
 
 Exit codes are `0` for healthy or intentional maintenance, `1` for warning, and `2` for unhealthy. The JSON schema is versioned and the latest result is replaced atomically. It contains controller identity, desired lifecycle state, status, timestamp, and redacted check results only.
 
-The check covers:
-
-- root and Docker filesystem space and inodes;
-- available memory, swap use, per-CPU load, and OOM evidence from the last 24 hours;
-- Docker availability, controller state/restarts, and configured versus effective capacity;
-- configured/used/free Docker subnet headroom and legacy networks, without exposing addresses;
-- inactive, unhealthy, restarting, and stale fleet-labelled resources, including week-old build cache;
-- cleanup, drift, health, and update services/timers;
-- failed package state, pending reboot, and clock synchronization;
-- an optional host-local backup check;
-- optional authenticated outbound status delivery.
+See the [health evaluator](../scripts/health.py) for the current checks
+and the [health tests](../scripts/test_health.py) for expected outcomes.
 
 Portable managed-image proof failures make direct admitted cleanup accounting
 fail closed. The inherited health stale-resource helper returns zero counts when
@@ -41,26 +32,11 @@ boundary. Verify live GitHub admission separately with the
 [runner-group observer](RUNNER-GROUP-ADMISSION.md). Use successful listener
 polls, capacity and job records separately when diagnosing progress.
 
-Docker network inspection is read-only. Healthy headroom is reported when free
-subnets remain above the reviewed reserve, low water and legacy/nonconforming
-networks are warnings, and exhaustion is critical. A malformed policy or failed
-Docker network listing/inspection is critical rather than falsely healthy.
-When policy parsing succeeds during an inspection outage, the local snapshot
-retains the configured subnet count and reserve without inventing usage counts.
-Status reports include aggregate configured, used, free, and legacy counts only
-after a successful measurement; otherwise they omit the optional network field.
-
-Before each scale-up, a controller with rendered network policy values reads the
-effective Docker default pools and current network allocations. It starts no more
-runners than the remaining subnet slots can support after reserving the reviewed
-low-water count and every current runner's declared network budget. This may
-conservatively count a current runner's allocated network twice, but cannot admit
-work based on a subnet that runner still needs. Failed or malformed Docker
-inspection blocks new runners without stopping in-flight jobs. The gate does not
-remove networks, cancel jobs, or change capacity in desired state.
-
-Frequent orphan reconciliation and consumer-label migrations remain later issue
-#81 work. Cleanup stays label-scoped and never uses blind Docker prune.
+When network inspection fails, treat usage as unknown. The
+[headroom check](../controller/network_headroom_test.go) blocks new
+runners while existing jobs continue. Inspect the reserve and remaining
+subnets before raising capacity. The [maintenance policy](HOST-MAINTENANCE.md#network-reclamation)
+also covers empty, unlabeled networks inside managed pools.
 
 ## Disk admission
 
@@ -193,32 +169,14 @@ incomplete evidence without an alert. Exit 0 means no alert with all
 monitored signals available. Inspect `unknown` even when an alert fired.
 Missing data never confirms recovery.
 
-- Three terminal listener failures or three observed Docker restarts within
-  ten minutes trigger separate alerts. Restart counts use the increase for
-  one container generation. Replacement or a decreasing counter starts a
-  new baseline. Missing reads between comparable counts leave the increase
-  intact. The existing health restart check uses the lifetime count.
-- Compare configured and effective maxima on active workers. For a matching
-  route, subtract current runners from the smaller of the effective maximum
-  and the network limit. The network limit is free subnets minus the reserve,
-  divided by subnets per runner and rounded down. Without a configured
-  network policy only the runner limit applies. A reserve alert means the
-  free count cannot cover one runner above reserve. Slots estimate room for
-  new runners. They cannot prove that GitHub offered work.
-- A network or storage cleanup deferral in the last ten minutes calls for
-  checking [maintenance guards](HOST-MAINTENANCE.md). An isolated deferral
-  may be intentional. First and last occurrence cannot establish frequency.
-- A queue stall requires ten overlapping minutes of the same eligible
-  unassigned queued job and spare capacity, with no observed assignment
-  on that route. Reports deduplicate repository, run, attempt and job ID.
-  A changed source commit or creation time restarts the window. An assignment
-  interrupts the window once per distinct job. Other queued jobs retain
-  their ages. Worker, poll, status and job evidence must be at most two
-  minutes old. Disk admission
-  must be ready within 75 seconds. The oldest current job, poll, controller
-  or disk observation bounds the end of the window. Collecting a saved
-  measurement again cannot advance its time. Gaps over two minutes, stale or incomplete
-  reads and unknown routing break continuity. Zero runners at idle is normal.
+Use the [evaluator](../scripts/reliability.py) for alert thresholds and
+[admission tests](../scripts/test_observe_admission.py) for timing cases.
+Compare restarts within one container generation. Spare capacity alone
+cannot prove GitHub offered a job. A queue stall needs continuous evidence
+of an eligible, unassigned job and available capacity on the same route.
+Inspect gaps, stale samples and changes of revision before acting.
+Check [maintenance guards](HOST-MAINTENANCE.md) for a cleanup deferral.
+An isolated deferral may be intentional.
 
 After separate approval, have the external monitor deduplicate by private
 target and alert code, route only the aggregate report to the approved

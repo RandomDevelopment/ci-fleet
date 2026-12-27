@@ -79,8 +79,15 @@ func TestRunnerAPTConfigurationIsOptionalAndCopyFailurePreventsStart(t *testing.
 				w.Header().Set("Content-Type", "application/json")
 				switch {
 				case strings.HasSuffix(r.URL.Path, "/containers/create"):
+					body, err := io.ReadAll(r.Body)
+					if err != nil {
+						t.Error(err)
+					}
+					if bytes.Contains(body, []byte("controller-only-key")) {
+						t.Error("controller credential reached the runner creation request")
+					}
 					var payload struct{ Env []string }
-					if err := json.NewDecoder(r.Body).Decode(&payload); err != nil {
+					if err := json.Unmarshal(body, &payload); err != nil {
 						t.Error(err)
 					}
 					environment := strings.Join(payload.Env, "\n")
@@ -136,6 +143,7 @@ func TestRunnerAPTConfigurationIsOptionalAndCopyFailurePreventsStart(t *testing.
 			defer cancel()
 			scaler := &Scaler{dockerClient: docker, scalesetClient: fixtureJitClient{}, runners: newRunnerState(),
 				logger: slog.New(slog.DiscardHandler), config: Config{APTHTTPProxy: test.proxy}}
+			scaler.config.GitHubApp.PrivateKey = "controller-only-key"
 			_, err = scaler.startRunner(ctx)
 			if (err != nil) != test.failCopy || copied != (test.proxy != "") || started == test.failCopy || removed != test.failCopy {
 				t.Errorf("runner setup failed: copied=%v started=%v removed=%v error=%v", copied, started, removed, err)

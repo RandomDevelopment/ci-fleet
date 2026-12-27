@@ -136,6 +136,9 @@ class LocalEvidenceTests(unittest.TestCase):
         if os.getuid() != 0:
             self.skipTest("signer and protected recovery fixtures require root")
         subprocess.run(command, check=True, capture_output=True)
+        issued = output.read_bytes()
+        self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
+        self.assertEqual(output.read_bytes(), issued)
         output.replace(self.root / (COMMIT + ".json")); self.check()
         report = self.payload["result"].copy(); report["profile"] = "quick"
         (run_dir / "result.json").write_text(json.dumps(report))

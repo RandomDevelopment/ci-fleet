@@ -305,12 +305,18 @@ class DesiredStateTests(unittest.TestCase):
         with self.assertRaisesRegex(DesiredStateError, "must be an object"):
             self.render(value)
 
-    def test_private_address_pool_exception_in_engine_guides(self):
-        for path in (ROOT / "AGENTS.md", ROOT / "README.md", ROOT / "docs/DESIRED-STATE.md"):
-            with self.subTest(path=path):
-                text = path.read_text(encoding="utf-8")
-                self.assertIn("default_address_pools[].base", text)
-                self.assertIn("host addresses", text.lower())
+    def test_private_address_pool_does_not_allow_host_inventory(self):
+        value = config()
+        policy = value["controllers"]["example-ci-01"]["docker_network_policy"]
+        policy["default_address_pools"][0]["base"] = "10.64.0.0/24"
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "fleet.json"
+            path.write_text(json.dumps(value))
+            self.assertEqual(load_and_validate_config(path), value)
+            policy["host_address"] = "10.64.0.2"
+            path.write_text(json.dumps(value))
+            with self.assertRaisesRegex(DesiredStateError, "host-local infrastructure details are forbidden"):
+                load_and_validate_config(path)
 
     def test_docker_network_policy_requires_capacity_for_reserve(self) -> None:
         value = config()

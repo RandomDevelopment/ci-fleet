@@ -25,6 +25,53 @@ INSTALLER = SCRIPTS / "install-worker-controller.sh"
 
 
 class TestInstallerRejection(unittest.TestCase):
+    def test_installation_requires_pinned_configuration_and_noninteractive_fetch(self):
+        source = INSTALLER.read_text()
+        functions = source[source.index("validate_common_arguments() {"):source.index("\n}", source.index("resolve_config() {")) + 2]
+        fixture = functions + r"""
+die() { echo "$*" >&2; exit 1; }
+is_git_checkout() { return 1; }
+git() {
+    if [[ " $* " == *" fetch "* ]]; then
+        [[ ${GIT_TERMINAL_PROMPT:-} == 0 && ${!#} == "$config_ref" ]] || exit 2
+        return 1
+    fi
+}
+config_repo=$1 config_ref=$2 controller_id=example host_config_arg='' config_identity_arg='' temporary=.
+validate_common_arguments
+resolve_config
+"""
+        valid = "a" * 40
+        for repo, revision, message in (
+                ("example/config", "main", "full lowercase commit SHA"),
+                ("example/config", valid[:12], "full lowercase commit SHA"),
+                ("example/config", valid.upper(), "full lowercase commit SHA"),
+                ("https://example.invalid/config", valid, "URL or embedded credentials"),
+                ("user@example.invalid:config", valid, "URL or embedded credentials"),
+                ("example/config", valid, "configuration fetch failed")):
+            with self.subTest(repo=repo, revision=revision), tempfile.TemporaryDirectory() as root:
+                result = subprocess.run(["bash", "-eu", "-c", fixture, "fixture", repo, revision],
+                                        cwd=root, capture_output=True, text=True, env={"PATH": "/usr/bin:/bin"})
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(message, result.stderr)
+
+    def test_missing_install_tools_are_reported_before_daemon_access(self):
+        source = INSTALLER.read_text()
+        function = source[source.index("require_commands() {"):source.index("\n}", source.index("require_commands() {")) + 2]
+        fixture = function + r"""
+die() { echo "$*" >&2; exit 1; }
+command() { [[ $1 == -v && $2 != "$missing" ]]; }
+root_path() { echo "$1"; }
+docker() { return 1; }
+missing=$1 mode=install
+require_commands
+"""
+        for command in ("python3", "tar", "install", "flock", "systemctl", "git", "docker"):
+            with self.subTest(command=command):
+                result = subprocess.run(["bash", "-eu", "-c", fixture, "fixture", command], capture_output=True, text=True)
+                self.assertEqual(result.returncode, 1)
+                self.assertIn(f"{command} is required", result.stderr)
+
     def test_shared_preparation_cannot_report_early_rejection(self):
         content = INSTALLER.read_text()
         prefix = content.split("while (($#)); do", 1)[0]

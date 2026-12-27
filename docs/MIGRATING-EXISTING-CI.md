@@ -51,66 +51,36 @@ and [host maintenance](HOST-MAINTENANCE.md).
 
 Do not move a whole workflow merely because one job is read-only. Split mixed workflows so each job receives only the permissions and runner access it requires.
 
-## Step 3: Move runtimes into project containers
+## Steps 3 to 5. Prepare the project
 
-Create or adapt the project's test image so the runner host no longer supplies the language runtime or dependencies.
+Move the project's runtime and test dependencies into its image. Implement
+the [project contract](PROJECT-STANDARD.md) and verify both aggregates and
+all direct shards locally. Compare runtime measurements and test simultaneous
+shards before sharing a host.
 
-The runner host should not determine whether a project needs Node 22, PHP 8.4, PostgreSQL 16, or a future runtime. Those versions belong to the project.
+## Step 6. Add an opt-in experimental workflow
 
-## Step 4: Add the task plan and standard adapter
-
-Add:
-
-```text
-scripts/ci/plan.json
-scripts/ci/run.sh <task> --shard INDEX/TOTAL
-scripts/ci/run.sh fast
-scripts/ci/run.sh full
-```
-
-Inventory the existing suite by test-minutes, then divide it into independently runnable tasks and deterministic shards. Begin with measured or conservative estimates. Each shard SHOULD target no more than four minutes of test payload and MUST run inside a five-minute job timeout.
-
-The aggregate `fast` and `full` commands may call existing scripts. Fleet workflows expand `plan.json` and execute individual task shards so additional workers reduce wall-clock time.
-
-Do not split solely by test count when durations differ materially. Use historical timing data as it becomes available and rebalance shards that repeatedly approach the ceiling.
-
-## Step 5: Eliminate shared-host collisions
-
-Before using a shared host:
-
-- remove fixed `container_name` values;
-- remove fixed host port bindings;
-- use service DNS on internal Compose networks;
-- derive the Compose project name from the workflow run, attempt, task, and shard;
-- make caches explicitly namespaced;
-- ensure cleanup targets only the current run.
-
-## Step 6: Add an opt-in experimental workflow
-
-The first workflow MUST:
-
-- use `workflow_dispatch` only;
-- use the experimental runner label;
-- declare `permissions: contents: read`;
-- set a timeout;
-- run one non-destructive task shard inside the five-minute ceiling;
-- leave the existing required workflow unchanged.
-
-See [the experimental example](../examples/workflows/experimental-smoke.yml.example).
+Keep required CI running. Adapt the [experimental workflow](../examples/workflows/experimental-smoke.yml.example)
+to a harmless shard that already passes locally. Confirm the selected label
+reaches only the approved experimental group. Dispatch manually on a reviewed
+revision in the trusted private repository.
 
 ## Step 7: Parallel validation
 
-Run both paths on the same commits and compare:
+For each successful pair on the same commit, save both complete GitHub
+Actions jobs responses for the selected attempts. Combine paginated
+`jobs` arrays and keep the original `total_count`. From the fleet checkout,
+check the [parallel workflow](../examples/workflows/parallel-ci.yml.example)
+against the project's plan at that revision.
 
-- pass/fail results;
-- generated artifacts;
-- total test-minutes, matrix job count, shard balance, and wall-clock duration;
-- any shard approaching or exceeding the five-minute ceiling;
-- CPU, memory, disk, and cache growth;
-- containers, networks, volumes, and workspaces remaining afterward;
-- behavior after cancellation and forced failure.
+```bash
+python3 .github/actions/plan/compare.py /project/scripts/ci/plan.json old.json parallel.json
+```
 
-Differences require explanation before cutover.
+Compare the reported job minutes and execution span with queue time, worker
+load and resource growth. Review artifacts and failures separately. Check
+for leftover resources after success, cancellation and forced failure.
+Keep the old path until you can explain every difference.
 
 ## Step 8: Cut over read-only checks
 
@@ -139,12 +109,5 @@ Successful migration of read-only CI does not authorize moving privileged jobs.
 
 Every migration pull request MUST state exactly how to restore the previous workflow and runner selection. Until retirement, rollback should require changing only workflow routing, not rebuilding a host.
 
-## Engine and configuration validation migration
-
-The [local validation contract](LOCAL-VALIDATION.md) governs replacement of
-engine and configuration hosted validation. It leaves application fleet jobs
-and their five-minute task contract unchanged. Preserve independent review,
-current required checks and recovery until complete local parity and deliberate
-policy cutover pass. Optional hosted convenience is separate from a policy
-requiring hosted success. Record template adoption and live-host acceptance
-separately from engine implementation.
+Engine and configuration validation follow their own
+[cutover gates](LOCAL-VALIDATION.md#cutover-gates).
