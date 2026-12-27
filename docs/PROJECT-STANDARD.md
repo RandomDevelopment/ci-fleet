@@ -47,9 +47,10 @@ python3 -I /trusted/ci-fleet/.github/actions/plan/plan.py --plan scripts/ci/plan
 ```
 
 The job checker enforces a literal timeout of 1 to 5 minutes on jobs that
-run steps. Keep the full five minutes on task-matrix jobs. The checker
-rejects `strategy.max-parallel`, ambiguous field names and expressions that
-select job or strategy keys. A matrix value can still come from the planner.
+run steps. Keep the full five minutes on task-matrix jobs. Use literal ASCII
+names for workflow fields, job IDs, job fields and strategy fields. The
+checker rejects duplicate names even when their case differs. It also
+rejects `strategy.max-parallel`. A matrix value can still come from the planner.
 
 Job-level `uses` accepts a local path such as `./.github/workflows/test.yml`
 or an external workflow pinned to a full, nonzero lowercase commit SHA.

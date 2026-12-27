@@ -21,10 +21,11 @@ def fields(node, path: str) -> dict:
         raise ValueError(f"{path} must be a mapping")
     result = {}
     for key, value in node.value:
-        if (not isinstance(key, yaml.ScalarNode) or key.tag not in ("tag:yaml.org,2002:str", "tag:yaml.org,2002:bool")
-                or not key.value or "${{" in key.value or key.value == "<<"):
-            raise ValueError(f"{path} requires literal keys")
-        name = key.value.casefold()
+        if (not isinstance(key, yaml.ScalarNode)
+                or key.tag not in ("tag:yaml.org,2002:str", "tag:yaml.org,2002:bool")
+                or not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_-]*", key.value)):
+            raise ValueError(f"{path} requires literal ASCII keys")
+        name = key.value.lower()
         if name in result:
             raise ValueError(f"{path} has duplicate or ambiguous keys")
         result[name] = value
@@ -40,8 +41,6 @@ def check_workflow(source: str | bytes) -> None:
     if not jobs:
         raise ValueError("expected at least one job")
     for name, node in jobs.items():
-        if not re.fullmatch(r"[a-z_][a-z0-9_-]*", name):
-            raise ValueError("invalid job ID")
         job = fields(node, name)
         if "strategy" in job and "max-parallel" in fields(job["strategy"], f"{name}.strategy"):
             raise ValueError(f"{name}: omit strategy.max-parallel so the pool controls concurrency")
