@@ -262,10 +262,10 @@ secure_directory() {
 reject_other_role_state() {
   local unit runner_unit path output loaded_unit inventory_status
   local -a controller_units=(ci-fleet-health.service ci-fleet-health.timer ci-fleet-reconcile.service ci-fleet-reconcile.timer ci-fleet-cleanup.service ci-fleet-cleanup.timer ci-fleet-drift.service ci-fleet-drift.timer ci-fleet-capacity.service ci-fleet-capacity.timer actions.runner.service)
-  for path in "$(root_path /opt/ci-fleet-tester)" "$(root_path /etc/ci-fleet-tester)" "$(root_path /var/lib/ci-fleet-tester)" "$systemd_root"/ci-fleet-tester*; do
+  for path in "$root/opt/ci-fleet-tester" "$root/etc/ci-fleet-tester" "$root/var/lib/ci-fleet-tester" "$systemd_root"/ci-fleet-tester*; do
     [[ ! -e "$path" && ! -L "$path" ]] || die 'tester host state is present'
   done
-  for path in "$systemd_root/ci-fleet-status-receiver.service" "$(root_path /etc/ci-fleet-status)" "$(root_path /var/lib/ci-fleet-status)" "$(root_path /opt/ci-fleet-status)" "$(root_path /var/lib/ci-fleet-status-installer)"; do
+  for path in "$systemd_root/ci-fleet-status-receiver.service" "$root/etc/ci-fleet-status" "$root/var/lib/ci-fleet-status" "$root/opt/ci-fleet-status" "$root/var/lib/ci-fleet-status-installer"; do
     [[ ! -e "$path" && ! -L "$path" ]] || die 'status receiver state is present'
   done
   for unit in "${controller_units[@]}"; do
@@ -277,7 +277,7 @@ reject_other_role_state() {
     [[ -n "$runner_unit" ]] && die 'ordinary GitHub Actions runner service is present'
   done
   shopt -u nullglob
-  for path in "$(root_path /etc/ci-fleet/ci-fleet.env)" "$(root_path /etc/ci-fleet/host.env)" "$(root_path /etc/ci-fleet/secrets)" "$(root_path /opt/ci-fleet/current)" "$(root_path /var/lib/ci-fleet/install-state.json)"; do
+  for path in "$root/etc/ci-fleet/ci-fleet.env" "$root/etc/ci-fleet/host.env" "$root/etc/ci-fleet/secrets" "$root/opt/ci-fleet/current" "$root/var/lib/ci-fleet/install-state.json"; do
     [[ ! -e "$path" && ! -L "$path" ]] || die 'ordinary CI controller or runner state is present'
   done
   inventory_status=0
