@@ -112,6 +112,7 @@ cp "$repo_root/engine-capabilities.json" "$root/reviewed/engine-capabilities.jso
 build_managed_images() { [[ ${build_available:-true} == true ]] || return 1; printf 'build\n' >>"$root/rebuild.log"; image_present=true; }
 note() { printf '%s\n' "$*" >>"$root/rebuild-notes.log"; }
 for legacy_manifest in missing disabled; do
+  : >"$root/rebuild-notes.log"
   if [[ $legacy_manifest == missing ]]; then release=$root/absent; else release=$root/legacy; fi
   if rebuild_checkpoint_images "$release" fixture-env 2>/dev/null; then exit 1; fi
   [[ ! -e "$root/rebuild.log" ]]

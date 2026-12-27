@@ -216,6 +216,10 @@ case "${1:-}" in
     fi
     ;;
   ps)
+    if [[ "$*" == *'name=^/ci-fleet-controller-1$'* ]]; then
+      if [[ -f "$state" || -n "$stopped_state" && -f "$stopped_state" ]]; then echo "$controller_id"; fi
+      exit 0
+    fi
     [[ -z "${FAKE_DOCKER_PS_LOG:-}" ]] || printf '%s\n' "$*" >>"$FAKE_DOCKER_PS_LOG"
     if [[ "$*" == *'--all'* && -n "${FAKE_ALL_RUNNER_STATE:-}" && -f "$FAKE_ALL_RUNNER_STATE" ]]; then
       printf 'managed-runner-all-state\n'
@@ -3569,10 +3573,17 @@ format_marker=$checkpoint_path/format-version
 [[ -f "$image_ids_file" && $(stat -c %a "$image_ids_file") == 600 && $(wc -l <"$image_ids_file") == 2 ]] || fail 'checkpoint image map is not exactly one mode-0600 two-ID file'
 grep -Fxq "CI_FLEET_RUNNER_IMAGE_ID=$prior_runner_image_id" "$image_ids_file" || fail 'checkpoint omitted the prior runner image ID'
 grep -Fxq "CI_FLEET_CONTROLLER_IMAGE_ID=$prior_controller_image_id" "$image_ids_file" || fail 'checkpoint omitted the prior controller image ID'
-runner_tag_line=$(grep -n -m1 "^image-tag|$prior_runner_image_id|$FAKE_RUNNER_IMAGE$" "$FAKE_COMPOSE_LOG" | cut -d: -f1 || true)
-controller_tag_line=$(grep -n -m1 "^image-tag|$prior_controller_image_id|$FAKE_CONTROLLER_IMAGE$" "$FAKE_COMPOSE_LOG" | cut -d: -f1 || true)
-rollback_up_line=$(grep -n '^up|' "$FAKE_COMPOSE_LOG" | tail -n1 | cut -d: -f1 || true)
-[[ -n "$runner_tag_line" && -n "$controller_tag_line" && -n "$rollback_up_line" && "$runner_tag_line" -lt "$rollback_up_line" && "$controller_tag_line" -lt "$rollback_up_line" ]] || fail 'rollback started the prior controller before restoring both image tags'
+awk -F'|' -v runner="$prior_runner_image_id" -v controller="$prior_controller_image_id" \
+  -v runner_tag="$FAKE_RUNNER_IMAGE" -v controller_tag="$FAKE_CONTROLLER_IMAGE" '
+  $1 == "image-tag" && $3 == runner_tag { runner_ready = ($2 == runner) }
+  $1 == "image-tag" && $3 == controller_tag { controller_ready = ($2 == controller) }
+  $1 == "up" {
+    starts++
+    if (starts == 2 && runner_ready && controller_ready) restored = 1
+    runner_ready = controller_ready = 0
+  }
+  END { exit !(starts == 2 && restored) }
+' "$FAKE_COMPOSE_LOG" || fail 'rollback did not restore both image tags between candidate and rollback startup'
 [[ ${CI_FLEET_TEST_STOP_AFTER_RESTARTABLE_TAG_BUILD:-0} != 1 ]] || { printf 'RESTARTABLE_TAG_BUILD_REGRESSION_OK\n'; exit 0; }
 printf 'CI_FLEET_RUNNER_IMAGE_ID=invalid\nCI_FLEET_CONTROLLER_IMAGE_ID=%s\n' "$prior_controller_image_id" >"$image_ids_file"
 : >"$FAKE_COMPOSE_LOG"
@@ -3707,13 +3718,18 @@ export FAKE_FAIL_KILL_ONCE=$tmp/fail-kill-once
 expect_failure 'failed to signal the paused controller' "$installer" --upgrade "${base_args[@]}" --ref "$ref_two"
 unset FAKE_FAIL_KILL_ONCE
 [[ ! -f "$FAKE_PAUSED_STATE" && -f "$FAKE_DOCKER_STATE" ]] || fail 'failed drain left the prior controller paused'
-export FAKE_RUNNER_STATE=$tmp/managed-runner-active
-: >"$FAKE_RUNNER_STATE"
+export FAKE_RUNNER_STATE_ONCE=$tmp/managed-runner-active FAKE_COMPOSE_LOG=$tmp/active-drain.log
+: >"$FAKE_RUNNER_STATE_ONCE"
 export FAKE_FAIL_UP_ONCE=$tmp/fail-up-once
 : >"$FAKE_FAIL_UP_ONCE"
 expect_failure 'ROLLBACK_RESTORED' "$installer" --upgrade "${base_args[@]}" --ref "$ref_two"
-[[ ! -f "$FAKE_RUNNER_STATE" ]] || fail 'upgrade did not drain the active runner before activation'
-unset FAKE_RUNNER_STATE
+awk -F'|' '
+  $1 == "pause" { paused = 1 }
+  $1 == "runner-draining" && paused { observed = 1 }
+  $1 == "kill" || $1 == "up" { exit !observed }
+  END { if (!observed) exit 1 }
+' "$FAKE_COMPOSE_LOG" || fail 'upgrade did not observe the active runner after pause and before shutdown'
+unset FAKE_RUNNER_STATE_ONCE FAKE_COMPOSE_LOG
 unset FAKE_FAIL_UP_ONCE
 grep -Fq 'CI_FLEET_MAX_RUNNERS=1' "$root/etc/ci-fleet/ci-fleet.env" || fail 'failed activation did not restore capacity one'
 [[ $(readlink -f "$root/opt/ci-fleet/manager/current") == "$prior_manager" ]] || fail 'failed activation did not restore the prior manager release'
@@ -4011,6 +4027,7 @@ export FAKE_FAIL_CAPACITY_STOP_ONCE=$tmp/fail-capacity-stop-once
 : >"$FAKE_FAIL_CAPACITY_STOP_ONCE"
 expect_failure 'ROLLBACK_RESTORED' "$installer" --upgrade "${base_args[@]}" --ref "$legacy_ref"
 unset FAKE_FAIL_CAPACITY_STOP_ONCE
+: >"$FAKE_SYSTEMCTL_LOG"
 expect_success "$installer" --upgrade "${base_args[@]}" --ref "$legacy_ref" >/dev/null
 grep -Fxq 'stop ci-fleet-capacity.service' "$FAKE_SYSTEMCTL_LOG" || fail 'legacy upgrade did not stop the in-flight capacity service'
 unset FAKE_SYSTEMCTL_LOG
