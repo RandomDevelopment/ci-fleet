@@ -120,6 +120,7 @@ PY
 }
 
 save_reconcile_state() {
+  [[ "$no_op" == false ]] || return 0
   local status=${1:-} desired_commit=${2:-} applied_commit=${3:-} health=${4:-} message=${5:-} mark_success=${6:-false}
   local transaction_phase=${7:-} failure_reason=${8:-} strict=${9:-false} transaction_outcome=${10:-} write_status=0
   local pending_health_commit=${11:-}
@@ -211,7 +212,7 @@ if not isinstance(value, dict) or any(value.get(key) != item for key, item in ex
 }
 
 finalize_rollback_state() {
-  local health=$1 message=$2
+  local health=$1 message=$2 restored_config_ref=$3
   if save_reconcile_state 'rolled_back' "$desired_commit" "$restored_config_ref" "$health" "$message" false '' '' true; then
     return 0
   fi
@@ -432,6 +433,7 @@ PY
 }
 
 save_lkg() {
+  [[ "$no_op" == false ]] || return 0
   local commit=$1 replace=${2:-false}
   install -d -m 0700 "$lkg_dir" || return 1
   python3 - "$lkg_dir/metadata.json" "$installed_config_repo" "$commit" "$installed_controller" "$replace" <<'PY' 2>/dev/null
@@ -691,7 +693,6 @@ if [[ "$desired_commit" == "$installed_config_ref" && -z "$explicit_ref" ]]; the
   note "NO_CHANGE desired=${desired_commit}"
   if [[ "$no_op" == true ]]; then
     note "NO_OP would run drift check"
-    save_reconcile_state 'converged' "$desired_commit" "$installed_config_ref" 'healthy' 'no change, converged'
     exit 0
   fi
 
@@ -766,7 +767,6 @@ fi
 
 if [[ "$no_op" == true ]]; then
   note "NO_OP would reconcile to ${desired_commit}"
-  save_reconcile_state 'pending' "$desired_commit" "$installed_config_ref" 'healthy' "would reconcile to ${desired_commit}"
   exit 0
 fi
 
@@ -854,7 +854,7 @@ PY
       rollback_health_status=$(run_health_check "$temp_dir/health.json")
       verify_explicit_rollback_health "$rollback_health_status" \
         || die 'drained rollback health unverified' "$desired_commit" "$restored_config_ref" "$rollback_health_status"
-      finalize_rollback_state "$rollback_health_status" "final health ${health_status} for ${health_desired_state} rejected for applied state ${installed_controller_state}; rolled back to ${restored_config_ref}" || exit 2
+      finalize_rollback_state "$rollback_health_status" "final health ${health_status} for ${health_desired_state} rejected for applied state ${installed_controller_state}; rolled back to ${restored_config_ref}" "$restored_config_ref" || exit 2
       note "ROLLBACK_OK controller=${installed_controller} restored=${restored_config_ref}"
       exit 3
       ;;
@@ -895,7 +895,7 @@ PY
       verify_explicit_rollback_health "$rollback_health_status" \
         || die 'drained rollback health unverified' "$desired_commit" "$restored_config_ref" "$rollback_health_status"
       [[ "$rollback_health_status" == maintenance || "$rollback_health_status" == warning ]] || die 'LKG persistence failed; rollback health unverified'
-      finalize_rollback_state "$rollback_health_status" 'LKG persistence failed; restored drained baseline' || exit 2
+      finalize_rollback_state "$rollback_health_status" 'LKG persistence failed; restored drained baseline' "$restored_config_ref" || exit 2
     fi
     exit 3
   fi
@@ -921,7 +921,7 @@ else
   if [[ "$upgrade_status" == 20 && "$outcome" == rollback_verified ]]; then
     health_status=$(run_health_check "$temp_dir/health.json")
     verify_explicit_rollback_health "$health_status" || die 'installer drained rollback readback unverified'
-    save_reconcile_state 'rolled_back' "$desired_commit" "$installed_config_ref" "$health_status" "reconcile failed; installer verified rollback to ${installed_config_ref}"
+    finalize_rollback_state "$health_status" "reconcile failed; installer verified rollback to ${installed_config_ref}" "$installed_config_ref" || exit 2
     note "ROLLBACK_OK controller=${installed_controller} restored=${installed_config_ref}"
     exit 3
   fi
