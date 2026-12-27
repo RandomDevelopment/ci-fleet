@@ -39,6 +39,7 @@ TASKS = [
     ('image-lifecycle', ['python3', 'scripts/test_portable_image_lifecycle.py'], False),
     ('apt-cache', ['python3', 'scripts/test_apt_cache.py'], False),
     ('config-approval', ['python3', 'scripts/test_config_approval.py'], False),
+    ('delivery-policy', ['python3', 'scripts/test_delivery_policy.py'], False),
     ('local-validation', ['python3', 'scripts/test_local_validation.py'], True),
     ('validation-executor', ['python3', 'scripts/test_local_validation_executor.py'], True),
     ('cleanup-networks', ['python3', 'scripts/test_cleanup_networks.py'], False),
