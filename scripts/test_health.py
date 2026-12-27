@@ -1131,9 +1131,22 @@ class HealthTests(unittest.TestCase):
                 self.assertEqual(health._send_status(values, report, now=1_000, nonce="b" * 32, opener=lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError())), 1)
                 self.assertEqual(health._send_status(values, report, now=1_000, nonce="c" * 32, opener=lambda *_args, **_kwargs: (_ for _ in ()).throw(health.http.client.BadStatusLine("bad"))), 1)
                 self.assertEqual(report, original)
-                self.assertEqual(health._send_status({"CI_FLEET_HEALTH_STATUS_URL": "http://unsafe.invalid"}, report), 1)
-                self.assertEqual(health._send_status({"CI_FLEET_HEALTH_STATUS_URL": "https://[bad/v1/status"}, report), 1)
-                self.assertEqual(health._send_status({"CI_FLEET_HEALTH_STATUS_URL": "https://status.example.invalid:bad/v1/status"}, report), 1)
+                for url in (
+                    "http://status.example.invalid/v1/status",
+                    "https:///v1/status",
+                    "https://status.example.invalid/v1/status/",
+                    "https://user@status.example.invalid/v1/status",
+                    "https://:fixture@status.example.invalid/v1/status",
+                    "https://status.example.invalid/v1/status?debug=1",
+                    "https://status.example.invalid/v1/status#fragment",
+                    "https://[bad/v1/status",
+                    "https://status.example.invalid:bad/v1/status",
+                ):
+                    with self.subTest(url=url):
+                        rejected = Mock(return_value=Response())
+                        invalid = {**values, "CI_FLEET_HEALTH_STATUS_URL": url}
+                        self.assertEqual(health._send_status(invalid, report, opener=rejected), 1)
+                        rejected.assert_not_called()
                 legacy = {"CI_FLEET_HEALTH_HEARTBEAT_URL": "https://legacy.invalid"}
                 self.assertEqual(health._send_status(legacy, report), 0)
                 self.assertEqual(health._send_heartbeat(legacy, report, opener=opener), 0)
