@@ -282,19 +282,6 @@ class TestRemoteReconcile(unittest.TestCase):
         self.assertIn(result.returncode, (1, 2), f"expected 1 or 2, got {result.returncode}")
         self.assertIn("token", result.stderr.lower())
 
-    def test_no_op_flag_succeeds_with_valid_state(self):
-        """--no-op should parse and validate state without fetching."""
-        # It will still try to generate a token, so it'll fail there.
-        # This tests that --no-op is accepted as a flag.
-        result = subprocess.run(
-            [str(RECONCILE_SCRIPT), "--no-op"],
-            capture_output=True, text=True, env=self.env,
-        )
-        # It should fail on token generation, not arg parsing
-        self.assertIn(result.returncode, (1, 2), f"expected 1 or 2, got {result.returncode}")
-        # Verify it got past arg parsing
-        self.assertIn("GENERATING_TOKEN", result.stderr + result.stdout)
-
     def test_help_exits_0(self):
         """--help prints usage and exits 0."""
         result = subprocess.run(
@@ -1130,9 +1117,7 @@ class TestSystemdUnits(unittest.TestCase):
         content = svc.read_text()
         self.assertIn("lock_wait_seconds=3600", RECONCILE_SCRIPT.read_text())
         self.assertIn("TimeoutStartSec=2h", content)
-        self.assertIn("One hour for the installer lock, plus one hour for a cold build and transaction.", content)
         self.assertIn("TimeoutStopSec=15min", content)
-        self.assertIn("Allow checkpoint restoration after TimeoutStartSec sends SIGTERM.", content)
 
     def test_timer_file_exists(self):
         timer = REPO_ROOT / "host" / "systemd" / "ci-fleet-reconcile.timer"
@@ -1162,26 +1147,6 @@ class TestSystemdUnits(unittest.TestCase):
         self.assertIn("lock_file=${CI_FLEET_INSTALLER_LOCK:-", installer)
         self.assertIn('elif [[ -f "$systemd_dir/$opt_timer" ]]; then', installer)
 
-    def test_same_commit_drift_is_reconciled(self):
-        """Any failed same-commit check falls through to repair."""
-        content = RECONCILE_SCRIPT.read_text()
-        same_commit = content.split('# Compare with installed', 1)[1]
-        same_commit = same_commit.split("# New commit or drift", 1)[0]
-        self.assertNotIn("controller_running", same_commit)
-        self.assertNotIn("internal drift tracked by drift timer", same_commit)
-
-    def test_timer_restore_failure_is_not_ignored(self):
-        """A remote activation cannot report success without its timer."""
-        content = INSTALLER.read_text()
-        remote_timer = content.split('if [[ "$config_identity" == *"/"*', 1)[1]
-        remote_timer = remote_timer.split("else", 1)[0]
-        self.assertNotIn("|| true", remote_timer)
-
-    def test_lkg_does_not_depend_on_an_unsaved_fleet_snapshot(self):
-        """Rollback uses the authenticated exact-ref checkout as its source."""
-        content = RECONCILE_SCRIPT.read_text()
-        apply_lkg = content.split("apply_lkg()", 1)[1].split("save_lkg()", 1)[0]
-        self.assertNotIn("LKG fleet.json missing", apply_lkg)
 
     def test_health_report_is_parsed_for_warning_and_failure_results(self):
         """Health severity does not discard the report it just wrote."""

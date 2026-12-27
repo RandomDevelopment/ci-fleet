@@ -66,12 +66,6 @@ class FakeResponse(io.BytesIO):
     def geturl(self) -> str:
         return self._url
 
-    def __enter__(self) -> FakeResponse:
-        return self
-
-    def __exit__(self, *_args: object) -> None:
-        self.close()
-
 
 def runner_archive() -> bytes:
     output = io.BytesIO()
@@ -130,72 +124,37 @@ class ReleaseTests(unittest.TestCase):
 
 
 class DownloadTests(unittest.TestCase):
-    def test_downloads_valid_archive_and_calculates_sha256(self) -> None:
-        data = runner_archive()
-        selected_asset = updater.Asset(
-            architecture="x64",
-            name="actions-runner-linux-x64-2.337.0.tar.gz",
-            url=updater.expected_asset_url("2.337.0", "x64"),
-            size=len(data),
+    def download(self, data, architecture="x64", *, extra_size=0, content_length=None):
+        asset = updater.Asset(
+            architecture=architecture,
+            name=f"actions-runner-linux-{architecture}-2.337.0.tar.gz",
+            url=updater.expected_asset_url("2.337.0", architecture),
+            size=len(data) + extra_size,
         )
 
         def opener(_request: object, **_kwargs: object) -> FakeResponse:
-            return FakeResponse(data, selected_asset.url, content_length=len(data))
+            return FakeResponse(data, asset.url, content_length=content_length)
 
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            digest = updater.download_and_hash(
-                selected_asset,
-                Path(temporary_directory) / selected_asset.name,
-                opener=opener,
-            )
+        with tempfile.TemporaryDirectory() as directory:
+            return updater.download_and_hash(asset, Path(directory) / asset.name, opener=opener)
 
+    def test_downloads_valid_archive_and_calculates_sha256(self) -> None:
+        data = runner_archive()
+        digest = self.download(data, content_length=len(data))
         self.assertEqual(digest, hashlib.sha256(data).hexdigest())
 
     def test_rejects_download_size_mismatch(self) -> None:
-        data = runner_archive()
-        selected_asset = updater.Asset(
-            architecture="x64",
-            name="actions-runner-linux-x64-2.337.0.tar.gz",
-            url=updater.expected_asset_url("2.337.0", "x64"),
-            size=len(data) + 1,
-        )
-
-        def opener(_request: object, **_kwargs: object) -> FakeResponse:
-            return FakeResponse(data, selected_asset.url)
-
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            with self.assertRaisesRegex(updater.UpdateError, "size does not match"):
-                updater.download_and_hash(
-                    selected_asset,
-                    Path(temporary_directory) / selected_asset.name,
-                    opener=opener,
-                )
+        with self.assertRaisesRegex(updater.UpdateError, "size does not match"):
+            self.download(runner_archive(), extra_size=1)
 
     def test_rejects_malformed_archive(self) -> None:
-        data = b"not a tar archive"
-        selected_asset = updater.Asset(
-            architecture="arm64",
-            name="actions-runner-linux-arm64-2.337.0.tar.gz",
-            url=updater.expected_asset_url("2.337.0", "arm64"),
-            size=len(data),
-        )
-
-        def opener(_request: object, **_kwargs: object) -> FakeResponse:
-            return FakeResponse(data, selected_asset.url)
-
-        with tempfile.TemporaryDirectory() as temporary_directory:
-            with self.assertRaisesRegex(updater.UpdateError, "valid gzip-compressed tar"):
-                updater.download_and_hash(
-                    selected_asset,
-                    Path(temporary_directory) / selected_asset.name,
-                    opener=opener,
-                )
+        with self.assertRaisesRegex(updater.UpdateError, "valid gzip-compressed tar"):
+            self.download(b"not a tar archive", "arm64")
 
 
 class ReplacementTests(unittest.TestCase):
     def setUp(self) -> None:
-        self.temporary_directory = tempfile.TemporaryDirectory()
-        self.root = Path(self.temporary_directory.name)
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory()))
         (self.root / "runner").mkdir()
         (self.root / "deploy").mkdir()
         (self.root / "runner" / "Dockerfile").write_text(DOCKERFILE)
@@ -204,8 +163,6 @@ class ReplacementTests(unittest.TestCase):
         (self.root / "docs/MANAGED-IMAGES.md").write_text("| Actions Runner 2.336.0 | hashes | release |\n")
         self.checksums = {"x64": "c" * 64, "arm64": "d" * 64}
 
-    def tearDown(self) -> None:
-        self.temporary_directory.cleanup()
 
     def test_updates_all_four_pins(self) -> None:
         result = updater.update_repository(self.root, selected_release(), self.checksums)

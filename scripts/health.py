@@ -1179,6 +1179,10 @@ def _send_status(
         headers=sign_headers(report["controller"]["id"], body, key, timestamp=generated_at, nonce=nonce or secrets.token_hex(16)),
         method="POST",
     )
+    return _post(request, opener)
+
+
+def _post(request: urllib.request.Request, opener: Callable[..., Any] | None) -> int:
     try:
         transport = opener or urllib.request.build_opener(_NoRedirect).open
         with transport(request, timeout=10) as response:
@@ -1216,12 +1220,7 @@ def _send_heartbeat(
         except OSError:
             return 2
     request = urllib.request.Request(url, data=json.dumps(report).encode(), headers=headers, method="POST")
-    try:
-        transport = opener or urllib.request.build_opener(_NoRedirect).open
-        with transport(request, timeout=10) as response:
-            return 0 if 200 <= response.status < 300 else 1
-    except (OSError, ValueError, http.client.HTTPException):
-        return 1
+    return _post(request, opener)
 
 
 def _local(args: argparse.Namespace) -> int:

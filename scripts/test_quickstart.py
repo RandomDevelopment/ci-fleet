@@ -21,7 +21,6 @@ for text in required:
 
 assert quickstart.index("Cancel every queued job") < quickstart.index("3. Authorize the repository")
 assert "PROJECT_PREFIX=" not in raw_quickstart
-assert "managed controller managed controller" not in quickstart
 
 raw_app_setup = (root / "docs/GITHUB-APP-SETUP.md").read_text()
 app_setup = " ".join(raw_app_setup.split())

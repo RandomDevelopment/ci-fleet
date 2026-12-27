@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"syscall"
 	"testing"
@@ -172,13 +173,8 @@ func TestDockerSocketProxyCancelledMutationRetainsMaintenanceLock(t *testing.T) 
 				created.Store(true)
 				io.WriteString(w, `{"Id":"created"}`)
 			}))
-			t.Cleanup(func() {
-				select {
-				case <-finish:
-				default:
-					close(finish)
-				}
-			})
+			release := sync.OnceFunc(func() { close(finish) })
+			t.Cleanup(release)
 			ctx, cancel := context.WithCancel(context.Background())
 			request, _ := http.NewRequestWithContext(ctx, http.MethodPost, "http://docker"+route, strings.NewReader(`{"Image":"example"}`))
 			responseDone := make(chan error, 1)
@@ -214,18 +210,8 @@ func TestDockerSocketProxyCancelledMutationRetainsMaintenanceLock(t *testing.T) 
 			if err := syscall.Flock(int(cleanupLock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); !errors.Is(err, syscall.EWOULDBLOCK) {
 				t.Fatalf("cancelled mutation released its shared lock early: %v", err)
 			}
-			close(finish)
-			deadline := time.Now().Add(2 * time.Second)
-			for {
-				err = syscall.Flock(int(cleanupLock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-				if err == nil {
-					break
-				}
-				if !errors.Is(err, syscall.EWOULDBLOCK) || time.Now().After(deadline) {
-					t.Fatalf("completed mutation retained its lock: %v", err)
-				}
-				time.Sleep(time.Millisecond)
-			}
+			release()
+			waitForCleanupLock(t, cleanupLock)
 			// Cleanup's final membership check can only run after daemon registration.
 			if !created.Load() || proxyMarkerCount(t, fixture) != 0 {
 				t.Fatal("cleanup could delete before the cancelled mutation registered its container")
@@ -243,13 +229,8 @@ func TestDockerSocketProxyDisconnectedResponseDrainsDaemon(t *testing.T) {
 		<-finish
 		io.WriteString(w, `{"Id":"registered-after-disconnect"}`)
 	}))
-	t.Cleanup(func() {
-		select {
-		case <-finish:
-		default:
-			close(finish)
-		}
-	})
+	release := sync.OnceFunc(func() { close(finish) })
+	t.Cleanup(release)
 	response, err := fixture.client.Post("http://docker/containers/create", "application/json", strings.NewReader(`{}`))
 	if err != nil {
 		t.Fatal(err)
@@ -263,18 +244,8 @@ func TestDockerSocketProxyDisconnectedResponseDrainsDaemon(t *testing.T) {
 	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); !errors.Is(err, syscall.EWOULDBLOCK) {
 		t.Fatalf("downstream response close released the daemon gate: %v", err)
 	}
-	close(finish)
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
-		if err == nil {
-			break
-		}
-		if !errors.Is(err, syscall.EWOULDBLOCK) || time.Now().After(deadline) {
-			t.Fatalf("daemon response was not drained: %v", err)
-		}
-		time.Sleep(time.Millisecond)
-	}
+	release()
+	waitForCleanupLock(t, lock)
 	if proxyMarkerCount(t, fixture) != 0 {
 		t.Fatal("complete daemon response retained a marker")
 	}
@@ -571,5 +542,20 @@ func TestDockerSocketProxyUploadIsCompleteBeforeDispatch(t *testing.T) {
 			}
 			waitForProxyMarkerCleanup(t, fixture)
 		})
+	}
+}
+
+func waitForCleanupLock(t *testing.T, lock *os.File) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			break
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) || time.Now().After(deadline) {
+			t.Fatalf("cleanup lock still held: %v", err)
+		}
+		time.Sleep(time.Millisecond)
 	}
 }

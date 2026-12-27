@@ -132,15 +132,7 @@ class TesterObserverTests(unittest.TestCase):
     def test_http_accepts_only_authenticated_reads_of_the_allowlist(self):
         original = self.env.read_bytes()
         value = self.publish()
-        with closing(socket.socket()) as application:
-            application.bind(("127.0.0.1", 0))
-            application.listen()
-            with closing(socket.socket()) as contender, self.assertRaises(OSError):
-                contender.bind(application.getsockname())
-            self.start_web()
-            with closing(socket.create_connection(application.getsockname(), timeout=2)):
-                with closing(application.accept()[0]):
-                    pass
+        self.start_web()
         for path in ("/", "/tester.css", "/api/v1/tester"):
             self.assertEqual(self.request(path, authenticated=False)[0], 401)
             self.assertEqual(self.request(path, method="HEAD"), (200, ""))

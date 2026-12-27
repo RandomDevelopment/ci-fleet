@@ -15,8 +15,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	dockerclient "github.com/docker/docker/client"
 )
 
 func TestCleanupRestoresHeadroomFromEmptyUnlabeledJobNetworks(t *testing.T) {
@@ -110,13 +108,8 @@ func TestCleanupRestoresHeadroomFromEmptyUnlabeledJobNetworks(t *testing.T) {
 		}
 	}))
 	defer server.Close()
-	docker, err := dockerclient.NewClientWithOpts(
-		dockerclient.WithHost("tcp://"+server.Listener.Addr().String()),
-		dockerclient.WithHTTPClient(server.Client()), dockerclient.WithVersion("1.48"),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
+	docker := testDockerClient(t, server, "tcp://"+server.Listener.Addr().String())
+	defer docker.Close()
 	scaler := &Scaler{dockerClient: docker, config: Config{MaxRunners: 6, DockerNetworksPerRunner: 1, DockerNetworkReserveSubnets: 2}}
 	if slots, err := scaler.availableNetworkRunnerSlots(context.Background()); err != nil || slots != 0 {
 		t.Fatalf("filled pool returned %d runner slots and error %v, want zero", slots, err)
@@ -209,14 +202,8 @@ func TestLowDockerNetworkHeadroomStopsRunnerCreation(t *testing.T) {
 	}))
 	defer server.Close()
 
-	docker, err := dockerclient.NewClientWithOpts(
-		dockerclient.WithHost("tcp://"+server.Listener.Addr().String()),
-		dockerclient.WithHTTPClient(server.Client()),
-		dockerclient.WithVersion("1.48"),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
+	docker := testDockerClient(t, server, "tcp://"+server.Listener.Addr().String())
+	defer docker.Close()
 
 	scaler := &Scaler{
 		runners:      newRunnerState(),
@@ -259,14 +246,8 @@ func TestOverlappingDockerAddressPoolsAreRejected(t *testing.T) {
 	}))
 	defer server.Close()
 
-	docker, err := dockerclient.NewClientWithOpts(
-		dockerclient.WithHost("tcp://"+server.Listener.Addr().String()),
-		dockerclient.WithHTTPClient(server.Client()),
-		dockerclient.WithVersion("1.48"),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
+	docker := testDockerClient(t, server, "tcp://"+server.Listener.Addr().String())
+	defer docker.Close()
 	scaler := &Scaler{dockerClient: docker, config: Config{MaxRunners: 3, DockerNetworksPerRunner: 1}}
 	if _, err := scaler.availableNetworkRunnerSlots(context.Background()); err == nil {
 		t.Fatal("overlapping Docker address pools must fail closed")
@@ -300,14 +281,8 @@ func TestMalformedDockerNetworkInventoryStopsRunnerCreation(t *testing.T) {
 			}))
 			defer server.Close()
 
-			docker, err := dockerclient.NewClientWithOpts(
-				dockerclient.WithHost("tcp://"+server.Listener.Addr().String()),
-				dockerclient.WithHTTPClient(server.Client()),
-				dockerclient.WithVersion("1.48"),
-			)
-			if err != nil {
-				t.Fatal(err)
-			}
+			docker := testDockerClient(t, server, "tcp://"+server.Listener.Addr().String())
+			defer docker.Close()
 			scaler := &Scaler{
 				runners:      newRunnerState(),
 				dockerClient: docker,
@@ -353,14 +328,8 @@ func TestAddresslessAndIPv6OnlyDockerNetworksAreAccepted(t *testing.T) {
 			}))
 			defer server.Close()
 
-			docker, err := dockerclient.NewClientWithOpts(
-				dockerclient.WithHost("tcp://"+server.Listener.Addr().String()),
-				dockerclient.WithHTTPClient(server.Client()),
-				dockerclient.WithVersion("1.48"),
-			)
-			if err != nil {
-				t.Fatal(err)
-			}
+			docker := testDockerClient(t, server, "tcp://"+server.Listener.Addr().String())
+			defer docker.Close()
 			scaler := &Scaler{dockerClient: docker, config: Config{MaxRunners: 100, DockerNetworksPerRunner: 1, DockerNetworkReserveSubnets: 1}}
 			slots, err := scaler.availableNetworkRunnerSlots(context.Background())
 			if err != nil {
@@ -407,14 +376,8 @@ func TestDockerNetworkInspectionHasBoundedDeadlineAndRecovers(t *testing.T) {
 			}))
 			defer server.Close()
 
-			docker, err := dockerclient.NewClientWithOpts(
-				dockerclient.WithHost("tcp://"+server.Listener.Addr().String()),
-				dockerclient.WithHTTPClient(server.Client()),
-				dockerclient.WithVersion("1.48"),
-			)
-			if err != nil {
-				t.Fatal(err)
-			}
+			docker := testDockerClient(t, server, "tcp://"+server.Listener.Addr().String())
+			defer docker.Close()
 			scaler := &Scaler{
 				runners:      newRunnerState(),
 				dockerClient: docker,

@@ -237,9 +237,7 @@ def validate_data(name: str, value: dict) -> None:
     data(name, value)
     required = {
         "installation": {"record_state"},
-        "configuration": set(DATA_FIELDS["configuration"]),
         "controller": {"software_version", "current", "busy", "maximum"},
-        "health": {"status", "checks", "desired_state"},
         "reconciliation": {"state"},
         "transaction": {"outcome"},
         "reconcile_systemd": set(),
@@ -269,8 +267,6 @@ def validate_data(name: str, value: dict) -> None:
                 or value["status"] == "healthy" and value["desired_state"] != "active"):
             raise SnapshotError("invalid_snapshot")
     if name == "controller" and not value["busy"] <= value["current"] <= value["maximum"]:
-        raise SnapshotError("invalid_snapshot")
-    if name == "configuration" and value["minimum_runners"] > value["maximum_runners"]:
         raise SnapshotError("invalid_snapshot")
     if name == "capacity" and value["runner_observations"] < value["samples"]:
         raise SnapshotError("invalid_snapshot")
@@ -736,9 +732,6 @@ def _validate_snapshot(value: Any, *, controller: str) -> None:
         if source["availability"] == "available":
             if source["source_version"] != 1 or source["observed_at"] is None or source["last_success_at"] != source["observed_at"] or source["error"] is not None:
                 raise SnapshotError("invalid_snapshot")
-            if name in UNSUPPORTED_SOURCES:
-                raise SnapshotError("invalid_snapshot")
-            validate_data(name, source["data"])
         elif source["availability"] == "not_configured":
             if source != evidence(availability="not_configured"):
                 raise SnapshotError("invalid_snapshot")

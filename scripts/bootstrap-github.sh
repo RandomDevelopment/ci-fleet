@@ -585,7 +585,6 @@ if matches: print(matches[0]['id'])
 PY
 }
 group_id=$(discover_group) || die 'runner group discovery is incomplete or malformed'
-created_group=false
 if [[ -z $group_id ]]; then
   [[ $mode != check ]] || die 'runner group is missing'
   payload=$temporary/group-create.json

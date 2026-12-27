@@ -12,7 +12,6 @@ from unittest.mock import patch
 import endpoint_snapshot as snapshot
 import health
 from test_health import healthy_snapshot
-import endpoint_snapshot_sources as sources
 import endpoint_snapshot_store as store
 
 CONTROLLER = "example-ci-01"

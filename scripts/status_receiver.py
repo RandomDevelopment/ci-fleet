@@ -226,14 +226,11 @@ class StatusReceiver:
             total_key, part_key = ("total_bytes", "available_bytes") if name == "memory" else ("total_bytes", "used_bytes")
             if not exact(value, {total_key, part_key}) or not integer(value[total_key]) or not integer(value[part_key]) or value[part_key] > value[total_key]:
                 raise StatusError(400, "invalid_report")
-        for group, keys in (("disk", {"total_bytes", "used_bytes"}), ("inodes", {"total", "used"})):
+        for group, total_key, used_key in (("disk", "total_bytes", "used_bytes"), ("inodes", "total", "used")):
             if not exact(metrics[group], {"root", "docker"}):
                 raise StatusError(400, "invalid_report")
-            total_key, used_key = tuple(keys)
-            if total_key.startswith("used"):
-                total_key, used_key = used_key, total_key
             for value in metrics[group].values():
-                if not exact(value, keys) or not integer(value[total_key]) or not integer(value[used_key]) or value[used_key] > value[total_key]:
+                if not exact(value, {total_key, used_key}) or not integer(value[total_key]) or not integer(value[used_key]) or value[used_key] > value[total_key]:
                     raise StatusError(400, "invalid_report")
         load = metrics["load"]
         if not exact(load, {"one", "five", "fifteen"}) or not all(number(value) for value in load.values()):
@@ -255,13 +252,8 @@ class StatusReceiver:
             raise StatusError(401, "read_authentication_failed")
 
     def latest(self, controller: str, read_token: str) -> dict[str, Any] | None:
-        self._authorize_read(read_token)
-        with self._write_lock, closing(self._connect()) as connection, connection:
-            self._expire(connection, int(self._clock()))
-            row = connection.execute(
-                "SELECT payload FROM reports WHERE controller=? ORDER BY generated_at DESC LIMIT 1", (controller,)
-            ).fetchone()
-        return json.loads(row[0]) if row else None
+        history = self.history(controller, read_token, limit=1)
+        return history[0] if history else None
 
     def history(self, controller: str, read_token: str, limit: int | None = None) -> list[dict[str, Any]]:
         self._authorize_read(read_token)
@@ -274,14 +266,7 @@ class StatusReceiver:
         return [json.loads(row[0]) for row in rows]
 
     def latest_and_history(self, controller: str, read_token: str) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
-        self._authorize_read(read_token)
-        with self._write_lock, closing(self._connect()) as connection, connection:
-            self._expire(connection, int(self._clock()))
-            rows = connection.execute(
-                "SELECT payload FROM reports WHERE controller = ? ORDER BY generated_at DESC LIMIT ?",
-                (controller, self.history_limit),
-            ).fetchall()
-        history = [json.loads(row[0]) for row in rows]
+        history = self.history(controller, read_token)
         return (history[0] if history else None), history
 
     def list_latest(self, read_token: str) -> list[dict[str, Any]]:

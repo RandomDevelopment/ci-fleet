@@ -23,8 +23,8 @@ CONTROLLER_CONFIG, RUNNER_CONFIG, CONTROLLER_ROOT, RUNNER_ROOT = (
 )
 
 
-def functions(*names):
-    return "\n".join(re.search(r"^" + name + r"\(\) \{.*?^\}", SOURCE, re.M | re.S).group() for name in names)
+def functions(*names, source=SOURCE):
+    return "\n".join(re.search(r"^" + name + r"\(\) \{.*?^\}", source, re.M | re.S).group() for name in names)
 
 
 class LifecycleTests(unittest.TestCase):
@@ -723,13 +723,12 @@ log_json() {{ :; }}
 
     def test_cross_ref_fixture_activates_the_captured_runtime_before_relabeling_sources(self):
         fixture = (ROOT / "scripts/test-install-worker-controller.sh").read_text()
-        activate = re.search(r"^activate_cross_ref_incumbent\(\) \{.*?^\}", fixture, re.M | re.S).group()
-        write = re.search(r"^write_config\(\) \{.*?^\}", fixture, re.M | re.S).group()
+        setup = functions("write_config", "save_image_state", "activate_cross_ref_incumbent", source=fixture)
         fake_docker = re.search(r'^cat >"\$fake_bin/docker" <<\'EOF\'\n(.*?)^EOF$', fixture, re.M | re.S).group(1)
         self.assertEqual(len(re.findall(r"^activate_cross_ref_incumbent$", fixture, re.M)), 2)
         self.shell(("current_runtime_release", "runtime_release_for_environment", "capture_current_pointer",
                     "capture_legacy_image_ids", "load_checkpoint_images", "make_checkpoint",
-                    "portable_managed_images", "validate_candidate_config_commit"), write + "\n" + activate + r"""
+                    "portable_managed_images", "validate_candidate_config_commit"), setup + r"""
 root=$temporary/host
 tmp=$temporary
 install_root=$root/opt/ci-fleet
@@ -1427,24 +1426,44 @@ write_config active 1 1 {'b' * 40}
                 self.assertNotEqual(result.returncode, 0, result.stdout)
                 self.assertIn("capability evidence", result.stderr)
 
-    def test_installed_fixture_fetches_synthetic_engines_without_network(self):
+    def engine_fetch_fixture(self, root, source):
         fixture = (ROOT / "scripts/test-install-worker-controller.sh").read_text()
         wrapper = re.search(r"""cat >"\$fake_bin/git" <<'EOF'\n(.*?)\nEOF""", fixture, re.S).group(1)
         real_git = shutil.which("git")
         self.assertIsNotNone(real_git)
         canonical = "https://github.com/RandomDevelopment/ci-fleet.git"
+        environment = os.environ | {"REAL_GIT": real_git, "FAKE_ENGINE_GIT_SOURCE": str(source),
+            "GIT_ALLOW_PROTOCOL": "file", "GIT_CONFIG_GLOBAL": os.devnull,
+            "GIT_CONFIG_NOSYSTEM": "1", "GIT_NO_REPLACE_OBJECTS": "1",
+            "GIT_OPTIONAL_LOCKS": "0", "PYTHONDONTWRITEBYTECODE": "1"}
+
+        def git(repository, *arguments, executable=real_git, **updates):
+            return subprocess.run([str(executable), "-C", str(repository), *arguments],
+                                  capture_output=True, text=True, cwd=root, env=environment | updates)
+
+        wrapper_path = root / "git"
+        wrapper_path.write_text(wrapper + "\n")
+        wrapper_path.chmod(0o700)
+
+        def check_fetch(checkout, depth, selected):
+            arguments = ("fetch", "-q", "--depth=" + str(depth), "origin", selected)
+            # The unwrapped fallback cannot contact GitHub in this offline regression.
+            self.assertNotEqual(git(checkout, *arguments).returncode, 0)
+            result = git(checkout, *arguments, executable=wrapper_path)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(git(checkout, "rev-parse", "FETCH_HEAD").stdout.strip(), selected)
+            self.assertEqual(git(checkout, "config", "--get", "remote.origin.url").stdout.strip(), canonical)
+            self.assertEqual(git(checkout, *arguments, executable=wrapper_path, FAKE_FAIL_GIT_FETCH="1").returncode, 90)
+            return arguments
+
+        return canonical, git, wrapper_path, check_fetch
+
+    def test_installed_fixture_fetches_synthetic_engines_without_network(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             source = root / "engine source with spaces"
             source.mkdir()
-            environment = os.environ | {"REAL_GIT": real_git, "FAKE_ENGINE_GIT_SOURCE": str(source),
-                "GIT_ALLOW_PROTOCOL": "file", "GIT_CONFIG_GLOBAL": os.devnull,
-                "GIT_CONFIG_NOSYSTEM": "1", "GIT_NO_REPLACE_OBJECTS": "1",
-                "GIT_OPTIONAL_LOCKS": "0", "PYTHONDONTWRITEBYTECODE": "1"}
-
-            def git(repository, *arguments, executable=real_git, **updates):
-                return subprocess.run([str(executable), "-C", str(repository), *arguments],
-                                      capture_output=True, text=True, cwd=root, env=environment | updates)
+            canonical, git, wrapper_path, check_fetch = self.engine_fetch_fixture(root, source)
 
             for arguments in (("init", "-q"), ("config", "user.name", "fixture"),
                               ("config", "user.email", "fixture@example.invalid")):
@@ -1456,22 +1475,12 @@ write_config active 1 1 {'b' * 40}
                 self.assertEqual(git(source, "add", "engine").returncode, 0)
                 self.assertEqual(git(source, "commit", "-qm", "test: " + value).returncode, 0)
             selected = git(source, "rev-parse", "HEAD").stdout.strip()
-            wrapper_path = root / "git"
-            wrapper_path.write_text(wrapper + "\n")
-            wrapper_path.chmod(0o700)
             for depth in (1, 2):
                 checkout = root / ("fetch-" + str(depth))
                 checkout.mkdir()
                 self.assertEqual(git(checkout, "init", "-q").returncode, 0)
                 self.assertEqual(git(checkout, "remote", "add", "origin", canonical).returncode, 0)
-                arguments = ("fetch", "-q", "--depth=" + str(depth), "origin", selected)
-                # The unwrapped fallback cannot contact GitHub in this offline regression.
-                self.assertNotEqual(git(checkout, *arguments).returncode, 0)
-                result = git(checkout, *arguments, executable=wrapper_path)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertEqual(git(checkout, "rev-parse", "FETCH_HEAD").stdout.strip(), selected)
-                self.assertEqual(git(checkout, "config", "--get", "remote.origin.url").stdout.strip(), canonical)
-                self.assertEqual(git(checkout, *arguments, executable=wrapper_path, FAKE_FAIL_GIT_FETCH="1").returncode, 90)
+                arguments = check_fetch(checkout, depth, selected)
                 self.assertNotEqual(git(checkout, *arguments, executable=wrapper_path,
                                         FAKE_ENGINE_GIT_SOURCE="").returncode, 0)
                 self.assertNotEqual(git(checkout, "fetch", "-q", "origin", "0" * 40,
@@ -1482,14 +1491,12 @@ write_config active 1 1 {'b' * 40}
     def test_historical_fixture_inputs_remain_fetchable_after_synthetic_transport(self):
         fixture = (ROOT / "scripts/test-install-worker-controller.sh").read_text()
         prepare = re.search(r"^prepare_historical_engine_inputs\(\) \{.*?^\}", fixture, re.M | re.S).group()
-        wrapper = re.search(r"""cat >"\$fake_bin/git" <<'EOF'\n(.*?)\nEOF""", fixture, re.S).group(1)
         historical = "8bd27a2e7451806a1e37f79a15eeb7c677a12c3e"
         expected_tree = subprocess.check_output(["git", "-C", str(ROOT), "rev-parse", historical + "^{tree}"], text=True).strip()
         seed_call = fixture[fixture.index('prepare_historical_engine_inputs "$repo_root"'):fixture.index("repo_root=$fixture_repo")]
         for ref in (historical, "af9c0c13cd12866ce75dd6c43a4cda01915507e1", "003de44f7e27d7bfe5bb753098efb6eb5f9712f1"):
             self.assertIn(ref, seed_call)
         self.assertLess(fixture.index(seed_call), fixture.index('cat >"$fake_bin/git"'))
-        canonical = "https://github.com/RandomDevelopment/ci-fleet.git"
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             environment = os.environ | {"GIT_ALLOW_PROTOCOL": "file", "GIT_CONFIG_GLOBAL": os.devnull,
@@ -1517,9 +1524,7 @@ prepare_historical_engine_inputs {shlex.quote(str(ROOT))} {shlex.quote(str(sourc
                 capture_output=True, text=True, env=environment)
             self.assertNotEqual(failed.returncode, 0)
             self.assertIn("historical engine fixture input unavailable", failed.stderr)
-            executable = root / "git-wrapper"
-            executable.write_text(wrapper + "\n")
-            executable.chmod(0o700)
+            canonical, _, executable, check_fetch = self.engine_fetch_fixture(root, source)
             target = root / "installed-fetch"
             target.mkdir()
             git(target, "init", "-q")
@@ -1527,14 +1532,7 @@ prepare_historical_engine_inputs {shlex.quote(str(ROOT))} {shlex.quote(str(sourc
             environment.update(REAL_GIT=shutil.which("git"), FAKE_ENGINE_GIT_SOURCE=str(source))
             for ref in (synthetic, historical):
                 for depth in (1, 2):
-                    args = ["-C", str(target), "fetch", "-q", "--depth=" + str(depth), "origin", ref]
-                    self.assertNotEqual(subprocess.run(["git", *args], capture_output=True, env=environment).returncode, 0)
-                    result = subprocess.run([str(executable), *args], capture_output=True, text=True, env=environment)
-                    self.assertEqual(result.returncode, 0, result.stderr)
-                    self.assertEqual(git(target, "rev-parse", "FETCH_HEAD"), ref)
-                    self.assertEqual(git(target, "remote", "get-url", "origin"), canonical)
-                    self.assertEqual(subprocess.run([str(executable), *args], capture_output=True,
-                        env=environment | {"FAKE_FAIL_GIT_FETCH": "1"}).returncode, 90)
+                    check_fetch(target, depth, ref)
             git(target, "remote", "set-url", "origin", "https://github.com/example/unrelated.git")
             self.assertNotEqual(subprocess.run([str(executable), "-C", str(target), "fetch", "origin", historical],
                 capture_output=True, env=environment).returncode, 0)

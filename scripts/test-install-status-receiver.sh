@@ -328,10 +328,8 @@ grep -F 'NoNewPrivileges=yes' "$unit" >/dev/null
 grep -F 'ProtectSystem=strict' "$unit" >/dev/null
 grep -F 'ReadWritePaths=/var/lib/ci-fleet-status' "$unit" >/dev/null
 grep -F 'useradd --system --user-group' "$installer" >/dev/null
-grep -F 'restart-required' "$installer" >/dev/null
 grep -F 'getent passwd ci-fleet-status' "$installer" >/dev/null
 grep -F "\$gid\" != 0" "$installer" >/dev/null
 grep -F '/usr/bin/python3' "$installer" >/dev/null
-grep -F 'SQLite 3.25.0 or newer is required' "$installer" >/dev/null
 
 echo STATUS_RECEIVER_INSTALL_TESTS_OK

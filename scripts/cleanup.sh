@@ -24,8 +24,6 @@ while (($#)); do
   shift
 done
 
-use_local_docker
-
 command -v docker >/dev/null || { echo "ERROR docker is unavailable" >&2; exit 1; }
 
 args=(--instance "$instance")

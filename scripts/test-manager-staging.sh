@@ -110,7 +110,6 @@ for release in "$root/legacy" "$root/reviewed"; do printf '000000000000000000000
 printf '{"schema_version":1,"capabilities":{"reproducible_managed_images":false}}\n' >"$root/legacy/engine-capabilities.json"
 cp "$repo_root/engine-capabilities.json" "$root/reviewed/engine-capabilities.json"
 build_managed_images() { [[ ${build_available:-true} == true ]] || return 1; printf 'build\n' >>"$root/rebuild.log"; image_present=true; }
-managed_images_match() { [[ ${match_images:-true} == true ]]; }
 note() { printf '%s\n' "$*" >>"$root/rebuild-notes.log"; }
 for legacy_manifest in missing disabled; do
   if [[ $legacy_manifest == missing ]]; then release=$root/absent; else release=$root/legacy; fi

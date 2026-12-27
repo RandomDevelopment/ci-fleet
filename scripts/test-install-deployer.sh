@@ -378,8 +378,8 @@ SOURCE_COMMIT=$source_ref
 ARTIFACT_IMAGE=$image
 APPROVAL_IDENTITY=example-reviewer
 POLICY_IDENTITY=example-staging-policy-v1
-APPROVAL_ID=approval-20260808-1
-APPROVED_AT=2026-08-08T20:00:00Z
+APPROVAL_ID=${3:-approval-20260808-1}
+APPROVED_AT=${4:-2026-08-08T20:00:00Z}
 EOF
   cat >"$checkpoint" <<EOF
 SCHEMA_VERSION=1
@@ -389,6 +389,11 @@ CHECKPOINT_ID=checkpoint-20260808-1
 RECORDED_AT=2026-08-08T19:55:00Z
 EOF
   chmod 0600 "$approval" "$checkpoint"
+}
+write_request() {
+  write_evidence staging example-staging "$1" "$2"
+  cp "$approval" "$request"
+  chmod 0600 "$request"
 }
 write_production_gate() {
   cat >"$production_gate" <<EOF
@@ -766,10 +771,7 @@ expect_success "$installer" --check --config "$config" >/dev/null
 # Transaction recovery must restore runtime-only timer enablement exactly.
 runtime_tx=$root/var/lib/ci-fleet-deployer/.transaction.runtime-enabled
 mkdir -m 0700 "$runtime_tx" "$runtime_tx/units" "$runtime_tx/state"
-for name in install-state.json active-policy.conf last-known-good.json last-known-good-policy.conf; do
-  [[ ! -e "$root/var/lib/ci-fleet-deployer/$name" ]] || { cp "$root/var/lib/ci-fleet-deployer/$name" "$runtime_tx/state/$name"; printf '%s\n' "$name" >>"$runtime_tx/state-present"; }
-done
-printf '%s\n' "$(readlink "$root/opt/ci-fleet-deployer/current")" >"$runtime_tx/current-target"
+snapshot_state "$runtime_tx"
 : >"$root/var/lib/ci-fleet-deployer/unit-ci-fleet-deployer-health.timer.runtime"
 printf 'ci-fleet-deployer-health.timer\n' >"$runtime_tx/timers-enabled-runtime"
 expect_success "$installer" --repair --config "$config" >/dev/null
@@ -781,13 +783,10 @@ expect_success "$installer" --check --config "$config" >/dev/null
 # Recovery must remove a snapshot published after the transaction began.
 created_tx=$root/var/lib/ci-fleet-deployer/.transaction.created-snapshot
 mkdir -m 0700 "$created_tx" "$created_tx/units" "$created_tx/state"
-for name in install-state.json active-policy.conf last-known-good.json last-known-good-policy.conf; do
-  [[ ! -e "$root/var/lib/ci-fleet-deployer/$name" ]] || { cp "$root/var/lib/ci-fleet-deployer/$name" "$created_tx/state/$name"; printf '%s\n' "$name" >>"$created_tx/state-present"; }
-done
+snapshot_state "$created_tx"
 for path in "$root"/etc/systemd/system/ci-fleet-deployer*; do
   name=${path##*/}; cp "$path" "$created_tx/units/$name"; printf '%s\n' "$name" >>"$created_tx/units-present"
 done
-printf '%s\n' "$(readlink "$root/opt/ci-fleet-deployer/current")" >"$created_tx/current-target"
 printf '%s\n' ci-fleet-deployer-health.timer ci-fleet-deployer-cleanup.timer >"$created_tx/timers-enabled"
 orphan_snapshot=$root/var/lib/ci-fleet-deployer/deployed/.snapshot.orphaned
 mkdir -m 0700 "$orphan_snapshot"
@@ -1427,16 +1426,19 @@ cmp -s "$root/etc/systemd/system/ci-fleet-deployer.service" "$repo_root/deploy/d
 expect_success "$installer" --repair --config "$config" >/dev/null
 expect_success "$installer" --check --config "$config" >/dev/null
 # Rebuild the retained pair consumed by the marker-committed rollback.
-image='registry.example.invalid/example/app@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
-write_evidence
-write_config
-expect_success "$installer" --upgrade --config "$config" >/dev/null
-image='registry.example.invalid/example/app@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
-write_evidence
-write_config
-expect_success "$installer" --upgrade --config "$config" >/dev/null
-expect_success "$installer" --check --config "$config" >/dev/null
-[[ -f "$root/var/lib/ci-fleet-deployer/last-known-good.json" ]] || fail 'retained rollback pair was not rebuilt'
+rebuild_retained_pair() {
+  image='registry.example.invalid/example/app@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+  write_evidence
+  write_config
+  expect_success "$installer" --upgrade --config "$config" >/dev/null
+  image='registry.example.invalid/example/app@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+  write_evidence
+  write_config
+  expect_success "$installer" --upgrade --config "$config" >/dev/null
+  expect_success "$installer" --check --config "$config" >/dev/null
+  [[ -f "$root/var/lib/ci-fleet-deployer/last-known-good.json" ]] || fail 'retained rollback pair was not rebuilt'
+}
+rebuild_retained_pair
 rollback_calls_before=$(grep -Fxc rollback "$FAKE_ADAPTER_LOG" || true)
 FAKE_SYSTEMD_VERIFY_EXIT=1 expect_failure 'systemd unit verification failed' "$installer" --rollback --config "$config" >/dev/null
 [[ $(grep -Fxc rollback "$FAKE_ADAPTER_LOG" || true) == "$rollback_calls_before" ]] || fail 'application rollback ran before core rollback staging was proven'
@@ -1468,13 +1470,10 @@ grep -Fq 'sha256:bbbbbbbb' "$config" || fail 'rollback unexpectedly rewrote oper
 recovery_transaction=$root/var/lib/ci-fleet-deployer/.transaction.rollback-interrupted
 rm -rf "$root/var/lib/ci-fleet-deployer/deployed"
 mkdir -m 0700 "$recovery_transaction" "$recovery_transaction/units" "$recovery_transaction/state"
-for name in install-state.json active-policy.conf last-known-good.json last-known-good-policy.conf; do
-  [[ ! -e "$root/var/lib/ci-fleet-deployer/$name" ]] || { cp "$root/var/lib/ci-fleet-deployer/$name" "$recovery_transaction/state/$name"; printf '%s\n' "$name" >>"$recovery_transaction/state-present"; }
-done
+snapshot_state "$recovery_transaction"
 for path in "$root"/etc/systemd/system/ci-fleet-deployer*; do
   name=${path##*/}; cp "$path" "$recovery_transaction/units/$name"; printf '%s\n' "$name" >>"$recovery_transaction/units-present"
 done
-printf '%s\n' "$(readlink "$root/opt/ci-fleet-deployer/current")" >"$recovery_transaction/current-target"
 printf '%s\n' ci-fleet-deployer-health.timer ci-fleet-deployer-cleanup.timer >"$recovery_transaction/timers-enabled"
 printf 'rollback\n' >"$recovery_transaction/kind"; chmod 0600 "$recovery_transaction/kind"
 install -m 0600 /dev/null "$recovery_transaction/application-rollback-committed"
@@ -1509,7 +1508,6 @@ expect_success "$installer" --check --config "$config" >/dev/null
 
 # Finalizing a committed rollback must publish over an unusable incumbent deployed snapshot.
 deployed_dir=$(readlink -f "$root/var/lib/ci-fleet-deployer/deployed/current")
-cp "$deployed_dir/policy.conf" "$tmp/incumbent-policy.saved"
 python3 - "$deployed_dir/policy.conf" <<'PY'
 from pathlib import Path
 import sys
@@ -1517,10 +1515,7 @@ p=Path(sys.argv[1]); p.write_text(p.read_text().replace('ADAPTER_SHA256=', 'ADAP
 PY
 recovery_transaction=$root/var/lib/ci-fleet-deployer/.transaction.unusable-incumbent
 mkdir -m 0700 "$recovery_transaction" "$recovery_transaction/units" "$recovery_transaction/state"
-for name in install-state.json active-policy.conf last-known-good.json last-known-good-policy.conf; do
-  [[ ! -e "$root/var/lib/ci-fleet-deployer/$name" ]] || { cp "$root/var/lib/ci-fleet-deployer/$name" "$recovery_transaction/state/$name"; printf '%s\n' "$name" >>"$recovery_transaction/state-present"; }
-done
-printf '%s\n' "$(readlink "$root/opt/ci-fleet-deployer/current")" >"$recovery_transaction/current-target"
+snapshot_state "$recovery_transaction"
 printf 'rollback\n' >"$recovery_transaction/kind"; chmod 0600 "$recovery_transaction/kind"
 install -m 0600 /dev/null "$recovery_transaction/application-rollback-committed"
 recovery=$(expect_success "$installer" --upgrade --config "$config")
@@ -1531,19 +1526,9 @@ expect_success "$installer" --check --config "$config" >/dev/null
 
 # A deployed rollback pair whose adapter bytes no longer match its recorded digest must not promote.
 # Rebuild the retained pair consumed by the unusable-incumbent recovery fixture.
-image='registry.example.invalid/example/app@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
-write_evidence
-write_config
-expect_success "$installer" --upgrade --config "$config" >/dev/null
-image='registry.example.invalid/example/app@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
-write_evidence
-write_config
-expect_success "$installer" --upgrade --config "$config" >/dev/null
-expect_success "$installer" --check --config "$config" >/dev/null
-[[ -f "$root/var/lib/ci-fleet-deployer/last-known-good.json" ]] || fail 'retained rollback pair was not rebuilt'
+rebuild_retained_pair
 deployed_dir=$(readlink -f "$root/var/lib/ci-fleet-deployer/deployed/current")
 deployed_target=$(readlink "$root/var/lib/ci-fleet-deployer/deployed/current")
-cp "$deployed_dir/policy.conf" "$tmp/deployed-policy.saved"
 python3 - "$deployed_dir/policy.conf" <<'PY'
 from pathlib import Path
 import sys
@@ -1561,20 +1546,10 @@ grep -Fq 'next=restore-host-policy-evidence-then-check' <<<"$rollback" || fail '
 expect_success "$installer" --repair --config "$config" >/dev/null
 expect_success "$installer" --check --config "$config" >/dev/null
 # Rebuild the retained pair consumed by the drifted-incumbent rollback.
-image='registry.example.invalid/example/app@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
-write_evidence
-write_config
-expect_success "$installer" --upgrade --config "$config" >/dev/null
-image='registry.example.invalid/example/app@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
-write_evidence
-write_config
-expect_success "$installer" --upgrade --config "$config" >/dev/null
-expect_success "$installer" --check --config "$config" >/dev/null
-[[ -f "$root/var/lib/ci-fleet-deployer/last-known-good.json" ]] || fail 'retained rollback pair was not rebuilt'
+rebuild_retained_pair
 
 # A deployed rollback pair whose credential reference drifted must not promote.
 deployed_dir=$(readlink -f "$root/var/lib/ci-fleet-deployer/deployed/current")
-cp "$deployed_dir/policy.conf" "$tmp/deployed-policy-cred.saved"
 python3 - "$deployed_dir/policy.conf" <<'PY'
 from pathlib import Path
 import sys
@@ -1595,10 +1570,7 @@ expect_success "$installer" --check --config "$config" >/dev/null
 recovery_transaction=$root/var/lib/ci-fleet-deployer/.transaction.drifted-adapter
 rm -rf "$root/var/lib/ci-fleet-deployer/deployed"
 mkdir -m 0700 "$recovery_transaction" "$recovery_transaction/units" "$recovery_transaction/state"
-for name in install-state.json active-policy.conf last-known-good.json last-known-good-policy.conf; do
-  [[ ! -e "$root/var/lib/ci-fleet-deployer/$name" ]] || { cp "$root/var/lib/ci-fleet-deployer/$name" "$recovery_transaction/state/$name"; printf '%s\n' "$name" >>"$recovery_transaction/state-present"; }
-done
-printf '%s\n' "$(readlink "$root/opt/ci-fleet-deployer/current")" >"$recovery_transaction/current-target"
+snapshot_state "$recovery_transaction"
 printf 'rollback\n' >"$recovery_transaction/kind"; chmod 0600 "$recovery_transaction/kind"
 install -m 0600 /dev/null "$recovery_transaction/application-rollback-committed"
 cp "$adapter" "$tmp/adapter.saved"
@@ -1684,16 +1656,7 @@ expect_success "$installer" --check --config "$config" >/dev/null
 
 # Rebuild a retained rollback pair consumed by the drifted-incumbent rollback
 # and finalize recovery fixtures.
-image='registry.example.invalid/example/app@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
-write_evidence
-write_config
-expect_success "$installer" --upgrade --config "$config" >/dev/null
-image='registry.example.invalid/example/app@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
-write_evidence
-write_config
-expect_success "$installer" --upgrade --config "$config" >/dev/null
-expect_success "$installer" --check --config "$config" >/dev/null
-[[ -f "$root/var/lib/ci-fleet-deployer/last-known-good.json" ]] || fail 'retained rollback pair was not rebuilt'
+rebuild_retained_pair
 
 # A lost install state with surviving release/units must not be treated as a fresh install.
 mv "$root/var/lib/ci-fleet-deployer/install-state.json" "$tmp/install-state.saved"
@@ -1719,16 +1682,7 @@ grep -Fq 'result=CHANGED' <<<"$rollback" || fail 'config-independent rollback di
 mv "$tmp/config.saved" "$config"; chmod 0600 "$config"
 expect_success "$installer" --repair --config "$config" >/dev/null
 # Rebuild the retained pair consumed by the config-independent rollback.
-image='registry.example.invalid/example/app@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
-write_evidence
-write_config
-expect_success "$installer" --upgrade --config "$config" >/dev/null
-image='registry.example.invalid/example/app@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
-write_evidence
-write_config
-expect_success "$installer" --upgrade --config "$config" >/dev/null
-expect_success "$installer" --check --config "$config" >/dev/null
-[[ -f "$root/var/lib/ci-fleet-deployer/last-known-good.json" ]] || fail 'retained rollback pair was not rebuilt'
+rebuild_retained_pair
 printf 'malformed line\n' >"$config"; chmod 0600 "$config"
 rollback=$(expect_success "$installer" --rollback --config "$config")
 grep -Fq 'result=CHANGED' <<<"$rollback" || fail 'malformed-config rollback did not report change'
@@ -1964,10 +1918,7 @@ expect_success "$installer" --uninstall --config "$config" >/dev/null
 expect_success "$installer" --install --config "$config" >/dev/null
 boundary_recovery=$root/var/lib/ci-fleet-deployer/.transaction.writable-boundary
 mkdir -m 0700 "$boundary_recovery" "$boundary_recovery/units" "$boundary_recovery/state"
-for name in install-state.json active-policy.conf last-known-good.json last-known-good-policy.conf; do
-  [[ ! -e "$root/var/lib/ci-fleet-deployer/$name" ]] || { cp "$root/var/lib/ci-fleet-deployer/$name" "$boundary_recovery/state/$name"; printf '%s\n' "$name" >>"$boundary_recovery/state-present"; }
-done
-printf '%s\n' "$(readlink "$root/opt/ci-fleet-deployer/current")" >"$boundary_recovery/current-target"
+snapshot_state "$boundary_recovery"
 printf '%s\n' ci-fleet-deployer-health.timer ci-fleet-deployer-cleanup.timer >"$boundary_recovery/timers-enabled"
 chmod 0777 "$root/etc/systemd/system"
 expect_failure 'systemd unit directory is group- or world-writable' "$installer" --repair --config "$config" >/dev/null
@@ -1980,10 +1931,7 @@ expect_success "$installer" --check --config "$config" >/dev/null
 # Retained-transaction recovery must validate the deployed-state boundary before pointer mutation.
 boundary_recovery=$root/var/lib/ci-fleet-deployer/.transaction.deployed-symlink
 mkdir -m 0700 "$boundary_recovery" "$boundary_recovery/units" "$boundary_recovery/state"
-for name in install-state.json active-policy.conf last-known-good.json last-known-good-policy.conf; do
-  [[ ! -e "$root/var/lib/ci-fleet-deployer/$name" ]] || { cp "$root/var/lib/ci-fleet-deployer/$name" "$boundary_recovery/state/$name"; printf '%s\n' "$name" >>"$boundary_recovery/state-present"; }
-done
-printf '%s\n' "$(readlink "$root/opt/ci-fleet-deployer/current")" >"$boundary_recovery/current-target"
+snapshot_state "$boundary_recovery"
 printf 'absent\n' >"$boundary_recovery/deployed-target"
 mv "$root/var/lib/ci-fleet-deployer/deployed" "$tmp/deployed.real"
 mkdir "$tmp/deployed.real-target"; ln -s "$tmp/deployed.real-target" "$root/var/lib/ci-fleet-deployer/deployed"
@@ -2292,13 +2240,7 @@ deploy_calls_before=$(grep -Fxc deploy "$FAKE_ADAPTER_LOG" || true)
 expect_failure 'deployer audit log must be a regular file, not a symlink' "$runtime" deploy >/dev/null
 [[ $(grep -Fxc deploy "$FAKE_ADAPTER_LOG" || true) == "$deploy_calls_before" && $(<"$tmp/unrelated-audit") == unrelated-audit ]] || fail 'unsafe audit storage was touched after adapter execution'
 rm "$root/var/log/ci-fleet-deployer/audit.log"
-write_evidence staging example-staging
-python3 - "$approval" <<'PY'
-from pathlib import Path
-import sys
-p=Path(sys.argv[1]); p.write_text(p.read_text().replace('APPROVAL_ID=approval-20260808-1', 'APPROVAL_ID=failed-adapter-attempt').replace('APPROVED_AT=2026-08-08T20:00:00Z', 'APPROVED_AT=2026-08-08T20:03:00Z'))
-PY
-cp "$approval" "$request"; chmod 0600 "$request"
+write_request failed-adapter-attempt 2026-08-08T20:03:00Z
 export FAKE_ADAPTER_FAIL=$tmp/fail-adapter
 printf 'deploy\n' >"$FAKE_ADAPTER_FAIL"
 expect_failure 'deployment adapter failed after approval consumption' "$runtime" deploy >/dev/null
@@ -2309,13 +2251,7 @@ rm -rf "$root/var/log/ci-fleet-deployer/consumed-requests"
 
 # A failing adapter can remove the writable state root without destroying the
 # incumbent deployed snapshot, including before an alternate rollback pair exists.
-write_evidence staging example-staging
-python3 - "$approval" <<'PY'
-from pathlib import Path
-import sys
-p=Path(sys.argv[1]); p.write_text(p.read_text().replace('APPROVAL_ID=approval-20260808-1', 'APPROVAL_ID=incumbent-state-delete-attempt').replace('APPROVED_AT=2026-08-08T20:00:00Z', 'APPROVED_AT=2026-08-08T20:03:30Z'))
-PY
-cp "$approval" "$request"; chmod 0600 "$request"
+write_request incumbent-state-delete-attempt 2026-08-08T20:03:30Z
 incumbent_target=$(readlink "$deployed_current")
 incumbent_policy_before=$(sha256sum "$deployed_current/policy.conf")
 incumbent_state_before=$(sha256sum "$deployed_current/state.json")
@@ -2328,13 +2264,7 @@ rm -rf "$root/var/log/ci-fleet-deployer/consumed-requests"
 
 # Adapter metadata drift on the real state directory must be repaired so
 # protected-state recovery and later operations remain available.
-write_evidence staging example-staging
-python3 - "$approval" <<'PY'
-from pathlib import Path
-import sys
-p=Path(sys.argv[1]); p.write_text(p.read_text().replace('APPROVAL_ID=approval-20260808-1', 'APPROVAL_ID=state-root-mode-attempt').replace('APPROVED_AT=2026-08-08T20:00:00Z', 'APPROVED_AT=2026-08-08T20:03:45Z'))
-PY
-cp "$approval" "$request"; chmod 0600 "$request"
+write_request state-root-mode-attempt 2026-08-08T20:03:45Z
 printf 'deploy\n' >"$tmp/fail-after-state-mode"
 FAKE_ADAPTER_CHMOD_DURING=$root/var/lib/ci-fleet-deployer FAKE_ADAPTER_FAIL_AFTER_MUTATION=$tmp/fail-after-state-mode \
   expect_failure 'deployment adapter failed after approval consumption' "$runtime" deploy >/dev/null
@@ -2344,13 +2274,7 @@ rm -rf "$root/var/log/ci-fleet-deployer/consumed-requests"
 
 # Adapter metadata drift on the deployed snapshot root must be repaired before
 # the incumbent pointer is restored.
-write_evidence staging example-staging
-python3 - "$approval" <<'PY'
-from pathlib import Path
-import sys
-p=Path(sys.argv[1]); p.write_text(p.read_text().replace('APPROVAL_ID=approval-20260808-1', 'APPROVAL_ID=deployed-root-mode-attempt').replace('APPROVED_AT=2026-08-08T20:00:00Z', 'APPROVED_AT=2026-08-08T20:03:50Z'))
-PY
-cp "$approval" "$request"; chmod 0600 "$request"
+write_request deployed-root-mode-attempt 2026-08-08T20:03:50Z
 printf 'deploy\n' >"$tmp/fail-after-deployed-mode"
 FAKE_ADAPTER_CHMOD_DURING=$root/var/lib/ci-fleet-deployer/deployed FAKE_ADAPTER_FAIL_AFTER_MUTATION=$tmp/fail-after-deployed-mode \
   expect_failure 'deployment adapter failed after approval consumption' "$runtime" deploy >/dev/null
@@ -2358,13 +2282,7 @@ FAKE_ADAPTER_CHMOD_DURING=$root/var/lib/ci-fleet-deployer/deployed FAKE_ADAPTER_
 expect_success "$runtime" health >/dev/null
 rm -rf "$root/var/log/ci-fleet-deployer/consumed-requests"
 
-write_evidence staging example-staging
-python3 - "$approval" <<'PY'
-from pathlib import Path
-import sys
-p=Path(sys.argv[1]); p.write_text(p.read_text().replace('APPROVAL_ID=approval-20260808-1', 'APPROVAL_ID=snapshot-mutation-attempt').replace('APPROVED_AT=2026-08-08T20:00:00Z', 'APPROVED_AT=2026-08-08T20:04:00Z'))
-PY
-cp "$approval" "$request"; chmod 0600 "$request"
+write_request snapshot-mutation-attempt 2026-08-08T20:04:00Z
 export FAKE_ADAPTER_MUTATE_SNAPSHOT_ROOT=$root/var/lib/ci-fleet-deployer/deployed
 deployed_before_snapshot_mutation=$(readlink "$deployed_current")
 expect_success "$runtime" deploy >/dev/null
@@ -2373,13 +2291,7 @@ unset FAKE_ADAPTER_MUTATE_SNAPSHOT_ROOT
 cmp -s "$deployed_current/policy.conf" "$config" || fail 'protected prepared policy was not published after adapter mutation'
 
 # A signal while the adapter runs must remove only the unreachable prepared snapshot.
-write_evidence staging example-staging
-python3 - "$approval" <<'PY'
-from pathlib import Path
-import sys
-p=Path(sys.argv[1]); p.write_text(p.read_text().replace('APPROVAL_ID=approval-20260808-1', 'APPROVAL_ID=signal-mid-adapter-attempt').replace('APPROVED_AT=2026-08-08T20:00:00Z', 'APPROVED_AT=2026-08-08T20:04:30Z'))
-PY
-cp "$approval" "$request"; chmod 0600 "$request"
+write_request signal-mid-adapter-attempt 2026-08-08T20:04:30Z
 export FAKE_ADAPTER_SIGNAL_PPID=1
 if "$runtime" deploy >/dev/null 2>&1; then fail 'signaled deployment reported success'; fi
 unset FAKE_ADAPTER_SIGNAL_PPID
@@ -2389,13 +2301,7 @@ unset FAKE_ADAPTER_SIGNAL_PPID
 grep -Eq 'approval=signal-mid-adapter-attempt .*result=failed phase=pre-adapter status=[1-9][0-9]*$' "$root/var/log/ci-fleet-deployer/audit.log" || fail 'interrupted deployment was not audited as failed'
 rm -f "$root/var/lib/ci-fleet-deployer/last-request.conf"
 rm -rf "$root/var/log/ci-fleet-deployer/consumed-requests"
-write_evidence staging example-staging
-python3 - "$approval" <<'PY'
-from pathlib import Path
-import sys
-p=Path(sys.argv[1]); p.write_text(p.read_text().replace('APPROVAL_ID=approval-20260808-1', 'APPROVAL_ID=audit-replacement-attempt').replace('APPROVED_AT=2026-08-08T20:00:00Z', 'APPROVED_AT=2026-08-08T20:05:00Z'))
-PY
-cp "$approval" "$request"; chmod 0600 "$request"
+write_request audit-replacement-attempt 2026-08-08T20:05:00Z
 export FAKE_ADAPTER_MUTATE_AUDIT_PATH=$root/var/log/ci-fleet-deployer/audit.log FAKE_ADAPTER_MUTATE_AUDIT_TARGET=$tmp/unrelated-audit
 expect_failure 'deployer audit log changed during deployment' "$runtime" deploy >/dev/null
 unset FAKE_ADAPTER_MUTATE_AUDIT_PATH FAKE_ADAPTER_MUTATE_AUDIT_TARGET
@@ -2403,13 +2309,7 @@ unset FAKE_ADAPTER_MUTATE_AUDIT_PATH FAKE_ADAPTER_MUTATE_AUDIT_TARGET
 rm "$root/var/log/ci-fleet-deployer/audit.log"
 
 # An adapter that replaces the audit log must not lose the deployment record.
-write_evidence staging example-staging
-python3 - "$approval" <<'PY'
-from pathlib import Path
-import sys
-p=Path(sys.argv[1]); p.write_text(p.read_text().replace('APPROVAL_ID=approval-20260808-1', 'APPROVAL_ID=audit-unlink-attempt').replace('APPROVED_AT=2026-08-08T20:00:00Z', 'APPROVED_AT=2026-08-08T20:05:30Z'))
-PY
-cp "$approval" "$request"; chmod 0600 "$request"
+write_request audit-unlink-attempt 2026-08-08T20:05:30Z
 export FAKE_ADAPTER_MUTATE_AUDIT_PATH=$root/var/log/ci-fleet-deployer/audit.log FAKE_ADAPTER_MUTATE_AUDIT_MODE=unlink
 expect_failure 'deployer audit log changed during deployment' "$runtime" deploy >/dev/null
 unset FAKE_ADAPTER_MUTATE_AUDIT_PATH FAKE_ADAPTER_MUTATE_AUDIT_MODE
@@ -2418,13 +2318,7 @@ grep -Eq 'approval=audit-unlink-attempt .*result=failed phase=post-adapter statu
 rm "$root/var/log/ci-fleet-deployer/audit.log"
 
 # An adapter that deletes its consumption marker and fails must not enable replay.
-write_evidence staging example-staging
-python3 - "$approval" <<'PY'
-from pathlib import Path
-import sys
-p=Path(sys.argv[1]); p.write_text(p.read_text().replace('APPROVAL_ID=approval-20260808-1', 'APPROVAL_ID=marker-delete-attempt').replace('APPROVED_AT=2026-08-08T20:00:00Z', 'APPROVED_AT=2026-08-08T20:05:45Z'))
-PY
-cp "$approval" "$request"; chmod 0600 "$request"
+write_request marker-delete-attempt 2026-08-08T20:05:45Z
 printf 'deploy\n' >"$tmp/fail-deploy-marker"; export FAKE_ADAPTER_FAIL_AFTER_MUTATION=$tmp/fail-deploy-marker
 prior_marker=approval-$(printf prior-request | sha256sum | cut -d' ' -f1)
 install -d -m 0700 "$root/var/log/ci-fleet-deployer/consumed-requests"
@@ -2445,13 +2339,7 @@ expect_failure 'deployment request was already consumed' "$runtime" deploy >/dev
 rm -rf "$root/var/log/ci-fleet-deployer/consumed-requests"
 
 # An adapter that deletes the whole consumption directory and fails must not enable replay.
-write_evidence staging example-staging
-python3 - "$approval" <<'PY'
-from pathlib import Path
-import sys
-p=Path(sys.argv[1]); p.write_text(p.read_text().replace('APPROVAL_ID=approval-20260808-1', 'APPROVAL_ID=dir-delete-attempt').replace('APPROVED_AT=2026-08-08T20:00:00Z', 'APPROVED_AT=2026-08-08T20:05:50Z'))
-PY
-cp "$approval" "$request"; chmod 0600 "$request"
+write_request dir-delete-attempt 2026-08-08T20:05:50Z
 printf 'deploy\n' >"$tmp/fail-deploy-dir"; export FAKE_ADAPTER_FAIL_AFTER_MUTATION=$tmp/fail-deploy-dir
 export FAKE_ADAPTER_DELETE_CONSUMED_GLOB="$root/var/log/ci-fleet-deployer/consumed-requests"
 expect_failure 'deployment adapter failed after approval consumption' "$runtime" deploy >/dev/null
@@ -2464,13 +2352,7 @@ rm -rf "$root/var/log/ci-fleet-deployer/consumed-requests"
 
 # Recovery must normalize an adapter-drifted consumption directory without
 # aborting the EXIT handler before audit and active-marker cleanup.
-write_evidence staging example-staging
-python3 - "$approval" <<'PY'
-from pathlib import Path
-import sys
-p=Path(sys.argv[1]); p.write_text(p.read_text().replace('APPROVAL_ID=approval-20260808-1', 'APPROVAL_ID=consumed-mode-attempt').replace('APPROVED_AT=2026-08-08T20:00:00Z', 'APPROVED_AT=2026-08-08T20:05:52Z'))
-PY
-cp "$approval" "$request"; chmod 0600 "$request"
+write_request consumed-mode-attempt 2026-08-08T20:05:52Z
 printf 'deploy\n' >"$tmp/fail-after-consumed-mode"
 FAKE_ADAPTER_CHMOD_DURING=$root/var/log/ci-fleet-deployer/consumed-requests \
 FAKE_ADAPTER_DELETE_CONSUMED_GLOB="$root/var/log/ci-fleet-deployer/consumed-requests/*" \
@@ -2482,13 +2364,7 @@ grep -Eq 'approval=consumed-mode-attempt .*result=failed phase=adapter status=42
 rm -rf "$root/var/log/ci-fleet-deployer/consumed-requests"
 
 # A failing adapter cannot leave the audit directory metadata unsafe.
-write_evidence staging example-staging
-python3 - "$approval" <<'PY'
-from pathlib import Path
-import sys
-p=Path(sys.argv[1]); p.write_text(p.read_text().replace('APPROVAL_ID=approval-20260808-1', 'APPROVAL_ID=audit-dir-mode-attempt').replace('APPROVED_AT=2026-08-08T20:00:00Z', 'APPROVED_AT=2026-08-08T20:05:54Z'))
-PY
-cp "$approval" "$request"; chmod 0600 "$request"
+write_request audit-dir-mode-attempt 2026-08-08T20:05:54Z
 printf 'deploy\n' >"$tmp/fail-after-audit-dir-mode"
 FAKE_ADAPTER_CHMOD_DURING=$root/var/log/ci-fleet-deployer FAKE_ADAPTER_FAIL_AFTER_MUTATION=$tmp/fail-after-audit-dir-mode \
   expect_failure 'deployment adapter failed after approval consumption' "$runtime" deploy >/dev/null
@@ -2498,13 +2374,7 @@ expect_success "$runtime" health >/dev/null
 rm -rf "$root/var/log/ci-fleet-deployer/consumed-requests"
 
 # A failing adapter cannot leave recovery state or the audit log with unsafe metadata.
-write_evidence staging example-staging
-python3 - "$approval" <<'PY'
-from pathlib import Path
-import sys
-p=Path(sys.argv[1]); p.write_text(p.read_text().replace('APPROVAL_ID=approval-20260808-1', 'APPROVAL_ID=metadata-drift-attempt').replace('APPROVED_AT=2026-08-08T20:00:00Z', 'APPROVED_AT=2026-08-08T20:05:55Z'))
-PY
-cp "$approval" "$request"; chmod 0600 "$request"
+write_request metadata-drift-attempt 2026-08-08T20:05:55Z
 incumbent_dir=$(readlink -f "$deployed_current")
 printf 'deploy\n' >"$tmp/fail-after-metadata"
 export FAKE_ADAPTER_MUTATE_INCUMBENT_PATH=$incumbent_dir
@@ -2522,13 +2392,7 @@ done
 rm -rf "$root/var/log/ci-fleet-deployer/consumed-requests"
 
 # A successful adapter also cannot leave the retained rollback pair unsafe.
-write_evidence staging example-staging
-python3 - "$approval" <<'PY'
-from pathlib import Path
-import sys
-p=Path(sys.argv[1]); p.write_text(p.read_text().replace('APPROVAL_ID=approval-20260808-1', 'APPROVAL_ID=lkg-metadata-drift-attempt').replace('APPROVED_AT=2026-08-08T20:00:00Z', 'APPROVED_AT=2026-08-08T20:05:56Z'))
-PY
-cp "$approval" "$request"; chmod 0600 "$request"
+write_request lkg-metadata-drift-attempt 2026-08-08T20:05:56Z
 FAKE_ADAPTER_MUTATE_LKG_ROOT=$root/var/lib/ci-fleet-deployer FAKE_ADAPTER_MUTATE_ACTIVE_ROOT=$root/var/lib/ci-fleet-deployer expect_success "$runtime" deploy >/dev/null
 [[ -s $root/var/lib/ci-fleet-deployer/active-policy.conf && -s $root/var/lib/ci-fleet-deployer/install-state.json ]] || fail 'successful deployment lost its active core state'
 for file in "$root/var/lib/ci-fleet-deployer/last-known-good.json" "$root/var/lib/ci-fleet-deployer/last-known-good-policy.conf"; do
@@ -2536,13 +2400,7 @@ for file in "$root/var/lib/ci-fleet-deployer/last-known-good.json" "$root/var/li
 done
 
 # Signal at the deployed-snapshot publication boundary must not delete the published snapshot.
-write_evidence staging example-staging
-python3 - "$approval" <<'PY'
-from pathlib import Path
-import sys
-p=Path(sys.argv[1]); p.write_text(p.read_text().replace('APPROVAL_ID=approval-20260808-1', 'APPROVAL_ID=signal-at-publication-attempt').replace('APPROVED_AT=2026-08-08T20:00:00Z', 'APPROVED_AT=2026-08-08T20:06:00Z'))
-PY
-cp "$approval" "$request"; chmod 0600 "$request"
+write_request signal-at-publication-attempt 2026-08-08T20:06:00Z
 deployed_before_audit_failure=$(readlink "$deployed_current")
 export FAKE_ADAPTER_MUTATE_AUDIT_PATH=$root/var/log/ci-fleet-deployer/audit.log FAKE_ADAPTER_MUTATE_AUDIT_TARGET=$tmp/unrelated-audit
 expect_failure 'deployer audit log changed during deployment' "$runtime" deploy >/dev/null
@@ -2608,13 +2466,7 @@ grep -Fq 'rollback_available=yes' <<<"$check" || fail 'versioned adapter upgrade
 
 # Recursive adapter cleanup of the writable state root must not destroy the
 # retained rollback pair: its backup lives only in unexported process memory.
-write_evidence staging example-staging
-python3 - "$approval" <<'PY'
-from pathlib import Path
-import sys
-p=Path(sys.argv[1]); p.write_text(p.read_text().replace('APPROVAL_ID=approval-20260808-1', 'APPROVAL_ID=state-root-delete-attempt').replace('APPROVED_AT=2026-08-08T20:00:00Z', 'APPROVED_AT=2026-08-08T20:07:00Z'))
-PY
-cp "$approval" "$request"; chmod 0600 "$request"
+write_request state-root-delete-attempt 2026-08-08T20:07:00Z
 lkg_state_before=$(sha256sum "$root/var/lib/ci-fleet-deployer/last-known-good.json")
 lkg_policy_before=$(sha256sum "$root/var/lib/ci-fleet-deployer/last-known-good-policy.conf")
 last_request_before=$(sha256sum "$root/var/lib/ci-fleet-deployer/last-request.conf")
@@ -2632,13 +2484,7 @@ grep -Fq 'result=CHANGED' <<<"$rollback" || fail 'rollback after recursive state
 # Audit history must survive even when a failing adapter truncates the open log
 # and removes every backup under its writable state root.
 expect_success "$installer" --repair --config "$config" >/dev/null
-write_evidence staging example-staging
-python3 - "$approval" <<'PY'
-from pathlib import Path
-import sys
-p=Path(sys.argv[1]); p.write_text(p.read_text().replace('APPROVAL_ID=approval-20260808-1', 'APPROVAL_ID=audit-state-delete-attempt').replace('APPROVED_AT=2026-08-08T20:00:00Z', 'APPROVED_AT=2026-08-08T20:07:30Z'))
-PY
-cp "$approval" "$request"; chmod 0600 "$request"
+write_request audit-state-delete-attempt 2026-08-08T20:07:30Z
 audit_prefix_before=$(base64 -w0 "$root/var/log/ci-fleet-deployer/audit.log")
 printf 'deploy\n' >"$tmp/fail-after-audit-state-delete"
 FAKE_ADAPTER_MUTATE_AUDIT_PATH=$root/var/log/ci-fleet-deployer/audit.log FAKE_ADAPTER_MUTATE_AUDIT_MODE=truncate \

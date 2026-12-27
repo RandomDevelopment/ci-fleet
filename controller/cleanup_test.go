@@ -79,10 +79,7 @@ func TestOverlappingRunnerCleanupPreservesTheListenerBatch(t *testing.T) {
 	}))
 	defer server.Close()
 	defer finish.Do(func() { close(finishRemoval) })
-	docker, err := dockerclient.NewClientWithOpts(dockerclient.WithHost("tcp://"+server.Listener.Addr().String()), dockerclient.WithHTTPClient(server.Client()), dockerclient.WithVersion("1.48"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	docker := testDockerClient(t, server, "tcp://"+server.Listener.Addr().String())
 	defer docker.Close()
 	scaler := &Scaler{runners: newRunnerState(), dockerClient: docker, logger: slog.New(slog.DiscardHandler),
 		config: Config{MaxRunners: 2, StatusFile: t.TempDir() + "/status.json"}}
@@ -163,10 +160,7 @@ func TestJobCompletionPreventsExitDiagnosticDuringRemoval(t *testing.T) {
 		cancel()
 		server.Close()
 	}()
-	docker, err := dockerclient.NewClientWithOpts(dockerclient.WithHost(server.URL), dockerclient.WithHTTPClient(server.Client()), dockerclient.WithVersion("1.48"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	docker := testDockerClient(t, server, server.URL)
 	defer docker.Close()
 	scaler := &Scaler{runners: newRunnerState(), dockerClient: docker, logger: slog.New(slog.DiscardHandler),
 		diagnostics: &diagnostics{events: make(chan diagnosticEvent, 4)},
@@ -259,13 +253,10 @@ func TestRunnerRemovalResults(t *testing.T) {
 				}
 			}))
 			defer server.Close()
-			docker, err := dockerclient.NewClientWithOpts(dockerclient.WithHost("tcp://"+server.Listener.Addr().String()), dockerclient.WithHTTPClient(server.Client()), dockerclient.WithVersion("1.48"))
-			if err != nil {
-				t.Fatal(err)
-			}
+			docker := testDockerClient(t, server, "tcp://"+server.Listener.Addr().String())
 			defer docker.Close()
 			scaler := &Scaler{dockerClient: docker, logger: slog.New(slog.DiscardHandler)}
-			err = scaler.logAndRemove(ctx, "runner", "runner-id", true)
+			err := scaler.logAndRemove(ctx, "runner", "runner-id", true)
 			if test.want == "" && err != nil || test.want != "" && (err == nil || !strings.Contains(err.Error(), test.want)) {
 				t.Fatalf("cleanup error = %v, want %q", err, test.want)
 			}
@@ -278,4 +269,17 @@ func TestRunnerRemovalResults(t *testing.T) {
 			}
 		})
 	}
+}
+
+func testDockerClient(t *testing.T, server *httptest.Server, host string) *dockerclient.Client {
+	t.Helper()
+	docker, err := dockerclient.NewClientWithOpts(
+		dockerclient.WithHost(host),
+		dockerclient.WithHTTPClient(server.Client()),
+		dockerclient.WithVersion("1.48"),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return docker
 }

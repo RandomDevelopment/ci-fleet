@@ -51,14 +51,10 @@ ALLOWED_TYPES = frozenset({
 # lowercase ASCII scope components; allow hyphens, underscores, and digits
 # inside a component but never uppercase letters or spaces.
 SCOPE = r"[a-z0-9_-]+(?:/[a-z0-9_-]+)*"
-SUBJECT = r"^(.{1,100})$"
-FOOTER_TOKEN = r"[A-Z][A-Z0-9_]+"
 FOOTER_VALUE = r"[^\n]+"
 # "BREAKING CHANGE:" and "BREAKING-CHANGE:" must be exactly uppercase (CC 1.0.0).
 BREAKING_HEADER = "BREAKING CHANGE:"
 BREAKING_HEADER_ALT = "BREAKING-CHANGE:"
-# Trailers use the "Token: value" form.
-FOOTER_LINE = re.compile(rf"^{FOOTER_TOKEN}: {FOOTER_VALUE}$")
 
 # Full conventional-commit header regex (not multiline; applied per message).
 # Requires exactly one space after the colon and a description beginning with
@@ -72,9 +68,7 @@ CONVENTIONAL_HEADER = re.compile(
 # BREAKING CHANGE / BREAKING-CHANGE trailer. Trailers are optional.
 #
 # Trailer tokens contain one or more alphanumerics, with inner hyphens permitted.
-# This accepts conventional trailers like "Reviewed-by" and "Co-authored-by"
-# that the uppercase-only FOOTER_TOKEN class would reject, so a footer block
-# beginning with them is still recognized as footers by has_breaking_change().
+# This accepts conventional trailers like "Reviewed-by" and "Co-authored-by".
 TRAILER_TOKEN_RE = re.compile(r"[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?")
 TRAILER_RE = re.compile(
     r"^(?:" + TRAILER_TOKEN_RE.pattern + r"(?:: | #)" + FOOTER_VALUE + r"|"
@@ -95,7 +89,6 @@ def is_true_merge_commit(sha: str, workspace: str = ".") -> bool:
     if result.returncode != 0:
         return False
     parts = result.stdout.strip().split()
-    # First part is the commit SHA, rest are parents
     return len(parts) >= 3  # commit SHA + at least 2 parents
 
 # ---------------------------------------------------------------------------
@@ -166,8 +159,6 @@ def suggest_bump(messages: Iterable[str]) -> str:
         k = bump_kind(message)
         if k:
             kinds.append(k)
-    if not kinds:
-        return "PATCH"
     if "MAJOR" in kinds:
         return "MAJOR"
     if "MINOR" in kinds:
@@ -235,7 +226,6 @@ def validate_message(message: str, *, skip_merge: bool = True, sha: str | None =
     if len(lines) > 1 and lines[1].strip() != "":
         errors.append("header must be followed by a blank line before the body")
     elif len(lines) > 2 and lines[2].strip() == "":
-        # lines[1] is blank and so is lines[2]: more than one separator line.
         errors.append("exactly one blank line must separate the header from the body")
 
     return errors
@@ -321,19 +311,15 @@ def check_required_bump(
     if not messages:
         return [f"release range {base}..{head} contains no commits"]
     required = suggest_bump(msg for _, msg in messages)
-    candidate = parse_version(version)
-    assert candidate is not None and prior is not None
     old_major, old_minor, old_patch = prior
-    new_major, new_minor, new_patch = candidate
+    new_major, new_minor, new_patch = parsed
 
     def _bumped(level: str) -> bool:
         """True when the candidate implements exactly `level` over prior."""
         if level == "MAJOR":
             return new_major > old_major and (new_minor, new_patch) == (0, 0)
         if level == "MINOR":
-            # MINOR keeps major and increases minor.
             return new_major == old_major and new_minor > old_minor and new_patch == 0
-        # PATCH: same major.minor, higher patch.
         return (new_major, new_minor) == (old_major, old_minor) and new_patch > old_patch
 
     satisfied = _bumped(required)
@@ -428,8 +414,7 @@ def latest_release(
         if match is not None and match.group(4) is None:
             parsed = parse_version(tag)
             assert parsed is not None
-            key = (parsed, tag)
-            if best is None or key[0] > best[0]:
+            if best is None or parsed > best[0]:
                 best = (parsed, tag)
     return best
 
@@ -517,7 +502,6 @@ def main() -> int:
                         "branch-local only (docs/CONTRIBUTING.md)"
                     )
             elif not on_main:
-                # Stable tags must point into the main line.
                 failures.append(
                     f"stable tag '{args.version}' points at a commit that is "
                     f"not reachable from '{args.main_ref}'; stable versions "
@@ -564,7 +548,6 @@ def main() -> int:
         print(f"bump: {suggest_bump(messages)}")
         return 0
 
-    # Default: validate every commit in base..head.
     commits = commit_messages(args.base, args.head)
     if not commits:
         try:

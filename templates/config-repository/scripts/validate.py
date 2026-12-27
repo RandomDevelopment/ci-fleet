@@ -262,10 +262,7 @@ def validate_docker_network_policy(
 
 def scan_forbidden_paths(repo_root: Path, validation: Validation) -> None:
     for path in repo_root.rglob("*"):
-        try:
-            relative = path.relative_to(repo_root)
-        except ValueError:
-            continue
+        relative = path.relative_to(repo_root)
         if ".git" in relative.parts:
             continue
         relative_text = relative.as_posix()
@@ -415,12 +412,11 @@ def validate_config(config: Any, validation: Validation, strict: bool, *, allow_
         "min_runners",
         "max_runners",
         "runner_resources",
-        "docker_network_policy",
     }
     for name, controller in controllers.items():
         path = f"$.controllers.{name}"
         validation.require(isinstance(name, str) and bool(SLUG.fullmatch(name)), path, "controller ID must be a unique lowercase slug")
-        if not validation.exact_keys(controller, path, controller_keys - {"docker_network_policy"}, {"status_reporting", "docker_network_policy", "docker_storage_retention", "endpoint_ui"}):
+        if not validation.exact_keys(controller, path, controller_keys, {"status_reporting", "docker_network_policy", "docker_storage_retention", "endpoint_ui"}):
             continue
         pool_name = controller.get("pool")
         location = controller.get("location")

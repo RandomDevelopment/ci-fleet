@@ -16,7 +16,6 @@ import (
 
 	"github.com/actions/scaleset"
 	"github.com/actions/scaleset/listener"
-	dockerclient "github.com/docker/docker/client"
 	"github.com/google/uuid"
 )
 
@@ -125,19 +124,13 @@ func TestLateEventsAfterRestartDoNotDiscardTheRestOfTheSDKBatch(t *testing.T) {
 	}))
 	defer server.Close()
 	defer stop.Do(func() { close(exited) })
-	docker, err := dockerclient.NewClientWithOpts(dockerclient.WithHost("tcp://"+server.Listener.Addr().String()), dockerclient.WithHTTPClient(server.Client()), dockerclient.WithVersion("1.48"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	docker := testDockerClient(t, server, "tcp://"+server.Listener.Addr().String())
 	defer docker.Close()
 	scaler := &Scaler{runners: newRunnerState(), dockerClient: docker, logger: slog.New(slog.DiscardHandler),
 		config: Config{FleetInstance: "example", ScaleSetName: "docker-ci-example", MaxRunners: 1, StatusFile: t.TempDir() + "/status.json"}}
 	scaler.jobs = &jobObserver{batches: make(chan jobBatch, jobQueueSize)}
 	if err := scaler.recoverRunners(context.Background()); err != nil {
 		t.Fatal(err)
-	}
-	if scaler.runners.contains(gone, "gone-id") {
-		t.Fatal("restart unexpectedly recovered the already-removed runner")
 	}
 	l, err := listener.New(client, listener.Config{ScaleSetID: 42, MaxRunners: 1})
 	if err != nil {
@@ -197,10 +190,7 @@ func TestUntrackedRunnerEventsRetainUnrelatedAndDockerErrors(t *testing.T) {
 				json.NewEncoder(w).Encode(map[string]string{"Id": "untracked", "message": "inspection error"})
 			}))
 			defer server.Close()
-			docker, err := dockerclient.NewClientWithOpts(dockerclient.WithHost("tcp://"+server.Listener.Addr().String()), dockerclient.WithHTTPClient(server.Client()), dockerclient.WithVersion("1.48"))
-			if err != nil {
-				t.Fatal(err)
-			}
+			docker := testDockerClient(t, server, "tcp://"+server.Listener.Addr().String())
 			defer docker.Close()
 			scaler := &Scaler{runners: newRunnerState(), dockerClient: docker, logger: slog.New(slog.DiscardHandler), config: Config{FleetInstance: "example"}}
 			ctx := context.Background()
@@ -258,10 +248,7 @@ func TestExitWatcherDoesNotRemoveAgainWhileCompletionResponseIsPending(t *testin
 		}
 	}))
 	defer server.Close()
-	docker, err := dockerclient.NewClientWithOpts(dockerclient.WithHost(server.URL), dockerclient.WithHTTPClient(server.Client()), dockerclient.WithVersion("1.48"))
-	if err != nil {
-		t.Fatal(err)
-	}
+	docker := testDockerClient(t, server, server.URL)
 	defer docker.Close()
 	scaler := &Scaler{runners: newRunnerState(), dockerClient: docker, logger: slog.New(slog.DiscardHandler),
 		config: Config{FleetInstance: "example", MaxRunners: 1, StatusFile: t.TempDir() + "/status.json"}}

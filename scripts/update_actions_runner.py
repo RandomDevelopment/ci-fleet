@@ -105,16 +105,14 @@ def _release_assets(release_data: dict[str, object], version: str) -> tuple[Asse
     if not isinstance(raw_assets, list):
         raise UpdateError("stable release assets are missing or malformed")
 
-    parsed_assets: list[dict[str, object]] = []
     for raw_asset in raw_assets:
         if not isinstance(raw_asset, dict) or not isinstance(raw_asset.get("name"), str):
             raise UpdateError("stable release contains a malformed asset record")
-        parsed_assets.append(raw_asset)
 
     assets: list[Asset] = []
     for architecture in ("x64", "arm64"):
         name = f"actions-runner-linux-{architecture}-{version}.tar.gz"
-        matches = [asset for asset in parsed_assets if asset["name"] == name]
+        matches = [asset for asset in raw_assets if asset["name"] == name]
         if len(matches) != 1:
             raise UpdateError(f"expected exactly one release asset named {name}, found {len(matches)}")
         raw_asset = matches[0]
@@ -237,8 +235,6 @@ def download_and_hash(
     if downloaded != asset.size:
         raise UpdateError(f"runner archive size does not match release metadata: {asset.name}")
     checksum = digest.hexdigest()
-    if SHA256_RE.fullmatch(checksum) is None:
-        raise UpdateError(f"calculated malformed SHA-256 for {asset.name}")
     validate_archive(destination)
     return checksum
 

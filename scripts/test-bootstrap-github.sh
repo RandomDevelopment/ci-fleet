@@ -464,7 +464,7 @@ done
 approval_install_root=$approval_root
 gate_before=$(sha256sum "$approval_install_root/etc/ci-fleet/host.env" "$FAKE_BOOTSTRAP_STATE")
 : >"$FAKE_BOOTSTRAP_LOG"
-if PATH="$fake_bin:$PATH" CI_FLEET_TESTING=1 CI_FLEET_ROOT_PREFIX=$approval_install_root FAKE_BOOTSTRAP_APPROVAL_READS=1 FAKE_BOOTSTRAP_ORGANIZATION=acme-org "$bootstrap" --organization acme-org --instance example-ci-01 \
+if PATH="$fake_bin:$PATH" CI_FLEET_TESTING=1 CI_FLEET_ROOT_PREFIX=$approval_install_root FAKE_BOOTSTRAP_APPROVAL_READS=1 "$bootstrap" --organization acme-org --instance example-ci-01 \
   --config-repository acme-org/config --runner-group example-ci-experimental --allow-repository acme-org/example-repo=101 \
   >"$tmp/unapproved.out" 2>"$tmp/unapproved.err"; then fail 'unapproved candidate reached routing provisioning'; fi
 grep -Fq 'configuration approval rejected before runner-group provisioning' "$tmp/unapproved.err" || fail 'unapproved candidate did not reach the protected verifier'

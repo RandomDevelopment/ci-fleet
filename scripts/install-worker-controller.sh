@@ -1787,7 +1787,6 @@ make_checkpoint() {
     chmod 0600 "$checkpoint_dir/current-absent"
   fi
   if [[ -f "$rendered_env" ]]; then
-    [[ "$testing" != 1 ]] || expected_owner=$(id -u)
     [[ $(stat -c %u "$rendered_env") == "$expected_owner" && $(stat -c %a "$rendered_env") == 600 ]] || die "rendered environment must be owned by root with mode 0600: $rendered_env"
     install -m 0600 "$rendered_env" "$checkpoint_dir/ci-fleet.env"
     install -m 0600 "$rendered_env" "$checkpoint_dir/image-env"
@@ -2151,7 +2150,6 @@ PY
           systemctl enable --now "$opt_timer" >/dev/null
         elif [[ -f "$systemd_dir/$opt_timer" ]]; then systemctl disable --now "$opt_timer" >/dev/null; fi
       elif [[ -f "$systemd_dir/$opt_timer" ]]; then
-        # Local checkout path — disable and stop any previously enabled timer
         systemctl disable --now "$opt_timer" >/dev/null
       fi
     ;; esac
@@ -2573,7 +2571,6 @@ PYTHON
   elif [[ -f "$checkpoint_dir/install-state.json" || -f "$checkpoint_dir/ci-fleet.env" ]]; then
     load_installed_controller_identity "$checkpoint_dir/install-state.json" "$checkpoint_dir/ci-fleet.env"
     drain_env=$checkpoint_dir/ci-fleet.env
-    [[ -n "$drain_release" ]] || drain_release=$checkpoint_release
   fi
   if ! try_drain_current true "$drain_env" "$drain_release"; then
     note "ROLLBACK_FAILED reason=$drain_error"
@@ -3055,7 +3052,6 @@ perform_converge() {
     export CI_FLEET_POLICY_STATUS_CONFIGURED=$status_reporting_configured
     export CI_FLEET_POLICY_PREBUILT=$build_before_drain
     export CI_FLEET_POLICY_MODE=$mode
-    policy_status=0
     trap on_policy_term TERM
     if transaction_result_enabled; then
       "$release_dir/scripts/apply-docker-network-policy.sh" --env "$policy_env" --checkpoint "$network_policy_checkpoint" &
@@ -3104,7 +3100,6 @@ perform_converge() {
   fi
   controller_id=$desired_controller_id
   run_candidate_preflight
-  if ! $build_before_drain; then build_candidate; fi
   activate_candidate
   transaction_active=false
   sync_observer "$rendered_env" "$release_dir"
@@ -3131,7 +3126,6 @@ perform_rollback() {
   fi
   candidate_env=$checkpoint_env
   docker_network_policy_matches || die 'rollback requires Docker network-policy reconciliation through --upgrade'
-  transaction_started=true
   restore_checkpoint || die 'checkpoint restoration failed'
   if [[ ! -x "$release_dir/scripts/capacity-sample.sh" ]]; then remove_capacity_history; fi
   if [[ ! -f "$release_dir/scripts/disk_admission_sample.py" ]]; then remove_disk_admission_export; fi
@@ -3261,7 +3255,6 @@ case "$mode" in
       checkpoint_dir=$bootstrap_lkg_checkpoint
       candidate_env=$checkpoint_dir/ci-fleet.env
       docker_network_policy_matches || die 'last-known-good checkpoint requires Docker network-policy reconciliation'
-      transaction_started=true
       restore_checkpoint || die 'last-known-good checkpoint restoration failed'
       if [[ ! -x "$release_dir/scripts/capacity-sample.sh" ]]; then remove_capacity_history; fi
       if [[ ! -f "$release_dir/scripts/disk_admission_sample.py" ]]; then remove_disk_admission_export; fi

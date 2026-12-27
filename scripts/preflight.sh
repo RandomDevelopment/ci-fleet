@@ -2,7 +2,6 @@
 set -Eeuo pipefail
 
 failures=0
-warnings=0
 managed=false
 
 usage() { printf 'usage: %s [--managed]\n' "$0" >&2; }
@@ -16,7 +15,6 @@ while (($#)); do
 done
 
 ok() { printf 'OK %s\n' "$*"; }
-warn() { printf 'WARN %s\n' "$*"; warnings=$((warnings + 1)); }
 fail() { printf 'FAIL %s\n' "$*" >&2; failures=$((failures + 1)); }
 
 required=(
@@ -94,7 +92,7 @@ if command -v docker >/dev/null; then
 fi
 
 if ((failures > 0)); then
-  printf 'PREFLIGHT_FAILED failures=%d warnings=%d\n' "$failures" "$warnings" >&2
+  printf 'PREFLIGHT_FAILED failures=%d warnings=0\n' "$failures" >&2
   exit 2
 fi
-printf 'PREFLIGHT_OK warnings=%d\n' "$warnings"
+printf 'PREFLIGHT_OK warnings=0\n'

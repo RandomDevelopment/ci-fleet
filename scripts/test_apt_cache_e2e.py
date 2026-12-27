@@ -153,7 +153,6 @@ def main():
                 raise RuntimeError(f"APT_CACHE_E2E_FAILED step=cache readiness state={state} curl_exit={ready.returncode} http_status={status}")
             # Readiness may not create a transfer log until the first APT request.
             run("docker", "exec", cache, "touch", "/var/log/apt-cacher-ng/apt-cacher.log")
-            step = "fresh runner package installs"
             install = "apt-get -o Acquire::Check-Valid-Until=false update && apt-get install -y --no-install-recommends hello"
             for index in range(2):
                 client = prefix + f"-runner-{index}"

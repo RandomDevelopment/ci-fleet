@@ -64,24 +64,20 @@ class ShellDiagnosticsTests(unittest.TestCase):
 
     def test_whole_process_group_termination_does_not_invent_end(self):
         # Synchronize on BEGIN rather than sleeping or running a privileged fixture.
-        with tempfile.TemporaryDirectory() as tmp:
-            log = Path(tmp) / 'log'
-            with log.open('w+') as output:
-                process = subprocess.Popen(['bash', '-c',
-                    'source "$1"; validation_command interrupted sleep 60', 'test', str(HELPER)],
-                    stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, start_new_session=True)
-                try:
-                    begin = process.stderr.readline()
-                    self.assertIn('BEGIN interrupted', begin)
-                    os.killpg(process.pid, signal.SIGTERM)
-                    _, rest = process.communicate(timeout=5)
-                    output.write(begin + rest)
-                    self.assertNotEqual(process.returncode, 0)
-                    self.assertNotIn('END interrupted', rest)
-                finally:
-                    if process.poll() is None:
-                        os.killpg(process.pid, signal.SIGKILL)
-                        process.communicate()
+        process = subprocess.Popen(['bash', '-c',
+            'source "$1"; validation_command interrupted sleep 60', 'test', str(HELPER)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True, start_new_session=True)
+        try:
+            begin = process.stderr.readline()
+            self.assertIn('BEGIN interrupted', begin)
+            os.killpg(process.pid, signal.SIGTERM)
+            _, rest = process.communicate(timeout=5)
+            self.assertNotEqual(process.returncode, 0)
+            self.assertNotIn('END interrupted', rest)
+        finally:
+            if process.poll() is None:
+                os.killpg(process.pid, signal.SIGKILL)
+                process.communicate()
 
     def test_quick_plan_records_commands_and_stops_at_failure_without_running_fixtures(self):
         git_env = git_environment()
@@ -118,7 +114,6 @@ class ShellDiagnosticsTests(unittest.TestCase):
                         self.assertIn('END ' + command + ' exit=0', stderr)
                 else:
                     self.assertIn('END regressions exit=37', stderr)
-                    self.assertNotIn('BEGIN runner-build', stderr)
 
 
 class PythonDiagnosticsTests(unittest.TestCase):

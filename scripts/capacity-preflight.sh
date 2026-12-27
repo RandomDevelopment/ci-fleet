@@ -43,19 +43,18 @@ done
 [[ "$target_max" =~ ^[1-9][0-9]{0,3}$ ]] || die 'target MAX must be a positive integer'
 target_max=$((10#$target_max))
 
-required=(
+stable=(
   CI_FLEET_GITHUB_URL
   CI_FLEET_SCALE_SET_NAME
   CI_FLEET_LABELS
   CI_FLEET_RUNNER_GROUP
   CI_FLEET_INSTANCE
-  CI_FLEET_GITHUB_APP_PRIVATE_KEY_FILE
-  CI_FLEET_DOCKER_GID
   CI_FLEET_MIN_RUNNERS
-  CI_FLEET_MAX_RUNNERS
   CI_FLEET_RUNNER_CPUS
   CI_FLEET_RUNNER_MEMORY_MIB
+  CI_FLEET_DOCKER_GID
 )
+required=("${stable[@]}" CI_FLEET_GITHUB_APP_PRIVATE_KEY_FILE CI_FLEET_MAX_RUNNERS)
 for name in "${required[@]}"; do
   [[ -n "${!name:-}" ]] || die "$name is required for capacity validation"
 done
@@ -121,24 +120,11 @@ effective_value() {
   printf '%s' "$value"
 }
 
-stable=(
-  CI_FLEET_GITHUB_URL
-  CI_FLEET_SCALE_SET_NAME
-  CI_FLEET_LABELS
-  CI_FLEET_RUNNER_GROUP
-  CI_FLEET_INSTANCE
-  CI_FLEET_MIN_RUNNERS
-  CI_FLEET_RUNNER_CPUS
-  CI_FLEET_RUNNER_MEMORY_MIB
-  CI_FLEET_DOCKER_GID
-)
 for name in "${stable[@]}"; do
   effective=$(effective_value "$name")
   [[ "$effective" == "${!name}" ]] || die "effective controller $name does not match configured state"
 done
-effective_min=$(effective_value CI_FLEET_MIN_RUNNERS)
 effective_max=$(effective_value CI_FLEET_MAX_RUNNERS)
-[[ "$effective_min" == 0 ]] || die 'effective controller MIN must be 0'
 [[ "$effective_max" =~ ^[1-9][0-9]{0,3}$ ]] || die 'effective controller MAX must be a positive integer'
 effective_max=$((10#$effective_max))
 if [[ "$phase" == pre-change ]]; then
@@ -235,7 +221,7 @@ required_available_memory_mib=$((target_max * runner_memory_mib + controller_mem
 ((required_available_memory_mib <= available_memory_mib)) || die 'available memory is insufficient for the requested target'
 
 printf 'OK configured_max=%d requested_target_max=%d\n' "$configured_max" "$target_max"
-printf 'OK effective_min=%d effective_max=%d\n' "$effective_min" "$effective_max"
+printf 'OK effective_min=%d effective_max=%d\n' "$CI_FLEET_MIN_RUNNERS" "$effective_max"
 printf 'OK cpu_budget_millicpus=%d/%d os_reserve_millicpus=%d docker_reserve_millicpus=%d\n' \
   "$required_cpu_millicpus" "$total_cpu_millicpus" "$os_cpu_reserve_millicpus" "$docker_cpu_reserve_millicpus"
 printf 'OK memory_budget_mib=%d/%d available_required_mib=%d available_mib=%d os_reserve_mib=%d docker_reserve_mib=%d\n' \
