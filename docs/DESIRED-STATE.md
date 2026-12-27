@@ -27,47 +27,15 @@ exception does not admit other infrastructure addresses or runtime details.
 
 ## Schema v3
 
-Each runner pool declares:
+Use the [schema](../templates/config-repository/fleet.schema.json) and
+[example](../templates/config-repository/fleet.json) for controller and pool
+fields. The [policy tests](../templates/config-repository/scripts/test_policy.py)
+cover group ownership, routing, lifecycle, capacity and network sizing.
 
-- a logical GitHub runner group;
-- stable shared routing labels;
-- explicitly allowed repositories;
-- `public_repositories: false`;
-- an infrastructure `capacity_budget`;
-- `job_submission_policy: all-independent-jobs`.
-
-Each controller has a unique object key and declares:
-
-- its pool and logical location;
-- `active`, `drained`, or `disabled` state;
-- a unique scale-set name;
-- `experimental`, `stable`, or `retiring` lifecycle;
-- a full pinned ci-fleet engine commit;
-- a zero managed minimum and reviewed maximum runner capacity;
-- CPU cores and memory per ephemeral runner;
-- reviewed Docker default-address pools, an optional default-bridge gateway CIDR,
-  a positive per-runner network bound, and a reserved subnet count.
-
-Active and drained controllers reserve their configured maximum against the pool budget. A drained controller has zero effective runtime capacity but keeps its reservation, so an undrain cannot silently overcommit the pool. Disabled controllers reserve no capacity.
-
-The Docker network policy uses IPv4 CIDR `base` values and a Docker subnet
-prefix `size` no longer than `/29`, which leaves enough addresses for an
-ordinary Compose network. A policy may declare at most 64 pools. Validation
-rejects malformed or overlapping pools, allocation prefixes broader than their
-base, and active or drained policies with fewer subnets than
-`max_runners * networks_per_runner + reserve_subnets + 1`. The final subnet is reserved for the
-persistent controller Compose network. Disabled controllers do not reserve
-runner subnet capacity, but their retained policy must still cover the reserve
-and controller network. `default_bridge_cidr`, when present, is an IPv4
-interface address and prefix such as `192.0.2.1/28`, not a canonical network
-base. Its address must be a usable gateway, its prefix must leave room for
-containers, and its subnet must not overlap any default-address pool. After
-excluding the network, broadcast, and bridge gateway addresses, it must provide
-at least `max_runners + reserve_subnets` container addresses. Size the
-default bridge for concurrent containers attached without an explicit network.
-Size `default_address_pools` separately for job and controller networks. The
-existing `max_runners * networks_per_runner + reserve_subnets + 1` arithmetic
-applies only to those pools.
+Draining stops new work but keeps capacity reserved for recovery. Size Docker
+address pools for concurrent job networks, the controller network and spare
+subnets. Size the optional default bridge separately for containers that
+join it directly. Its CIDR includes the gateway address.
 
 Real Docker network values belong only in the private desired-state repository
 under the narrow exception above. Public examples use RFC 5737 documentation
@@ -145,15 +113,8 @@ in this PR. This scope does not create or remove networks, prune resources,
 alter controller scale, change downstream-consumer labels, or authorize
 application production deployment.
 
-Managed prewarmed runners are not currently supported: `min_runners` is fixed at zero in schema, semantic validation, rendering, and preflight. This keeps idle privileged workers absent and prevents reviewed configuration from passing validation only to fail host adoption.
-
-The authoritative fictional contract is in [`templates/config-repository`](../templates/config-repository/README.md).
-
-## Application parallelism rule
-
-Application workflows submit every independent task and shard. They must not use GitHub Actions `strategy.max-parallel` to represent how many fleet workers exist. GitHub queues excess jobs; private infrastructure policy decides how many run simultaneously.
-
-An application may use a concurrency limit only for a documented external-system restriction such as a vendor rate limit or a single-writer test fixture. That exception must not be based on current worker count.
+The [project standard](PROJECT-STANDARD.md#infrastructure-owned-capacity)
+covers application concurrency and exceptions for external limits.
 
 ## Prepare host-local identity
 

@@ -2,27 +2,17 @@
 
 These files demonstrate the required shape of a project-owned Docker test environment. They are not intended to be copied without review.
 
-## Files
-
-- `Dockerfile.test`: example project test image.
-- `compose.ci.yaml`: internal test and database services without fixed container names or host ports.
-- `scripts/ci/run.sh`: standard fast/full entrypoint with run-scoped naming and cleanup.
-
 ## Adapting a project
 
-1. Copy the relevant files into the project.
-2. Make the entrypoint executable:
+Copy the files into your project. Review the runtime and service image pins, list the
+application files to copy in [Dockerfile.test](Dockerfile.test), and replace
+the fictional database credentials with CI-only values. Keep `scripts/ci/run.sh` executable.
 
-   ```bash
-   chmod +x scripts/ci/run.sh
-   ```
-
-3. Replace the example Node image with the project's actual runtime image.
-4. Pin all production base and service images to reviewed versions or digests.
-5. Replace the example database credentials with generated, CI-only values when appropriate.
-6. Implement `scripts/test-fast.sh` and `scripts/test-full.sh`, or make the entrypoint delegate to existing project scripts.
-7. Run both suites locally.
-8. Complete the [Project Compliance Checklist](../../docs/COMPLIANCE-CHECKLIST.md).
+Implement `scripts/test-<task>.sh` for each [planned task](scripts/ci/plan.json)
+or delegate to existing tests. The [adapter](scripts/ci/run.sh) passes the
+shard index and total. Run both aggregates and the lint shard locally before
+trying the [manual workflow](../workflows/experimental-smoke.yml.example).
+Use the [cutover checklist](../../docs/COMPLIANCE-CHECKLIST.md) for migration.
 
 ## Existing Dockerized projects
 

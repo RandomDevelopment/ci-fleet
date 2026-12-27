@@ -261,8 +261,8 @@ Record from the installation page URL and app page:
 `/etc/ci-fleet/host.env` (root-owned `0600`, never committed):
 
 ```bash
-CI_FLEET_GITHUB_APP_CLIENT_ID=<client id>
-CI_FLEET_GITHUB_APP_INSTALLATION_ID=<installation id>
+CI_FLEET_GITHUB_APP_CLIENT_ID=REPLACE_WITH_CLIENT_ID
+CI_FLEET_GITHUB_APP_INSTALLATION_ID=REPLACE_WITH_INSTALLATION_ID
 CI_FLEET_GITHUB_APP_PRIVATE_KEY_FILE=/etc/ci-fleet/secrets/github-app.pem
 ```
 
@@ -272,8 +272,7 @@ stored.
 
 ## 6. Verify
 
-The token helper writes a token to stdout. Every verification invocation must
-redirect stdout to `/dev/null`; exit status alone is the result.
+The token helper prints a credential. Check only its exit status.
 
 Before installation, use only a reviewed checkout at the intended immutable
 commit. Confirm `git rev-parse HEAD` is that commit, ensure the checkout is

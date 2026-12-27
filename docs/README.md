@@ -4,8 +4,6 @@ Use this index to find ci-fleet concepts, requirements, examples, and step-by-st
 
 ## Start here
 
-Operators can start with the task below. Agents use the [task-routing checklist](../AGENTS.md#route-the-task) to check scope and authority before following the same guides.
-
 | I want to… | Read |
 | --- | --- |
 | Run my first CI job | [First fleet job quickstart](QUICKSTART.md) |
@@ -109,10 +107,5 @@ The schema-v3 worker-controller installer is implemented as `scripts/install-wor
 
 Examples use fictional values and are starting points. Pin reviewed actions and images before production use.
 
-## Documentation rules
-
-- Mandatory instructions live in this repository.
-- Implementation changes update affected documentation in the same pull request.
-- Real secrets, hostnames, internal addresses, and private repository inventories never appear in public examples.
-- The GitHub Wiki is not an independent source of operational truth.
-- A future generated documentation site may improve browsing, but repository Markdown remains its source.
+Update the guides with the implementation. Keep private inventories and
+credentials out of examples. This repository is the source for published guides.

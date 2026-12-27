@@ -282,6 +282,10 @@ def scan_tree_path_list(path_list: Path, validation: Validation) -> None:
             validation.errors.append(f"{relative_text}: secret-bearing files are forbidden")
 
 
+def unique_strings(values: list[Any]) -> bool:
+    return all(isinstance(value, str) for value in values) and len(values) == len(set(values))
+
+
 def validate_config(config: Any, validation: Validation, strict: bool, *, allow_manager_staging: bool = False) -> None:
     required_top = {
         "schema_version",
@@ -341,13 +345,13 @@ def validate_config(config: Any, validation: Validation, strict: bool, *, allow_
                 runner_groups[runner_group] = name
         validation.require(isinstance(labels, list) and bool(labels), f"{path}.routing_labels", "must be a non-empty list")
         if isinstance(labels, list):
-            validation.require(len(labels) == len(set(labels)), f"{path}.routing_labels", "must contain unique labels")
+            validation.require(unique_strings(labels), f"{path}.routing_labels", "must contain unique labels")
             for index, label in enumerate(labels):
                 validation.require(isinstance(label, str) and bool(SLUG.fullmatch(label)), f"{path}.routing_labels[{index}]", "must be a lowercase slug")
                 validation.require(str(label).lower() != "self-hosted", f"{path}.routing_labels[{index}]", "do not repeat GitHub's implicit self-hosted label")
         validation.require(isinstance(repos, list) and bool(repos), f"{path}.allowed_repositories", "must be a non-empty list")
         if isinstance(repos, list):
-            validation.require(len(repos) == len(set(repos)), f"{path}.allowed_repositories", "must contain unique repositories")
+            validation.require(unique_strings(repos), f"{path}.allowed_repositories", "must contain unique repositories")
             for index, repository in enumerate(repos):
                 validation.require(isinstance(repository, str) and bool(REPOSITORY.fullmatch(repository)), f"{path}.allowed_repositories[{index}]", "must be owner/repository")
         validation.require(pool.get("public_repositories") is False, f"{path}.public_repositories", "must be false; this fleet is for trusted private repositories")
@@ -507,7 +511,7 @@ def validate_config(config: Any, validation: Validation, strict: bool, *, allow_
         names = environment.get("required_secret_names")
         validation.require(isinstance(names, list), f"{path}.required_secret_names", "must be a list")
         if isinstance(names, list):
-            validation.require(len(names) == len(set(names)), f"{path}.required_secret_names", "must contain unique names")
+            validation.require(unique_strings(names), f"{path}.required_secret_names", "must contain unique names")
             for index, secret_name in enumerate(names):
                 validation.require(isinstance(secret_name, str) and bool(SECRET_NAME.fullmatch(secret_name)), f"{path}.required_secret_names[{index}]", "must be an uppercase secret name, never a value")
         if host_group in groups and groups[host_group].get("environment_class") == "production":
@@ -556,9 +560,9 @@ def validate_config(config: Any, validation: Validation, strict: bool, *, allow_
         deployments = project.get("deployments")
         validation.require(isinstance(deployments, list) and bool(deployments), f"{path}.deployments", "must be a non-empty list")
         if isinstance(deployments, list):
-            validation.require(len(deployments) == len(set(deployments)), f"{path}.deployments", "must contain unique environments")
+            validation.require(unique_strings(deployments), f"{path}.deployments", "must contain unique environments")
             for index, deployment in enumerate(deployments):
-                validation.require(deployment in environments, f"{path}.deployments[{index}]", "must reference a declared environment")
+                validation.require(isinstance(deployment, str) and deployment in environments, f"{path}.deployments[{index}]", "must reference a declared environment")
         if strict:
             validation.require(repository != "example-org/example-app", f"{path}.repository", "replace the example repository before use")
 

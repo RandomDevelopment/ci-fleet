@@ -24,13 +24,10 @@ The verifier hashes original config bytes and authenticates the original
 R-to-manifest-to-C descriptor chain, source revision and exact Linux architecture.
 Inspect JSON serialization and config-ID lookups are not content proof.
 
-The first protocol supports one runnable platform per role, a direct manifest or
-one original singleton index, and regular tar entries. It consumes the complete
-bounded response, validates tar checksums and ending, hashes digest-addressed
-blobs and checks selected layer closure. Duplicate JSON keys or archive names,
-links, unsafe paths, extensions, incomplete descriptors, corruption, truncation,
-HTTP framing failures and trailing daemon errors fail preparation. Layers are
-streamed without spooling. The proof does not claim root-filesystem replay.
+Use a single runnable platform per role. The
+[identity tests](../tests/test_managed_image_identity.py) cover descriptor
+chains, tar boundaries, corrupt layers and incomplete responses.
+This verification does not replay the root filesystem.
 
 `CI_FLEET_CONTROLLER_IMAGE_DIGEST` and `CI_FLEET_RUNNER_IMAGE_DIGEST` retain C.
 The installer derives `CI_FLEET_CONTROLLER_RUNTIME_IMAGE_ID` and
@@ -150,9 +147,8 @@ The Go build image was updated to 1.27.3 on 2026-10-30. This patch fixes
 amd64 and arm64. The controller's module requires 1.27.3 for `actions/scaleset`
 0.5.0.
 
-The controller builds with Go 1.27.5, matching the pinned builder. The build
-stage sets `GOTOOLCHAIN=local` so a higher module requirement fails instead of
-downloading a different toolchain.
+The [controller build](../controller/Dockerfile) uses the local Go toolchain.
+Update the builder before raising the module requirement beyond it.
 
 The Go 1.27.3 Bookworm build-image digest was refreshed on 2026-11-10. Docker
 Hub manifest and config bytes match their digests for Linux amd64 and arm64;
@@ -296,15 +292,17 @@ Repeat the build on every supported host architecture. After each architecture's
 repeated config digests match, add them to one private desired-state entry:
 
 ```json
-"managed_images": {
-  "FULL_ENGINE_COMMIT": {
-    "amd64": {
-      "controller": "sha256:REVIEWED_AMD64_CONTROLLER_CONFIG_DIGEST",
-      "runner": "sha256:REVIEWED_AMD64_RUNNER_CONFIG_DIGEST"
-    },
-    "arm64": {
-      "controller": "sha256:REVIEWED_ARM64_CONTROLLER_CONFIG_DIGEST",
-      "runner": "sha256:REVIEWED_ARM64_RUNNER_CONFIG_DIGEST"
+{
+  "managed_images": {
+    "FULL_ENGINE_COMMIT": {
+      "amd64": {
+        "controller": "sha256:REVIEWED_AMD64_CONTROLLER_CONFIG_DIGEST",
+        "runner": "sha256:REVIEWED_AMD64_RUNNER_CONFIG_DIGEST"
+      },
+      "arm64": {
+        "controller": "sha256:REVIEWED_ARM64_CONTROLLER_CONFIG_DIGEST",
+        "runner": "sha256:REVIEWED_ARM64_RUNNER_CONFIG_DIGEST"
+      }
     }
   }
 }

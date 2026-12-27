@@ -294,6 +294,16 @@ class WorkerObserverTests(unittest.TestCase):
         self.assertIsNone(record["evidence"]["transaction"]["outcome"])
 
     def test_request_and_response_bounds(self):
+        self.assertLessEqual(http.MAX_HEADERS, 16 * 1024)
+        self.assertLessEqual(http.MAX_RESPONSE, 1024 * 1024)
+        self.assertLessEqual(http.HEADER_SECONDS, 5)
+        self.assertLessEqual(http.IO_SECONDS, 30)
+        self.assertLessEqual(ui.PAGE_SIZE, 100)
+        self.assertLessEqual(store.MAX_ENDPOINT_BYTES, 64 * 1024)
+        self.assertLessEqual(store.MAX_JOB_BYTES, 4 * 1024 * 1024)
+        self.assertLessEqual(store.MAX_EXPORT_BYTES, 16 * 1024 * 1024)
+        self.assertGreaterEqual(jobs.MIN_INTERVAL_NS, 60 * 10**9)
+        self.assertLessEqual(jobs.AGE, 7 * 86400)
         with socket.create_connection(self.server.server_address, timeout=5) as connection:
             connection.sendall(b"GET / HTTP/1.1\r\nHost: observer\r\nX-Long: " + b"x" * http.MAX_HEADERS)
             response = connection.makefile("rb")

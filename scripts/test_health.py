@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import configparser
 import copy
 import json
 import os
@@ -45,7 +46,55 @@ def network_policy_values() -> dict[str, str]:
     }
 
 
+class FleetUnitTests(unittest.TestCase):
+    def unit(self, name, section):
+        path = ROOT / "host/systemd" / f"ci-fleet-{name}.{section.lower()}"
+        config = configparser.ConfigParser(interpolation=None)
+        config.optionxform = str
+        config.read_string(path.read_text())
+        return config[section]
+
+    def test_maintenance_schedules_and_service_targets(self):
+        for name, interval in (("capacity", "30s"), ("health", "5min"), ("drift", "15min"),
+                               ("reconcile", "5min"), ("cleanup", "hourly"), ("tester-health", "5m"),
+                               ("tester-cleanup", "15m"), ("observer-publish", "30s"),
+                               ("tester-observer-publish", "30s"), ("deployer-observer-publish", "30s")):
+            with self.subTest(timer=name):
+                timer = self.unit(name, "Timer")
+                service = f"ci-fleet-{name}.service"
+                self.assertEqual(timer.get("Unit", service), service)
+                self.assertIn("ExecStart", self.unit(name, "Service"))
+                key = "OnUnitInactiveSec" if name.endswith("-observer-publish") else "OnUnitActiveSec"
+                self.assertEqual(timer["OnCalendar" if name == "cleanup" else key], interval)
+        cleanup = self.unit("cleanup", "Service")
+        self.assertEqual(cleanup["EnvironmentFile"], "/etc/ci-fleet/ci-fleet.env")
+        self.assertEqual(cleanup["WorkingDirectory"], "/opt/ci-fleet/current")
+        self.assertEqual(cleanup["ExecStart"], "/opt/ci-fleet/current/scripts/cleanup.sh --apply")
+
+    def test_observers_have_only_loopback_and_their_own_backend_credential(self):
+        for name, role in (("observer", ""), ("tester-observer", "-tester"), ("deployer-observer", "-deployer")):
+            with self.subTest(role=role):
+                listener = self.unit(name, "Socket")
+                self.assertEqual({k: v for k, v in listener.items() if k.startswith("Listen")},
+                                 {"ListenStream": "127.0.0.1:80"})
+                self.assertEqual(listener["Accept"], "no")
+                service = self.unit(name, "Service")
+                self.assertEqual(service["LoadCredential"], f"backend-bearer:/etc/ci-fleet{role}/observer/backend-bearer")
+                self.assertEqual(service["SupplementaryGroups"], f"ci-fleet-{name}")
+                self.assertEqual(service["CapabilityBoundingSet"], "")
+                self.assertEqual(service["ProtectSystem"], "strict")
+                for option in ("DynamicUser", "PrivateNetwork", "NoNewPrivileges", "PrivateDevices", "ProtectHome"):
+                    self.assertEqual(service[option], "yes", option)
+                self.assertLessEqual({"-/run/docker.sock", "-/var/lib/docker", f"/etc/ci-fleet{role}",
+                                      f"/var/lib/ci-fleet{role}"}, set(service["InaccessiblePaths"].split()))
+                self.assertEqual((service["MemoryMax"], service["TasksMax"], service["CPUQuota"]), ("128M", "24", "25%"))
+
+
 class HealthTests(unittest.TestCase):
+    def test_capacity_retention_limits(self) -> None:
+        self.assertEqual(health.CAPACITY_RETENTION_SECONDS, 8 * 86400)
+        self.assertEqual((health.CAPACITY_MAX_SAMPLES, health.CAPACITY_COMPACT_SAMPLES), (24000, 26000))
+
     def assert_unavailable_network(self, network: dict) -> None:
         self.assertEqual(network, {"configured": 16, "reserve": 1, "state": "unavailable"})
         snapshot = {**healthy_snapshot(), "docker_network_headroom": network}

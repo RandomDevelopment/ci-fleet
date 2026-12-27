@@ -204,18 +204,12 @@ profile = json.loads(profile_path.read_text())
 security_options = ["no-new-privileges", "seccomp=" + json.dumps(profile)]
 ```
 
-This is Docker's inline JSON seccomp option, not a daemon-side filename. The
-broker parses with duplicate-key and non-finite-number rejection, canonicalizes
-with `json.dumps(profile, sort_keys=True, separators=(",", ":"))`, and requires
-SHA-256 `f8f5cbe84f4135431d920e43e676b641d538ea24be76ddef4656a86015bac6e7`.
-Whitespace and JSON key order may vary; any changed policy content fails closed.
-No broker or installer file lookup is added. Host paths, `unconfined`, missing
-no-new-privileges and additional security options remain forbidden.
+Supply the inline profile unchanged with `no-new-privileges` and an explicit
+non-root user in the request or approved image. The
+[adapter tests](../scripts/test_deployer_adapter.py) exercise profile
+validation, inherited image users and forbidden options.
 
-The profile requires an explicit non-root `User` in the container request or
-the approved image configuration. An absent or empty request `User` inherits
-the image's declaration, as Docker does. An empty resulting user, `root` and zero
-UID declarations are rejected. Review named users in the approved image and verify the actual runtime
+Review named users in the approved image and verify the actual runtime
 UID; a username declaration alone does not attest the image's passwd contents.
 The profile permits Chromium's user-namespace sandbox operations while retaining
 the profile's default deny action and the broker's other containment limits.

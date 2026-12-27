@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+from contextlib import closing
 import json
 import sqlite3
 import tempfile
@@ -77,6 +78,49 @@ class StatusReceiverTests(unittest.TestCase):
         report = valid_report()
         self.submit(report)
         self.assertEqual(self.receiver.latest("example-ci-01", "reader-token"), report)
+
+    def test_every_report_object_matches_the_closed_public_schema(self) -> None:
+        schema = json.loads((Path(__file__).resolve().parents[1] / "schemas/status-report-v1.json").read_text())
+        report = valid_report()
+        report["docker"]["network"] = {"configured": 16, "used": 2, "free": 14, "legacy": 0}
+        report["error"] = {"code": "probe_failed", "message": "probe failed"}
+        validate = self.receiver.validate_report
+        validate(report, "example-ci-01")
+
+        def check(value, spec, path):
+            if "$ref" in spec:
+                spec = schema["$defs"][spec["$ref"].split("/")[-1]]
+            if "oneOf" in spec:
+                spec, = (item for item in spec["oneOf"] if item["type"] == "object")
+            if not isinstance(value, dict):
+                return
+            self.assertIs(spec["additionalProperties"], False, path)
+            self.assertEqual(set(value), set(spec["properties"]), path)
+            with self.subTest(path=path, field="unknown"), patch.dict(value):
+                value["private_data"] = "unexpected"
+                with self.assertRaises(status_receiver.StatusError):
+                    validate(report, "example-ci-01")
+            for name, field in spec["properties"].items():
+                with self.subTest(path=path, field=name), patch.dict(value):
+                    original = value.pop(name)
+                    if name in spec["required"]:
+                        with self.assertRaises(status_receiver.StatusError):
+                            validate(report, "example-ci-01")
+                    else:
+                        validate(report, "example-ci-01")
+                    value[name] = original
+                    check(original, field, f"{path}.{name}")
+
+        check(report, schema, "$")
+
+    def test_default_reporting_limits(self) -> None:
+        receiver = status_receiver.StatusReceiver(Path(self.temporary.name) / "defaults.db",
+                                                 {"example-ci-01": self.key}, read_token="reader-token")
+        self.assertEqual(receiver.history_limit, 288)
+        self.assertEqual(receiver.retention_seconds, 7 * 86400)
+        self.assertEqual(receiver.max_payload_bytes, 32 * 1024)
+        self.assertEqual(receiver.min_interval_seconds, 30)
+        self.assertEqual(receiver.max_clock_skew_seconds, 300)
 
     def test_network_aggregates_are_optional_but_strict_when_present(self) -> None:
         current = valid_report()
@@ -220,14 +264,14 @@ class StatusReceiverTests(unittest.TestCase):
 
     def test_persistence_failure_rolls_back_nonce_and_allows_retry(self) -> None:
         body, headers = self.signed(valid_report())
-        with sqlite3.connect(self.receiver.database) as connection:
+        with closing(sqlite3.connect(self.receiver.database)) as connection, connection:
             connection.execute("""
                 CREATE TRIGGER fail_report BEFORE INSERT ON reports
                 BEGIN SELECT RAISE(ABORT, 'test persistence failure'); END
             """)
         with self.assertRaises(sqlite3.Error):
             self.receiver.submit(body, headers, now=1_000)
-        with sqlite3.connect(self.receiver.database) as connection:
+        with closing(sqlite3.connect(self.receiver.database)) as connection, connection:
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM nonces").fetchone()[0], 0)
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM reports").fetchone()[0], 0)
             connection.execute("DROP TRIGGER fail_report")
@@ -252,7 +296,7 @@ class StatusReceiverTests(unittest.TestCase):
 
     def test_http_503_can_retry_the_same_signed_report(self) -> None:
         _, _, request = self.start_signed_request()
-        with sqlite3.connect(self.receiver.database) as connection:
+        with closing(sqlite3.connect(self.receiver.database)) as connection, connection:
             connection.execute("""
                 CREATE TRIGGER fail_report BEFORE INSERT ON reports
                 BEGIN SELECT RAISE(ABORT, 'test persistence failure'); END
@@ -261,7 +305,7 @@ class StatusReceiverTests(unittest.TestCase):
             urllib.request.urlopen(request)
         self.assertEqual(caught.exception.code, 503)
         self.assertEqual(json.load(caught.exception), {"error": "unavailable"})
-        with sqlite3.connect(self.receiver.database) as connection:
+        with closing(sqlite3.connect(self.receiver.database)) as connection, connection:
             connection.execute("DROP TRIGGER fail_report")
         with urllib.request.urlopen(request) as response:
             self.assertEqual(response.status, 202)
@@ -308,10 +352,10 @@ class StatusReceiverTests(unittest.TestCase):
         self.assert_status_error(429, "submission_too_frequent", lambda: limited.submit(second_body, second_headers, now=1_001))
         third_body, third_headers = self.signed(valid_report(generated_at=1_002), timestamp=1_002, nonce="c" * 32)
         self.assert_status_error(429, "submission_too_frequent", lambda: limited.submit(third_body, third_headers, now=1_001))
-        with sqlite3.connect(limited.database) as connection:
+        with closing(sqlite3.connect(limited.database)) as connection, connection:
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM nonces").fetchone()[0], 1)
         limited.submit(second_body, second_headers, now=1_031)
-        with sqlite3.connect(limited.database) as connection:
+        with closing(sqlite3.connect(limited.database)) as connection, connection:
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM nonces").fetchone()[0], 2)
 
     def test_schema_compatibility_and_malformed_metrics(self) -> None:
@@ -372,7 +416,7 @@ class StatusReceiverTests(unittest.TestCase):
             database, {"example-ci-01": self.key}, read_token="reader-token",
             history_limit=1, retention_seconds=3_600, min_interval_seconds=0,
         )
-        with sqlite3.connect(database) as connection:
+        with closing(sqlite3.connect(database)) as connection, connection:
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM reports").fetchone()[0], 1)
 
     def test_time_retention_is_enforced_without_traffic(self) -> None:
@@ -389,7 +433,7 @@ class StatusReceiverTests(unittest.TestCase):
         try:
             deadline = time.time() + 1
             while time.time() < deadline:
-                with sqlite3.connect(receiver.database) as connection:
+                with closing(sqlite3.connect(receiver.database)) as connection, connection:
                     if connection.execute("SELECT COUNT(*) FROM reports").fetchone()[0] == 0:
                         break
                 time.sleep(0.01)
@@ -484,17 +528,17 @@ class StatusReceiverTests(unittest.TestCase):
         self.receiver.health()
         self.receiver.health()
         self.assertEqual(sum("quick_check" in query.lower() for query in queries), 1)
-        with sqlite3.connect(self.receiver.database) as connection:
+        with closing(sqlite3.connect(self.receiver.database)) as connection, connection:
             connection.execute("DROP TABLE nonces")
         now[0] = 60.0
         with self.assertRaises(sqlite3.Error):
             self.receiver.health()
 
     def test_health_write_probe_leaves_no_application_rows(self) -> None:
-        with sqlite3.connect(self.receiver.database) as connection:
+        with closing(sqlite3.connect(self.receiver.database)) as connection, connection:
             before = tuple(connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] for table in ("reports", "nonces"))
         self.receiver.health()
-        with sqlite3.connect(self.receiver.database) as connection:
+        with closing(sqlite3.connect(self.receiver.database)) as connection, connection:
             after = tuple(connection.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0] for table in ("reports", "nonces"))
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM health_write_probe").fetchone()[0], 0)
         self.assertEqual(after, before)

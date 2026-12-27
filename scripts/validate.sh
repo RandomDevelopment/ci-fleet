@@ -29,6 +29,7 @@ validation_command python-compile python3 -m py_compile \
   scripts/test_fixture_manifest.py \
   scripts/test_validation_images.py \
   .github/actions/plan/plan.py \
+  .github/actions/plan/compare.py \
   .github/actions/plan/test_plan.py \
   scripts/desired_state.py \
   scripts/managed_image_identity.py \
@@ -149,6 +150,8 @@ for required in CI_FLEET_RUNNER_IMAGE_DIGEST CI_FLEET_CONTROLLER_IMAGE_DIGEST CI
   fi
 done
 validation_command compose-config docker compose -f deploy/compose.yaml config --quiet
+validation_command project-compose env COMPOSE_PROJECT_NAME=ci-example \
+  docker compose -f examples/project/compose.ci.yaml config --quiet
 validation_command compose-json docker compose -f deploy/compose.yaml config --format json | validation_command compose-image-check python3 -I -c '
 import json, os, sys
 services = json.load(sys.stdin)["services"]
@@ -161,7 +164,18 @@ export CI_FLEET_COMMIT
 CI_FLEET_COMMIT=$(git rev-parse HEAD)
 export CI_FLEET_VERSION=${CI_FLEET_COMMIT:0:12}
 validation_command reference-images bash "$(dirname "${BASH_SOURCE[0]}")/build-validation-images.sh"
-validation_command runner-inspect docker run --name "${CI_FLEET_VALIDATION_ID:-ci-fleet-validation}-runner-inspect" --rm --entrypoint /bin/bash "$CI_FLEET_RUNNER_IMAGE" -c './bin/Runner.Listener --version && docker --version && docker compose version && git --version'
+validation_command runner-inspect docker run --name "${CI_FLEET_VALIDATION_ID:-ci-fleet-validation}-runner-inspect" --rm -i --entrypoint /bin/bash "$CI_FLEET_RUNNER_IMAGE" -es <<'RUNNER_CHECK'
+  ./bin/Runner.Listener --version
+  docker --version
+  docker compose version
+  git --version
+  for runtime in node npm php composer python3 java javac mysql psql; do
+    if command -v "$runtime" >/dev/null; then
+      echo "Unexpected project runtime on runner PATH: $runtime" >&2
+      exit 1
+    fi
+  done
+RUNNER_CHECK
 validation_command proxy-memory python3 scripts/test_proxy_memory.py --image "$CI_FLEET_CONTROLLER_IMAGE"
 cache_args=(--reference-runner "$CI_FLEET_RUNNER_IMAGE" --reference-controller "$CI_FLEET_CONTROLLER_IMAGE")
 case ${CI_FLEET_IMAGE_COMPARISON:-required} in

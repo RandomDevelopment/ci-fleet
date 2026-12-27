@@ -32,6 +32,29 @@ class RegistryWiringTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         tasks.unreachable_test_scripts(root)
 
+    def test_action_template_and_top_level_tests_require_execution(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for path in ('.github/actions/plan/test_plan.py', 'tests/test_image.py',
+                         'templates/config-repository/scripts/test_policy.py'):
+                file = root / path
+                file.parent.mkdir(parents=True, exist_ok=True)
+                file.touch()
+            (root / 'scripts').mkdir()
+            (root / 'scripts/validate.sh').write_text('python3 -m py_compile tests/test_image.py\n')
+            template = root / 'scripts/validate-template.sh'
+            template.write_text('python3 templates/config-repository/scripts/test_policy.py\n')
+            registry = [('plan', ['python3', '.github/actions/plan/test_plan.py'], False)]
+            with self.assertRaisesRegex(ValueError, 'never runs tests/test_image.py:'):
+                tasks.unreachable_test_scripts(root, registry)
+            registry.append(('image', ['python3', 'tests/test_image.py'], False))
+            tasks.unreachable_test_scripts(root, registry)
+            with self.assertRaisesRegex(ValueError, 'never runs .github/actions/plan/test_plan.py:'):
+                tasks.unreachable_test_scripts(root, registry[1:])
+            template.write_text('# python3 templates/config-repository/scripts/test_policy.py\n')
+            with self.assertRaisesRegex(ValueError, 'never runs templates/config-repository/scripts/test_policy.py:'):
+                tasks.unreachable_test_scripts(root, registry)
+
     def test_orphan_test_script_names_the_registry(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
