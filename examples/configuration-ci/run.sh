@@ -37,13 +37,20 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 run_compose() {
+  # Defer cancellation until cleanup can identify this client.
+  local status=0
+  trap 'status=130' INT
+  trap 'status=143' TERM
   setsid "${compose[@]}" "$@" &
   pid=$!
-  local status=0
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  if (( status )); then return "$status"; fi
   wait "$pid" || status=$?
   pid=
   return "$status"
 }
 printf 'Configuration check project %s\n' "$COMPOSE_PROJECT_NAME"
 run_compose build check
-run_compose run --rm -T --no-deps check
+# Let down remove the container before its image. Auto-removal races that step.
+run_compose run -T --no-deps check

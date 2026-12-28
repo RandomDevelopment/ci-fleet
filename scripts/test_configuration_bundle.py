@@ -132,6 +132,26 @@ class BundleTests(unittest.TestCase):
         self.assertTrue(mount["read_only"])
         self.assertFalse(mount["bind"]["create_host_path"])
 
+    def test_cancel_before_recording_compose_pid(self):
+        self.assertEqual(self.package().returncode, 0)
+        docker = self.tmp / "docker"
+        docker.write_text("""#!/bin/bash
+[[ " $* " == *" down "* ]] || exec sleep 6
+if kill -0 "$(cat "$LOG.pid")" 2>/dev/null; then echo running; else echo stopped; fi > "$LOG"
+""")
+        docker.chmod(0o755)
+        log = self.tmp / "cleanup"
+        env = dict(os.environ, PATH=str(self.tmp) + os.pathsep + os.defpath, LOG=str(log))
+        # Deliver TERM exactly between starting the background client and saving $!.
+        script = r"""set -T
+trap 'if [[ $BASH_COMMAND == "pid=\$!" ]]; then echo "$!" > "$LOG.pid"; kill -TERM "$BASHPID"; fi' DEBUG
+source "$@"
+"""
+        command = ["bash", "-c", script, "bash", RUNNER / "run.sh", self.output]
+        result = subprocess.run(command, cwd=self.repo, env=env, capture_output=True, text=True, timeout=15)
+        self.assertEqual(result.returncode, 143, result.stderr)
+        self.assertEqual(log.read_text().strip(), "stopped")
+
     def test_compose_cleanup_on_success_and_failure(self):
         result = self.package(base="0" * 40)
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -147,6 +167,7 @@ for op in build run down; do
     case "$op" in
       build) exit "$BUILD_STATUS" ;;
       run)
+        [[ " $* " != *" --rm "* ]] || exit 12
         if [[ $RUN_STATUS == cancel ]]; then
           trap '' TERM
           kill -TERM "$WRAPPER_PID"
@@ -154,7 +175,7 @@ for op in build run down; do
           echo "$COMPOSE_PROJECT_NAME stuck" >> "$LOG"
         fi
         exit "$RUN_STATUS" ;;
-      down) [[ "$*" == *"--volumes"* ]] && exit "$DOWN_STATUS" ;;
+      down) [[ "$*" == *"--remove-orphans"* && "$*" == *"--volumes"* && "$*" == *"--rmi local"* ]] && exit "$DOWN_STATUS" ;;
     esac
   fi
 done
