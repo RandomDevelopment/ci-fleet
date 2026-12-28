@@ -79,6 +79,14 @@ class StatusReceiverTests(unittest.TestCase):
         self.submit(report)
         self.assertEqual(self.receiver.latest("example-ci-01", "reader-token"), report)
 
+    def test_ambiguous_status_cannot_replace_a_measurement(self) -> None:
+        body, _ = self.signed(valid_report())
+        ambiguous = body.replace(b'"busy":0', b'"busy":1,"busy":0')
+        self.assertNotEqual(body, ambiguous)
+        headers = status_auth.sign_headers("example-ci-01", ambiguous, self.key, timestamp=1000, nonce="a" * 32)
+        self.assert_status_error(400, "invalid_json", lambda: self.receiver.submit(ambiguous, headers, now=1000))
+        self.assertIsNone(self.receiver.latest("example-ci-01", "reader-token"))
+
     def test_every_report_object_matches_the_closed_public_schema(self) -> None:
         schema = json.loads((Path(__file__).resolve().parents[1] / "schemas/status-report-v1.json").read_text())
         report = valid_report()
@@ -472,6 +480,36 @@ class StatusReceiverTests(unittest.TestCase):
                 token_file.write_text(value)
                 with self.assertRaisesRegex(ValueError, "visible ASCII"):
                     status_receiver.load_auth_config(config_file)
+
+    def test_receiver_config_and_read_tokens_require_private_regular_files(self):
+        root = Path(self.temporary.name)
+        config, token = root / "auth.json", root / "read-api.token"
+        key = root / "controller-keys/example-ci-01.key"
+        key.parent.mkdir()
+        token.write_bytes(b"t" * 32)
+        key.write_bytes(b"k" * 32)
+        example = Path(__file__).resolve().parents[1] / "examples/status-auth.json"
+        config.write_bytes(example.read_bytes())
+        self.assertEqual(json.loads(config.read_bytes()), {
+            "controllers": {"example-ci-01": str(key.relative_to(root))}, "read_token_file": token.name,
+        })
+        for path in (config, token, key):
+            path.chmod(0o600)
+        self.assertEqual(status_receiver.load_auth_config(config), ({"example-ci-01": b"k" * 32}, "t" * 32))
+        for path in (config, token):
+            for mode in (0o400, 0o640, 0o700):
+                path.chmod(mode)
+                with self.subTest(path=path.name, mode=mode), self.assertRaisesRegex(ValueError, "0600"):
+                    status_receiver.load_auth_config(config)
+            path.chmod(0o600)
+            original = path.rename(root / "original")
+            path.symlink_to(original)
+            with self.subTest(path=path.name), self.assertRaises(OSError):
+                status_receiver.load_auth_config(config)
+            original.replace(path)
+        config.write_text('{"controllers":{"example-ci-01":"missing","example-ci-01":"key"},"read_token_file":"token"}')
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            status_receiver.load_auth_config(config)
 
     def test_controller_key_size_owner_and_mode(self):
         path = Path(self.temporary.name) / "status.key"

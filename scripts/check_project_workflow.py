@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check ordinary CI job timeouts, matrix concurrency and reusable workflow pins."""
+"""Check ordinary CI permissions, secrets, timeouts, matrix concurrency and workflow pins."""
 from __future__ import annotations
 
 import argparse
@@ -32,17 +32,55 @@ def fields(node, path: str) -> dict:
     return result
 
 
+def check_permissions(node, path: str) -> None:
+    if isinstance(node, yaml.ScalarNode):
+        if node.tag != "tag:yaml.org,2002:str" or node.value != "read-all":
+            raise ValueError(f"{path} must be read-all or a mapping of read or none")
+        return
+    for scope, grant in fields(node, path).items():
+        if (not isinstance(grant, yaml.ScalarNode) or grant.tag != "tag:yaml.org,2002:str"
+                or grant.value not in ("read", "none")):
+            raise ValueError(f"{path}.{scope} must be read or none")
+
+
+def task_matrix(matrix, path: str) -> bool:
+    # A planner expression hides the task and shard fields until dispatch.
+    if not isinstance(matrix, yaml.MappingNode):
+        return True
+    axes = fields(matrix, path)
+    if "task" in axes or "include" not in axes:
+        return "task" in axes
+    rows = axes["include"]
+    return not isinstance(rows, yaml.SequenceNode) or any(
+        "task" in fields(row, f"{path}.include") for row in rows.value
+    )
+
+
 def check_workflow(source: str | bytes) -> None:
     try:
         workflow = yaml.compose(source, Loader=yaml.SafeLoader)
     except (yaml.YAMLError, RecursionError) as exc:
         raise ValueError("expected a single valid YAML workflow") from exc
-    jobs = fields(fields(workflow, "workflow").get("jobs"), "jobs")
+    root = fields(workflow, "workflow")
+    if "permissions" in root:
+        check_permissions(root["permissions"], "workflow.permissions")
+    jobs = fields(root.get("jobs"), "jobs")
     if not jobs:
         raise ValueError("expected at least one job")
     for name, node in jobs.items():
         job = fields(node, name)
-        if "strategy" in job and "max-parallel" in fields(job["strategy"], f"{name}.strategy"):
+        if "permissions" in job:
+            check_permissions(job["permissions"], f"{name}.permissions")
+        elif "permissions" not in root:
+            raise ValueError(f"{name}: set explicit permissions on the workflow or job")
+        if "secrets" in job:
+            if "uses" not in job:
+                raise ValueError(f"{name}.secrets requires a reusable workflow call")
+            for value in fields(job["secrets"], f"{name}.secrets").values():
+                if not isinstance(value, yaml.ScalarNode) or value.tag != "tag:yaml.org,2002:str":
+                    raise ValueError(f"{name}.secrets requires named string values")
+        strategy = fields(job["strategy"], f"{name}.strategy") if "strategy" in job else {}
+        if "max-parallel" in strategy:
             raise ValueError(f"{name}: omit strategy.max-parallel so the pool controls concurrency")
         if "uses" in job:
             ref = job["uses"]
@@ -56,6 +94,8 @@ def check_workflow(source: str | bytes) -> None:
         if (not isinstance(limit, yaml.ScalarNode) or limit.tag != "tag:yaml.org,2002:int"
                 or not re.fullmatch("[1-5]", limit.value)):
             raise ValueError(f"{name}.timeout-minutes must be a literal integer from 1 to 5")
+        if "matrix" in strategy and limit.value != "5" and task_matrix(strategy["matrix"], f"{name}.strategy.matrix"):
+            raise ValueError(f"{name}.timeout-minutes must be 5 for task or generated matrices")
 
 
 def main() -> int:

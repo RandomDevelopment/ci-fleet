@@ -209,26 +209,18 @@ class WorkerObserverTests(unittest.TestCase):
         self.assertEqual(self.json("/api/v1/endpoint"), (503, {"error": "observer_busy"}))
 
     def test_access_requires_the_exact_backend_credential_and_gateway_policy(self):
-        access = {
-            "backend_credential_file": "/etc/ci-fleet/observer/backend-bearer",
-            "gateway_evidence_file": "/etc/ci-fleet/observer/gateway.json",
-        }
-        gateway = {
-            "operator_access": "authenticated-authorized-https",
-            "upstream": "loopback-backend-bearer",
-            "client_authentication_headers": "stripped",
-        }
-        files = {"access.json": json.dumps(access).encode(), "gateway.json": json.dumps(gateway).encode(),
-                 "backend-bearer": BEARER.encode()}
+        examples = Path(__file__).resolve().parents[1] / "examples/observer"
+        files = {name: (examples / name).read_bytes() for name in ("access.json", "gateway.json")}
+        files["backend-bearer"] = BEARER.encode()
         with patch.object(installation, "access_file", side_effect=lambda path: files[path.name]):
             installation.check_access(self.base)
             for invalid in (BEARER + "\n", BEARER[:-1], BEARER + "=", "+" * 43):
                 with patch.dict(files, {"backend-bearer": invalid.encode()}), self.assertRaisesRegex(
                         ValueError, "invalid_observer_credential"):
                     installation.check_access(self.base)
-            for name, values, field in (("access.json", access, "backend_credential_file"),
-                                        ("gateway.json", gateway, "client_authentication_headers")):
-                invalid_file = {name: json.dumps({**values, field: "untrusted"}).encode()}
+            for name, field in (("access.json", "backend_credential_file"),
+                                ("gateway.json", "client_authentication_headers")):
+                invalid_file = {name: json.dumps({**json.loads(files[name]), field: "untrusted"}).encode()}
                 with patch.dict(files, invalid_file), self.assertRaisesRegex(ValueError, "invalid_observer_"):
                     installation.check_access(self.base)
 

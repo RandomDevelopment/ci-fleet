@@ -15,20 +15,13 @@ import socket
 from threading import Lock, Timer
 import time
 
-from status_receiver import BoundedHTTPServer, CONTROLLER_ID, StatusReceiver, read_secret
+from status_receiver import BoundedHTTPServer, CONTROLLER_ID, StatusReceiver, read_secret, unique_object
 
 
 MAX_INVENTORY_BYTES = 64 * 1024
 MAX_READ_BYTES = 8 * 1024 * 1024
 RECEIVER_READ_SECONDS = 3
 INVENTORY_STATES = {"active", "drained", "disabled"}
-
-
-def unique_object(pairs):
-    value = dict(pairs)
-    if len(value) != len(pairs):
-        raise ValueError("duplicate JSON key")
-    return value
 
 
 def load_inventory(path):

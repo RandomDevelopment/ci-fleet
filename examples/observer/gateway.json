@@ -1,0 +1,5 @@
+{
+  "operator_access": "authenticated-authorized-https",
+  "upstream": "loopback-backend-bearer",
+  "client_authentication_headers": "stripped"
+}

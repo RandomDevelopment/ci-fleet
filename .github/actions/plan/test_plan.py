@@ -189,12 +189,18 @@ class ParallelEvidenceTests(unittest.TestCase):
                        dict(started_at="2025-01-01T00:06:00Z")):
             with self.subTest(change=change), self.assertRaises((ValueError, TypeError)):
                 compare(self.plan, self.old, dict(self.new, jobs=[first, second, last | change]))
-        for change in (dict(head_sha="b" * 40), dict(run_id=11), dict(conclusion="cancelled")):
+        for change in (dict(head_sha="b" * 40), dict(run_id=11), dict(id=last["id"]), dict(conclusion="cancelled")):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 compare(self.plan, dict(self.old, jobs=[self.old["jobs"][0] | change]), self.new)
         for count in (2, 3):
             with self.assertRaises(ValueError):
                 compare(self.plan, self.old, dict(total_count=count, jobs=[first, second]))
+
+    def test_matching_null_revisions_do_not_prove_parallel_execution(self):
+        for job in self.old["jobs"] + self.new["jobs"]:
+            job["head_sha"] = "0" * 40
+        with self.assertRaisesRegex(ValueError, "invalid revision"):
+            compare(self.plan, self.old, self.new)
 
 
 class ProjectExampleTests(unittest.TestCase):

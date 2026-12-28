@@ -17,10 +17,17 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any, Mapping
 
-from status_auth import read_status_key, verify_headers
+from status_auth import open_status_file, read_status_key, verify_headers
 
 CONTROLLER_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 NONCE = re.compile(r"[0-9a-f]{32}")
+
+
+def unique_object(pairs):
+    value = dict(pairs)
+    if len(value) != len(pairs):
+        raise ValueError("duplicate JSON key")
+    return value
 
 
 class StatusError(ValueError):
@@ -111,8 +118,8 @@ class StatusReceiver:
         if controller != claimed or abs(now - authenticated_at) > self.max_clock_skew_seconds or not NONCE.fullmatch(nonce):
             raise StatusError(401, "authentication_stale")
         try:
-            report = json.loads(body)
-        except (UnicodeDecodeError, json.JSONDecodeError) as error:
+            report = json.loads(body, object_pairs_hook=unique_object)
+        except (ValueError, RecursionError) as error:
             raise StatusError(400, "invalid_json") from error
         self.validate_report(report, controller)
         generated_at = report["generated_at"]
@@ -426,10 +433,8 @@ def create_server(bind: str, port: int, receiver: StatusReceiver) -> BoundedHTTP
 def read_secret(path: Path, *, textual: bool = False) -> bytes:
     if not textual:
         return read_status_key(path, os.getuid())
-    info = path.stat()
-    if info.st_uid != os.getuid() or info.st_mode & 0o077:
-        raise ValueError(f"secret must be owned by the service user with mode 0600: {path}")
-    value = path.read_bytes().strip()
+    with open_status_file(path, os.getuid()) as stream:
+        value = stream.read().strip()
     if any(byte < 0x21 or byte > 0x7e for byte in value):
         raise ValueError(f"textual secret must contain visible ASCII only: {path}")
     if not 32 <= len(value) <= 128:
@@ -438,10 +443,8 @@ def read_secret(path: Path, *, textual: bool = False) -> bytes:
 
 
 def load_auth_config(path: Path) -> tuple[dict[str, bytes], str]:
-    info = path.stat()
-    if info.st_uid != os.getuid() or info.st_mode & 0o077:
-        raise ValueError(f"auth config must be owned by the receiver user with mode 0600: {path}")
-    value = json.loads(path.read_text())
+    with open_status_file(path, os.getuid()) as stream:
+        value = json.load(stream, object_pairs_hook=unique_object)
     if not isinstance(value, dict) or set(value) != {"controllers", "read_token_file"} or not isinstance(value["controllers"], dict):
         raise ValueError("auth config must contain controllers and read_token_file only")
     resolve = lambda name: Path(name) if Path(name).is_absolute() else path.parent / name

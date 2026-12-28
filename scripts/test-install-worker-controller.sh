@@ -4024,14 +4024,14 @@ test_worker_observer_lifecycle() (
   [[ ! -e "$store" ]] || fail 'observer storage was prepared with no policy'
   expect_success "$retained_installer" --check "${base_args[@]}" --ref "$ref_one" >/dev/null
   install -d -m 0700 "$access"
-  python3 - "$config_repo" "$access" <<'PY'
+  python3 - "$config_repo" "$access" "$repo_root/examples/observer" <<'PY'
 import json
 import os
 from pathlib import Path
 import secrets
 import sys
 
-config, access = map(Path, sys.argv[1:])
+config, access, examples = map(Path, sys.argv[1:])
 evidence = config / "engine-rollout-evidence.json"
 value = json.loads(evidence.read_text())
 value["status_reporting_engine_capabilities"]["example-ci-01"]["endpoint_observation_ui"] = True
@@ -4042,11 +4042,8 @@ value["controllers"]["example-ci-01"]["state"] = "active"
 fleet.write_text(json.dumps(value))
 os.umask(0o077)
 for name, content in {
-    "access.json": json.dumps({"backend_credential_file": "/etc/ci-fleet/observer/backend-bearer",
-                               "gateway_evidence_file": "/etc/ci-fleet/observer/gateway.json"}),
-    "gateway.json": json.dumps({"operator_access": "authenticated-authorized-https",
-                                "upstream": "loopback-backend-bearer",
-                                "client_authentication_headers": "stripped"}),
+    "access.json": (examples / "access.json").read_text(),
+    "gateway.json": (examples / "gateway.json").read_text(),
     "backend-bearer": secrets.token_urlsafe(32),
 }.items():
     with (access / name).open("x") as stream:

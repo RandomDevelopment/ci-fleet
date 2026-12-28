@@ -54,6 +54,10 @@ class FleetOverviewTests(unittest.TestCase):
             return response.status, response.headers, response.read().decode()
 
     def test_inventory_requires_reviewable_ids_and_lifecycle(self):
+        example = Path(__file__).resolve().parents[1] / "examples/overview-inventory.json"
+        self.assertEqual(overview.load_inventory(example), (900, {
+            "example-ci-01": "active", "example-ci-02": "drained", "example-ci-03": "disabled",
+        }))
         path = self.directory / "inventory.json"
         path.write_text(json.dumps({"report_grace_seconds": self.grace, "controllers": self.inventory}))
         self.assertEqual(overview.load_inventory(path), (self.grace, self.inventory))

@@ -1,0 +1,4 @@
+{
+  "backend_credential_file": "/etc/ci-fleet/observer/backend-bearer",
+  "gateway_evidence_file": "/etc/ci-fleet/observer/gateway.json"
+}
