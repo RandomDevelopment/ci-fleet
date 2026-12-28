@@ -4,64 +4,50 @@ set -Eeuo pipefail
 task="${1:-}"
 shift || true
 
-run_aggregate() {
-  local spec aggregate_task shard
-  for spec in "$@"; do
-    aggregate_task=${spec%%:*}
-    shard=${spec#*:}
-    "$0" "$aggregate_task" --shard "$shard"
+fast=(lint:1 syntax:1 unit:4)
+full=("${fast[@]}" integration:3 database:2 browser:1 security:1)
+
+if [[ $task == fast || $task == full ]]; then
+  (( $# == 0 )) || exit 64
+  if [[ $task == fast ]]; then tasks=("${fast[@]}"); else tasks=("${full[@]}"); fi
+  for spec in "${tasks[@]}"; do
+    total=${spec#*:}
+    for ((i=1; i<=total; i++)); do
+      "$0" "${spec%%:*}" --shard "$i/$total"
+    done
   done
-}
+  exit 0
+fi
 
-case "$task" in
-  fast)
-    run_aggregate lint:1/1 syntax:1/1 unit:1/4 unit:2/4 unit:3/4 unit:4/4
-    exit 0
-    ;;
-  full)
-    run_aggregate \
-      lint:1/1 syntax:1/1 \
-      unit:1/4 unit:2/4 unit:3/4 unit:4/4 \
-      integration:1/3 integration:2/3 integration:3/3 \
-      database:1/2 database:2/2 browser:1/1 security:1/1
-    exit 0
-    ;;
-  lint|syntax|unit|integration|database|browser|security) ;;
-  *)
-    echo "usage: $0 <fast|full|task> [--shard INDEX/TOTAL]" >&2
-    exit 64
-    ;;
-esac
-
-if [[ "${1:-}" != "--shard" || ! "${2:-}" =~ ^([1-9][0-9]*)/([1-9][0-9]*)$ || -n "${3:-}" ]]; then
-  echo "usage: $0 ${task} --shard INDEX/TOTAL" >&2
+if [[ $# != 2 || $1 != --shard || ! $2 =~ ^([1-9][0-9]{0,2})/([1-9][0-9]{0,2})$ ]]; then
+  echo "usage: $0 <fast|full> or $0 <task> --shard INDEX/TOTAL" >&2
   exit 64
 fi
 shard_index=${BASH_REMATCH[1]}
 shard_total=${BASH_REMATCH[2]}
-if (( shard_index > shard_total )); then
-  echo "shard index cannot exceed shard total" >&2
+if [[ ! $task =~ ^[a-z0-9-]+$ || " ${full[*]} " != *" $task:$shard_total "* ]] || (( shard_index > shard_total )); then
+  echo "unknown task or invalid shard" >&2
   exit 64
 fi
 
-repository="${GITHUB_REPOSITORY:-local/project}"
-repo_component="$(printf '%s' "${repository#*/}" | tr '[:upper:]' '[:lower:]' | tr -cs 'a-z0-9_-' '-' | cut -c1-12)"
-raw_name="ci-${repo_component}-${GITHUB_RUN_ID:-local}-${GITHUB_RUN_ATTEMPT:-1}-${task}-${shard_index}of${shard_total}"
-COMPOSE_PROJECT_NAME="$(printf '%s' "$raw_name" |
-  tr '[:upper:]' '[:lower:]' |
-  tr -cs 'a-z0-9_-' '-' |
-  cut -c1-63)"
-export COMPOSE_PROJECT_NAME
+# Hash the complete identity so truncating a long repository or task cannot merge owners.
+owner="$(printf '%s\0' "${GITHUB_REPOSITORY:-local/project}" "${GITHUB_RUN_ID:-local-$$}" \
+  "${GITHUB_RUN_ATTEMPT:-1}" "$task" "$shard_index" "$shard_total" | sha256sum)"
+export COMPOSE_PROJECT_NAME="ci-${owner:0:32}"
 
 compose=(docker compose -f compose.ci.yaml)
 
 cleanup() {
   local status=$?
   trap - EXIT INT TERM
-  "${compose[@]}" down --remove-orphans --volumes || true
+  local cleanup_status=0
+  "${compose[@]}" down --remove-orphans --volumes || cleanup_status=$?
+  if (( status == 0 )); then status=$cleanup_status; fi
   exit "$status"
 }
-trap cleanup EXIT INT TERM
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 
 "${compose[@]}" build --pull test
 

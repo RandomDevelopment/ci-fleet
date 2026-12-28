@@ -1,9 +1,5 @@
 # Contributing to ci-fleet
 
-This document defines the contributor contract that governs every commit and
-pull request in `RandomDevelopment/ci-fleet`. It is mandatory for all authors
-and agents editing this repository.
-
 ## Release model
 
 - **Versioning**: [Semantic Versioning 2.0.0](https://semver.org/). Tags may use
@@ -24,59 +20,11 @@ and agents editing this repository.
 
 ## Conventional Commits 1.0.0
 
-```
-<type>[optional scope][!]: <description>
-```
-
-- The `<type>` MUST be one of: `build`, `chore`, `ci`, `docs`, `feat`, `fix`,
-  `perf`, `refactor`, `revert`, `style`, `test`.
-- The `<scope>` is optional and nested in parentheses, e.g. `feat(runner):`.
-- Append `!` before the colon to mark a breaking change.
-- The `<description>` is a single line; the complete subject (type, scope,
-  marker, separator, and description) is limited to <=100 characters and the
-  description begins with a lowercase letter (lowercase ASCII type + scope is
-  the convention; the subject itself may contain capitals for identifiers).
-  A pull request title must still fit after GitHub appends ` (#<number>)`
-  on squash merge. `validate_title` rejects a title that would not.
-- Separate the subject from the body with exactly one blank line.
-- Footers use `Token: value` form. A breaking change MAY also be declared with
-  a `BREAKING CHANGE:` footer (uppercase, per spec).
-
-### SemVer mapping
-
-| Commit                                 | Bump   |
-| ---                                    | ---    |
-| `fix:` or `perf:`, `refactor:`, `chore:`, `ci:`, `build:`, `style:`, `test:`, `docs:` (no `!`) | PATCH  |
-| `feat:` (no `!`)                       | MINOR  |
-| `feat!:`, `fix!:`, any `!`, or `BREAKING CHANGE:` footer | MAJOR  |
-
-### Examples
-
-```
-feat: add capacity telemetry endpoint
-fix(runner): close leak on job cancellation
-docs: record five-minute CI shard contract
-ci: enforce conventional commits and semantic versioning
-perf: cache host capability lookup
-refactor: de-duplicate reconcile drift detection
-feat!: replace the legacy controller entrypoint
-```
-
-```
-fix(ci): stop recommending mutable image tags
-
-The previous guidance used `:latest`, which violates pinning requirements.
-
-Closes #42
-Reviewed-by: An Operator <an-operator@example.org>
-```
-
-```
-feat(controller): drop the legacy reconcile command
-
-BREAKING CHANGE: `install-worker-controller.sh --reconcile` is removed.
-Operators must use `--upgrade` instead.
-```
+Use a subject such as `fix(runner): preserve cleanup on cancellation`.
+Mark breaking changes with `!` or a `BREAKING CHANGE:` footer. Allow room
+for the PR number on squash merge. The [validator](../scripts/validate_commits.py)
+checks the subject and computes the release bump. See the
+[accepted and rejected examples](../scripts/test_validate_commits.py).
 
 ## Public API / compatibility contract
 
@@ -238,15 +186,9 @@ avoid `1.0.0` until the controlled migration and compliance checklist
 
 ## Validation
 
-The engine integration job has a 240-minute ceiling for clean image builds,
-APT cache acceptance, and installer fault regressions. See the
-[validation budget decision](DESIGN-DECISIONS.md#engine-integration-validation-budget).
-Ordinary fleet task jobs retain their five-minute hard timeout.
-
-`scripts/validate_commits.py` enforces the Conventional Commits grammar, the
-SemVer validator, and a `--suggest-bump` helper. `scripts/test_validate_commits.py`
-is the regression suite. Both run in CI (see the `commit-convention` job in
-`.github/workflows/build.yml`).
+The [hosted job](../.github/workflows/build.yml) has a separate
+[validation budget](DESIGN-DECISIONS.md#engine-integration-validation-budget)
+for image builds and installer fixtures.
 
 Run locally:
 

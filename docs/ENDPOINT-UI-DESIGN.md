@@ -30,9 +30,11 @@ The initial observer binds only `127.0.0.1:80`. Systemd socket activation suppli
 
 An independently provisioned HTTPS gateway authenticates operators and authorizes access to all operational metadata on that endpoint. Reuse the installation's approved identity provider. The gateway forwards to the loopback observer on the same host. A gateway elsewhere requires an already approved encrypted transport terminating on that host; this design adds no remote bind or tunnel service.
 
-The observer requires its own backend read bearer on every request, including assets and API reads. The gateway strips client-supplied authentication and identity headers, then injects that bearer. The observer compares the bearer in constant time and ignores `Remote-User`, `X-Forwarded-User`, and other identity claims. Reaching loopback or forging headers never grants access. This also prevents another unprivileged host user from bypassing gateway authentication.
-
-Generate 32 random bytes and encode them as unpadded base64url for a separate 43-character backend bearer through authorized secret provisioning. Store those exact ASCII bytes without a trailing newline in root-owned mode-`0600` provisioning files. The privileged installer alone reads `/etc/ci-fleet/observer/access.json`; systemd `LoadCredential` delivers the approved bearer to the observer's isolated service credential directory. The observer does not traverse private `/etc/ci-fleet` directories. Provision the gateway's copy independently through its approved credential mechanism. Never reuse GitHub, reporting, deployment, or receiver-read credentials. Rotation revokes the old value at the observer before activating the new gateway copy; a temporary observation outage is acceptable. Credential contents, authorization headers, and request query strings must not enter logs.
+Follow the [observer credential procedure](SECRETS.md#endpoint-observer-access).
+The gateway strips client-supplied authentication and identity headers before
+it injects the backend bearer. Keep gateway provisioning and access auditing
+independent of the host. The [service checks](../scripts/test_health.py) cover
+the listener, the credential mount and process isolation on all three roles.
 
 The browser receives no backend bearer, signing material, or receiver token. Its session remains at the HTTPS gateway. Do not put credentials in URLs, assets, browser storage, or unprotected HTTP. Limit initial access to fleet operators already authorized to see every repository and job on that endpoint; per-project sharing is separate work.
 
@@ -40,39 +42,21 @@ The worker installer does not enable SSH, create firewall rules, install a gatew
 
 ## Local exports and read API
 
-Use a separate non-symlink tree at `/var/lib/ci-fleet-observer`, with that directory and its `exports` child owned by root and the dedicated observer group with mode `0750`. Validate ancestor ownership and traversal without widening the existing mode-`0700` `/var/lib/ci-fleet` state tree. Published snapshot/job exports are regular files owned by root and that same observer group with mode `0640`. The producer creates a temporary file exclusively at mode `0600`, assigns its observer-group GID before changing its mode to `0640`, then atomically renames it. Directory permissions alone do not provide group inheritance. Readers validate the final file's expected UID/GID, type, mode, size, schema, and source identity before accepting data. Existing installation, bootstrap, capacity, and recovery stores remain private.
+Use the [protected export store](ENDPOINT-SNAPSHOTS.md#protected-publication).
+Measure publication overhead on the target filesystem. Keep job metadata out
+of the controller status file. The [publisher tests](../scripts/test_endpoint_jobs.py)
+cover the durable cooldown on failed writes and restarts.
 
-The export directory contains only `endpoint.json`, `jobs.json`, and their fixed `.tmp` counterparts. A single-writer lock serializes publication. Endpoint files are capped at 64 KiB each, job exports at 4 MiB each, and the entire export directory at 16 MiB including abandoned temporary files. Recovery validates the exact temporary name, root ownership, regular-file type, one hard link, and absence of symlinks. It may discard mode-`0600` staging files with the initial root GID or observer GID, and mode-`0640` staging files with the observer GID. Never read or publish those interrupted contents; remove and recreate them under the lock. Other ownership/mode states stop publication. The observer reads only final names. No unique temporary filename, unbounded spool, or unrelated file may accumulate there.
-
-The 60-second job-export limit applies to payload-write attempts, including failures, retries, and restart recovery. Reserve the allowance in protected durable state before writing the temporary payload. Measure elapsed time with a monotonic clock; missing or invalid allowance state, a new boot, or uncertain clock provenance requires a full 60-second cooldown before a new reservation. Failed reservation persistence stops observation writes while CI continues. Filesystem and private-store write overhead require measurement during #119 acceptance.
-
-The producer reads only the existing role's approved evidence. It must not follow web-supplied paths, execute commands supplied by a request, or copy arbitrary logs. Its controller event input uses a protected channel; do not add private job metadata to the existing broadly readable controller-status file.
-
-The producer checks for updated controller status and protected job-event evidence every 30 seconds, independently of the five-minute health timer. It copies existing health/capacity observations without rerunning those probes or increasing outbound reporting. Source reads have bounded timeouts; slow or failed sources remain unavailable or stale without delaying runner handling or other exports. Copying a source never refreshes its original observation time.
-
-The observer exposes authenticated `GET` and `HEAD` reads for a fixed endpoint summary, paginated jobs, approved capacity aggregates, and diagnostic preview/export. Other methods fail without side effects. Job pages contain at most 100 records. Responses and diagnostic exports are capped at 1 MiB, use `Cache-Control: no-store`, and have no cross-origin access. Cache validated publication generations, close source descriptors after bounded reads, and bound request concurrency; a slow browser must not retain obsolete export files or cause full-history parsing on every poll. Authenticate before admitting requests to the bounded handler pool. Bound accepted connections, including unauthenticated connections, separately from handlers. Cap HTTP headers at 16 KiB, require complete headers within five seconds, and enforce 30-second read, write and idle deadlines. Close stalled or over-limit connections before they can consume authenticated handlers. Use fixed routes and opaque pagination cursors bound to the exact validated job-export generation. Reject a cursor after that generation changes and require pagination to restart; do not retain obsolete exports for a slow client. Never provide a URL proxy or file browser.
-
-Cache only the current validated job generation and bound parsing and response buffers. Retire superseded parsed histories promptly. In-flight requests retain only their bounded response buffers until the existing deadlines. Never retain old generations for pagination.
-
-Render metadata as text, reject unsafe links, and use a restrictive content-security policy. No untrusted HTML, inline execution, arbitrary attachment preview, or raw log streaming is included. The gateway owns user-access auditing; endpoint logs use controlled request/error codes and omit job contents and authentication material.
+The [HTTP tests](../scripts/test_endpoint_ui.py) check authenticated read-only
+routes, connection limits, deadlines, response sizes, pagination, diagnostic
+redaction and safe rendering. Restart pagination when the export changes.
+Keep access logs at the gateway. Never include credentials, query strings or
+job contents in endpoint logs.
 
 ## Snapshot version 1
 
-This is the contract to implement in [#118](https://github.com/RandomDevelopment/ci-fleet/issues/118), not a new version of [status-report v1](STATUS-REPORTING.md). Limit the complete local snapshot to 64 KiB. Reject unknown schema versions and unapproved fields.
-
-| Group | Approved observations |
-| --- | --- |
-| Envelope | Schema version, endpoint role, logical controller identity, boot time, publication time |
-| Source evidence | Source version, availability state, actual observation time, last successful observation time, controlled failure code |
-| Installation | Installed, absent, or unknown state; lifecycle; installed-at time; supported contract versions |
-| Configuration | Desired/applied commits, pool, routing labels, reviewed maximum, CPU/memory limits, approved maintenance flags |
-| Revisions | Desired engine, installed runtime, running controller, installed/staged manager, architecture, image-verification state and time |
-| Enrollment | Separate identity-presence, authentication, scale-set match, listener readiness, reporting, and owner-confirmation evidence |
-| Runtime and health | Verified runner counts, admission restrictions, Docker availability, redacted checks, existing resource measurements and timer states |
-| Reconciliation | State, check time, last-success time, desired/applied commits, trusted transaction phase/outcome |
-| Diagnostics | Controlled component/code, observation time, recovery status, fixed repository runbook reference |
-
-Each source distinguishes `available`, `not_configured`, `unsupported`, `unavailable`, and `unknown`. Freshness is separate from availability. Missing numeric observations are absent, never zero. A retained last-success value carries its original time and cannot be presented as a current observation after collection fails.
+Use the [published snapshot contract](ENDPOINT-SNAPSHOTS.md#snapshot-version-1)
+and [field allowlists](../scripts/endpoint_snapshot.py) when extending a view.
 
 The current `health/latest.json` stores redacted check results, not every raw probe measurement. Controller status publishes identity, version, counts, and time. Some existing health helpers substitute zero counts or capacity after failed reads, and may substitute a configured engine revision for an unavailable running revision. The new export must retain probe validity and provenance rather than treating those fallbacks as verified measurements. An unsupported producer supplies unknown evidence until its implementation exists.
 
@@ -84,13 +68,9 @@ Do not export raw desired-state files, rendered environments, protected trust po
 
 Use Unix-second observation times from trusted producers. File modification time, export publication time, and browser refresh time do not refresh evidence. Reject invalid or implausibly future source timestamps and display clock uncertainty when the host clock is unsynchronized or moves backward.
 
-| Source | Current cadence and initial stale threshold |
-| --- | --- |
-| Controller counts/readiness | Status refreshes every minute and on lifecycle events; stale after 120 seconds |
-| Export publisher and job-event source | Separate last-success/availability evidence, checked every 30 seconds; stale after 120 seconds independently of the last job event |
-| Health and scheduled reconciliation | Normally every five minutes; stale after 900 seconds |
-| Capacity | Every 30 seconds while runners are active; stale active sampling after 120 seconds; idle sampling is intentionally paused |
-| Installation, policy, owner confirmation | Event-driven evidence; show recorded time and binding to the current identity/revision, never claim a recent live check from an old record |
+The [reader](../scripts/endpoint_snapshot.py) computes freshness.
+[Readback tests](../scripts/test_endpoint_snapshot.py) cover stale,
+retained and clock-uncertain evidence.
 
 Thresholds label observations; they do not modify existing health thresholds, timers, or reporting rates. Browser polling is no faster than every five seconds, stops when the view is hidden, and backs off after failure.
 
@@ -100,29 +80,15 @@ Publisher and listener liveness are separate. The existing controller status hea
 
 ## Job history version 1
 
-The small endpoint export must flag pending job or coverage changes during coalescing or a failed publication. While changes are pending, retained running records show unknown current activity even if listener liveness is fresh. Historical terminal results remain visible. Clear the pending flag only after the matching validated job generation contains the coalesced changes or explicit loss evidence. Missing pending-state evidence defaults to unknown activity.
+Treat a pending change, lost event or unclean restart as incomplete coverage.
+Keep historical results visible with their observation times. Neither a
+healthy heartbeat nor a later sample can prove what happened in a gap.
 
-[Issue #119](https://github.com/RandomDevelopment/ci-fleet/issues/119) records an allowlisted history through the existing authenticated scale-set listener. Observation does not change scaling, message acknowledgement, or runner cleanup and creates no competing message consumer. The original v0.4.0 listener acknowledged batches before callbacks. The pinned v0.5.0 listener acknowledges a batch after the scaler callback succeeds. The observer queue and its disk writes have their own failure boundary. Persist a protected unclean-session marker before listener polling begins. Missing, unreadable, or inconsistent durable coverage state defaults to unknown, including on first startup and after restart. If marker or observation persistence fails, ordinary CI continues, but observation cannot claim complete coverage. Clear the session marker only after a verified graceful listener shutdown and observation flush; this does not clear retained coverage gaps.
-
-After an unclean restart, retain a coverage gap until a separately approved reconciliation source independently inventories the affected jobs or recovers the missing batch. #119 must define and verify any such source before using it. The initial listener-only implementation has no reconciliation source and leaves the gap unknown. Optional GitHub Actions-read enrichment does not by itself establish completeness. A healthy heartbeat, a new event, or successful later persistence cannot clear a retained gap or turn missing durable state into complete coverage.
-
-| Field group | Contract |
-| --- | --- |
-| Identity | Logical controller and scale-set identity plus opaque scale-set `JobID`; keep GitHub's numeric REST job ID separate |
-| Display | Validated owner/repository, display name, workflow run ID, runner association |
-| Timing | Source queue/assignment/finish times when supplied; local start/completion observation times with provenance |
-| Outcome | Observed running/completed/unknown state, normalized result, controlled evidence-gap code |
-| Optional correlation | Run attempt, task, shard, or exact GitHub job ID only when independently verified |
-
-Validate identifiers and cap each display name at 512 UTF-8 bytes. Display truncation must be explicit. Keep each serialized record at or below 4 KiB. Generate GitHub run links from validated owner/repository/run ID on the installation's approved GitHub origin. Never assume string `JobID` is the numeric REST job ID or parse arbitrary display names into trusted task/shard identity.
-
-Keep no more than seven days or 5,000 records, and cap the whole private observation store at 32 MiB including job records, protected disk event spools, indexes, journals, and staging/temporary files. Whichever bound is reached first wins. Sweep expiry even while idle. Place it in `/var/lib/ci-fleet-observer/private`, a root-owned mode-`0700` directory with mode-`0600` files. Bound the private tree to 128 regular files and eight directories, including spools, indexes, journals and temporary files. Store records in bounded shared files rather than one file per job. Serialize writes and recovery, validate fixed approved names, ownership, mode, type and single-link regular files, and reject symlinks or unexpected entries. Reuse fixed staging names and remove interrupted staging files only after those checks. Enforce byte and entry limits before creating or extending files. Together with the export quota, observation-owned persistent storage cannot exceed 48 MiB. The browser reads only the bounded exports. Select records that fit the 4 MiB job-export cap, with observed nonterminal jobs first and terminal records newest first. Retain private history under its separate bounds, and publish exported/truncated record counts and the covered time range. A truncated or pending export cannot claim complete current activity.
-
-Persist private record and event changes incrementally rather than rewriting all retained history per event or export. Report retained/exported counts and omitted nonterminal counts. Omitted nonterminal records make current-work coverage incomplete. The browser cannot page through unexported private history.
-
-An observation queue is bounded and must drop excess observation work rather than block the listener. Count and expose event loss, retention truncation, corruption, and capped coverage explicitly. A coverage gap makes affected current activity unknown until independent evidence restores it. Excess storage writes fail independently; they never stop a job or weaken host disk admission. The UI must not imply that its retained list covers every active runner when evidence is incomplete. Authentic late-event observations must not change the controller's existing decisions to ignore events for removed runners.
-
-Duplicate and late events cannot regress a verified terminal outcome. A recovered runner can have an unknown job association. A runner exit alone does not prove job completion, cancellation, timeout, or test failure. Missing completion stays unknown until independent evidence supplies a result; expiry is data retention, not a successful job result. Scope demand counts to the observed scale set, never the entire fleet.
+Use the [worker job history contract](ENDPOINT-SNAPSHOTS.md#worker-job-history),
+[controller cases](../controller/job_history_test.go) and
+[projection tests](../scripts/test_endpoint_jobs.py). When observation cannot
+keep up, record the gap and let job processing continue. Do not infer a
+terminal result from a runner exit or a REST job ID from a scale-set ID.
 
 Optional repository Actions-read enrichment requires a separate credential/access decision. The initial view uses listener metadata and GitHub run links without broadening the controller App's repository access.
 

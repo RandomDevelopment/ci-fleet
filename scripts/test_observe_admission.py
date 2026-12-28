@@ -296,13 +296,19 @@ class AdmissionTests(unittest.TestCase):
                 patch.object(reliability.sources, "_docker_status", return_value=docs["controller"]), \
                 patch.object(reliability.sources, "_diagnostic_file", return_value=cleanup), \
                 patch.object(reliability.sources, "_boot", return_value={"boot_at": NOW - 200}), \
-                patch.object(reliability.sources, "_command_output", return_value=b"listener: private error\n" * 3):
+                patch.object(reliability.sources, "_command_output", return_value=b"listener: private error\n" * 3) as logs:
             sample = self.sample(NOW)
             sample["worker"] = reliability.worker_sample(CONTROLLER)
             self.assertNotIn("private", json.dumps(sample))
             report = self.monitor([sample])
             self.assertEqual(report["slots"], 2)
             self.assertEqual(set(report["alerts"]), {"listener_failures", "storage_cleanup_deferred"})
+            logs.assert_called_once_with(["docker", "--host", "unix:///var/run/docker.sock", "logs", "--since",
+                                          str(NOW - 600), "--until", str(NOW), runtime["id"]],
+                                         timeout_seconds=5, stderr_only=True)
+            logs.side_effect = reliability.sources.SourceError("source_too_large")
+            self.assertNotIn("listener_failures", reliability.worker_sample(CONTROLLER))
+            logs.side_effect = None
             capacity = next(row for row in docs["health"]["checks"] if row["id"] == "capacity")
             capacity["effective"]["max"] = {"private": "untrusted"}
             with self.assertRaises(ValueError):
@@ -326,6 +332,31 @@ class AdmissionTests(unittest.TestCase):
                     inspect.assert_not_called()
                     status.assert_not_called()
                     logs.assert_not_called()
+
+    def test_report_exit_status_prefers_alerts_over_missing_data(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "history.json"
+            path.write_text('{"samples":[]}')
+            args = ["reliability", "report", "--controller", CONTROLLER, "--commit", COMMIT, "--pool", "example-pool",
+                    "--label", "docker-ci", "--group-id", "17", "--config-repo", directory, "--history", str(path)]
+            for alerts, unknown, code in (([], [], 0), ([], ["logs"], 2), (["listener_failures"], ["logs"], 1)):
+                result = {"alerts": alerts, "unknown": unknown}
+                with patch.object(sys, "argv", args), patch.object(observer, "load_policy", return_value=self.policy), \
+                        patch.object(reliability, "evaluate", return_value=result), patch("builtins.print") as output:
+                    self.assertEqual(reliability.main(), code)
+                    output.assert_called_once_with(json.dumps(result, sort_keys=True))
+
+    def test_worker_freshness_and_network_boundaries(self):
+        sample = self.sample(NOW)
+        worker = sample["worker"]
+        for field, age in (("poll_at", 120), ("disk_at", 75), ("health_at", 360)):
+            for delta, expected in ((0, 1), (1, None)):
+                with self.subTest(field=field, delta=delta), patch.dict(worker, {field: NOW - age - delta}):
+                    self.assertEqual(self.monitor([sample])["slots"], expected)
+        self.assertEqual(reliability.worker_checks(dict(worker, network=None), "docker-ci", NOW, []), 3)
+        alerts = []
+        self.assertIsNone(reliability.worker_checks(dict(worker, effective=3), "docker-ci", NOW, alerts))
+        self.assertIn("capacity_mismatch", alerts)
 
     def sample(self, at):
         policy = observer.observe_policy(self.policy, self.api.get, clock=lambda: at)
@@ -358,6 +389,12 @@ class AdmissionTests(unittest.TestCase):
                                                 "network_cleanup_deferred", "queue_stalled"})
         self.assertNotIn("example-app", json.dumps(report))
         self.assertNotIn(CONTROLLER, json.dumps(report))
+
+    def test_absent_cleanup_evidence_is_unknown(self):
+        sample = self.sample(NOW)
+        self.assertNotIn("cleanup", self.monitor([sample])["unknown"])
+        del sample["worker"]["cleanup"]
+        self.assertIn("cleanup", self.monitor([sample])["unknown"])
 
     def test_rolling_counters_reset_and_stale_cleanup_expires(self):
         samples = [self.sample(at) for at in (NOW - 601, NOW - 300, NOW)]

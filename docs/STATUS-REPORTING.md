@@ -14,18 +14,9 @@ The five-minute health timer is the normal submission schedule. The receiver rej
 
 ## Version 1 contract
 
-The machine-readable contract is `schemas/status-report-v1.json`. It reports:
-
-- controller ID, controller build/engine version, host boot time, and SSH state;
-- desired and applied configuration commits;
-- reconciliation state and last successful reconciliation time;
-- drift state;
-- controller process state and restart count;
-- reconciliation, drift, health, and cleanup timer states;
-- current, busy, and configured-maximum runner counts;
-- CPU use, logical CPU count, memory, swap, root/Docker disk and inode use, and 1/5/15-minute load;
-- Docker availability, OOM evidence, and optional measured configured/used/free/legacy subnet counts;
-- one controlled error code/message, report generation time, and schema version.
+Use the [report schema](../schemas/status-report-v1.json) for fields and
+[receiver tests](../scripts/test_status_receiver.py) for compatibility,
+replay, ordering and malformed reports.
 
 All times are Unix seconds. Commit values are empty when unavailable. Receiver validation rejects unknown fields and unsupported schema versions rather than guessing at compatibility.
 
@@ -38,16 +29,11 @@ substitute for missing measurements.
 
 ## Authentication
 
-Each controller receives a unique random HMAC key. A key must contain 32-128 bytes and be owned by root with mode `0600` on the controller. The receiver keeps a separate copy owned by its service account with mode `0600`. Key files are read byte-for-byte, including leading or trailing whitespace; copy the same raw bytes to both sides.
+Each controller receives a unique random HMAC key. A key must contain 32-128 bytes and be owned by root with mode `0600` on the controller. The receiver keeps a separate copy owned by its service account with mode `0600`. Use regular files on both sides. Symlinks are rejected. Copy the same raw bytes, including any leading or trailing whitespace.
 
-Every report includes:
-
-- `X-CI-Fleet-Controller`;
-- `X-CI-Fleet-Timestamp`;
-- a 128-bit random `X-CI-Fleet-Nonce`;
-- an `Authorization` header using the `CI-Fleet-HMAC-SHA256` scheme.
-
-The signature covers method, fixed path, controller ID, timestamp, nonce, and SHA-256 body digest. It is valid only within five minutes. The receiver selects the key from the claimed controller ID, requires the signed ID to equal the payload ID, and records nonces until their authentication window expires. A controller therefore cannot sign as another controller unless that controller's independent key is compromised.
+Use the [signing helper](../scripts/status_auth.py) to construct the headers.
+The [receiver tests](../scripts/test_status_receiver.py) check identity,
+freshness, replay, body binding and controller isolation.
 
 Rotate a controller key by replacing the receiver-side copy, restarting the receiver so it reloads the `0600` auth configuration, and then replacing the controller-side copy within one reporting interval. Keys are not GitHub credentials and must not be committed to desired state.
 

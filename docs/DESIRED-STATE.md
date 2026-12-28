@@ -27,47 +27,15 @@ exception does not admit other infrastructure addresses or runtime details.
 
 ## Schema v3
 
-Each runner pool declares:
+Use the [schema](../templates/config-repository/fleet.schema.json) and
+[example](../templates/config-repository/fleet.json) for controller and pool
+fields. The [policy tests](../templates/config-repository/scripts/test_policy.py)
+cover group ownership, routing, lifecycle, capacity and network sizing.
 
-- a logical GitHub runner group;
-- stable shared routing labels;
-- explicitly allowed repositories;
-- `public_repositories: false`;
-- an infrastructure `capacity_budget`;
-- `job_submission_policy: all-independent-jobs`.
-
-Each controller has a unique object key and declares:
-
-- its pool and logical location;
-- `active`, `drained`, or `disabled` state;
-- a unique scale-set name;
-- `experimental`, `stable`, or `retiring` lifecycle;
-- a full pinned ci-fleet engine commit;
-- a zero managed minimum and reviewed maximum runner capacity;
-- CPU cores and memory per ephemeral runner;
-- reviewed Docker default-address pools, an optional default-bridge gateway CIDR,
-  a positive per-runner network bound, and a reserved subnet count.
-
-Active and drained controllers reserve their configured maximum against the pool budget. A drained controller has zero effective runtime capacity but keeps its reservation, so an undrain cannot silently overcommit the pool. Disabled controllers reserve no capacity.
-
-The Docker network policy uses IPv4 CIDR `base` values and a Docker subnet
-prefix `size` no longer than `/29`, which leaves enough addresses for an
-ordinary Compose network. A policy may declare at most 64 pools. Validation
-rejects malformed or overlapping pools, allocation prefixes broader than their
-base, and active or drained policies with fewer subnets than
-`max_runners * networks_per_runner + reserve_subnets + 1`. The final subnet is reserved for the
-persistent controller Compose network. Disabled controllers do not reserve
-runner subnet capacity, but their retained policy must still cover the reserve
-and controller network. `default_bridge_cidr`, when present, is an IPv4
-interface address and prefix such as `192.0.2.1/28`, not a canonical network
-base. Its address must be a usable gateway, its prefix must leave room for
-containers, and its subnet must not overlap any default-address pool. After
-excluding the network, broadcast, and bridge gateway addresses, it must provide
-at least `max_runners + reserve_subnets` container addresses. Size the
-default bridge for concurrent containers attached without an explicit network.
-Size `default_address_pools` separately for job and controller networks. The
-existing `max_runners * networks_per_runner + reserve_subnets + 1` arithmetic
-applies only to those pools.
+Draining stops new work but keeps capacity reserved for recovery. Size Docker
+address pools for concurrent job networks, the controller network and spare
+subnets. Size the optional default bridge separately for containers that
+join it directly. Its CIDR includes the gateway address.
 
 Real Docker network values belong only in the private desired-state repository
 under the narrow exception above. Public examples use RFC 5737 documentation
@@ -145,15 +113,55 @@ in this PR. This scope does not create or remove networks, prune resources,
 alter controller scale, change downstream-consumer labels, or authorize
 application production deployment.
 
-Managed prewarmed runners are not currently supported: `min_runners` is fixed at zero in schema, semantic validation, rendering, and preflight. This keeps idle privileged workers absent and prevents reviewed configuration from passing validation only to fail host adoption.
+The [project standard](PROJECT-STANDARD.md#infrastructure-owned-capacity)
+covers application concurrency and exceptions for external limits.
 
-The authoritative fictional contract is in [`templates/config-repository`](../templates/config-repository/README.md).
+## Verify engine revisions offline
 
-## Application parallelism rule
+Pin a reviewed verifier checkout independently of the proposed fleet and its
+selected engines. Protect that checkout, the private policy file and a complete
+clone of `RandomDevelopment/ci-fleet` from candidate writes. Refresh and verify
+the clone's `refs/remotes/origin/main` through a trusted process before the check.
+The verifier checks the local HTTPS or SSH origin and history offline. It cannot
+authenticate the server or establish how recently the clone was updated.
 
-Application workflows submit every independent task and shard. They must not use GitHub Actions `strategy.max-parallel` to represent how many fleet workers exist. GitHub queues excess jobs; private infrastructure policy decides how many run simultaneously.
+```bash
+python3 -I -B "$verifier/scripts/engine_contract.py" \
+  --repository "$engine_clone" --trusted-policy "$reviewed_policy" \
+  --fleet "$candidate/fleet.json"
+```
 
-An application may use a concurrency limit only for a documented external-system restriction such as a vendor rate limit or a single-writer test fixture. That exception must not be based on current worker count.
+The trusted JSON file has exactly these fields. The IDs below are fictional.
+
+```json
+{
+  "schema_version": 1,
+  "approved_refs": ["1111111111111111111111111111111111111111", "2222222222222222222222222222222222222222"],
+  "contracts": {
+    "2222222222222222222222222222222222222222": {
+      "tree": "3333333333333333333333333333333333333333",
+      "manifest_blob": "4444444444444444444444444444444444444444",
+      "manifest_sha256": "5555555555555555555555555555555555555555555555555555555555555555"
+    }
+  }
+}
+```
+
+Every approved revision must be a distinct full lowercase commit SHA in the
+history of `origin/main`. An older approval can lack a contract. Each controller
+in the candidate must select a revision with both approval and a contract.
+The verifier reads Git objects without executing selected code. It checks the
+commit's root tree, the `100644` entry for `engine-capabilities.json`, its blob
+ID and the SHA-256 of the exact bytes. The manifest requires integer
+`schema_version` 1 and a `capabilities` object of boolean flags. Duplicate keys,
+extra top-level fields and missing manifests fail verification.
+
+The CLI prints the merged head and verified pins, mode and capability flags
+keyed by selected commit. The Python entry point is
+`engine_contract.resolve(repository, fleet, trusted_policy=policy)`.
+Continue to validate the full fleet and its predecessor separately. Private
+policy decides which revisions each rollout step permits. This check grants
+no activation or deployment authority.
 
 ## Prepare host-local identity
 
@@ -178,9 +186,9 @@ The managed installer supports Debian 12 or newer. Before reading configuration 
 Use a reviewed checkout of ci-fleet on the target Linux Docker machine.
 
 For a new controller, initialize with a reviewed merged engine and its reviewed
-images, then remove generated `docker_network_policy`, including any bridge
-field, before the initial configuration commit. Omit optional status reporting
-and storage retention. Keep `managed_images` present. A new installation starts
+images. Leave the printed Docker network fragment out of the initial commit.
+Omit optional status reporting, observer and storage retention policies.
+Keep `managed_images` present. A new installation starts
 with an empty active evidence map; an existing fleet retains other controllers'
 records and omits only this new controller's record. Validate, review and merge
 against the actual prior integrated state.

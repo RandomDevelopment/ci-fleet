@@ -44,6 +44,36 @@ def state(slots, generation=GEN):
             "gaps": {"initial_unknown": 1}, "slots": slots}
 
 
+class JobProjectionTests(unittest.TestCase):
+    def test_private_frames_and_export_budgets(self):
+        self.assertEqual((jobs.SLOTS, jobs.FRAME, jobs.STATE_BYTES), (5000, 4096, 8192))
+        self.assertEqual(jobs.MIN_INTERVAL_NS, 60 * 10**9)
+        self.assertEqual((store.MAX_JOB_BYTES, store.MAX_EXPORT_BYTES), (4 << 20, 16 << 20))
+
+    def test_expiry_and_terminal_order_use_independent_timestamps(self):
+        cutoff = NOW - 7 * 86400
+        rows = [terminal("new"), active("live"),
+                dict(terminal("old"), last_observed_at=cutoff + 1, completion_observed_at=cutoff + 1,
+                     finished_at=cutoff),
+                dict(active("expired"), start_observed_at=cutoff, last_observed_at=cutoff)]
+        projection = jobs.projection(dict(state(4), record_count=4), b"".join(map(frame, rows)), NOW)
+        jobs.validate_projection(projection, CONTROLLER)
+        self.assertEqual(projection["retained"], 3)
+        self.assertEqual(projection["gaps"], {"initial_unknown": 1})
+        self.assertEqual([r["job_id"] for r in projection["records"]], ["live", "new", "old"])
+
+    def test_utf8_limits_and_link_provenance(self):
+        row = dict(active("a" * 256), display_name="🙂" * 128, display_truncated=True)
+        jobs.validate_record(row, NOW, private=True)
+        for change in (dict(job_id="a" * 257), dict(display_name=row["display_name"] + "a"),
+                       dict(display_truncated=False), dict(run_url="https://untrusted.invalid/"),
+                       dict(repository=".."), dict(run_id=True), dict(result="success")):
+            with self.subTest(change=change), self.assertRaises(store.StoreError):
+                jobs.validate_record(row | change, NOW, private=True)
+        self.assertIsNone(jobs.run_link(terminal("123")))
+        self.assertIsNone(jobs.run_link(row | {"repository": ".."}))
+
+
 class JobExportTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
