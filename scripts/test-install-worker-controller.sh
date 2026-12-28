@@ -581,7 +581,7 @@ if [[ -n "${FAKE_FAIL_CAPACITY_TIMER_ONCE:-}" && -f "$FAKE_FAIL_CAPACITY_TIMER_O
   rm -f "$FAKE_FAIL_CAPACITY_TIMER_ONCE"
   exit 95
 fi
-if [[ ${!#} == *.timer ]]; then
+if [[ ${!#} == ci-fleet-*.timer ]]; then
   timer_state=${CI_FLEET_ROOT_PREFIX:?}/run/fake-systemd
   timer=${!#}
   case "$1" in
@@ -621,10 +621,10 @@ if [[ -n "${FAKE_PAUSE_SYSTEMCTL_ONCE:-}" && -f "$FAKE_PAUSE_SYSTEMCTL_ONCE" && 
   printf '%s\n' "$$" >"$pause.entered"
   while [[ ! -f "$pause.continue" ]]; do sleep 0.05; done
 fi
-if [[ ${!#} == *.timer ]]; then
+if [[ ${!#} == ci-fleet-*.timer ]]; then
   mkdir -p "$timer_state"
   for timer in "${@:2}"; do
-    [[ $timer == *.timer ]] || continue
+    [[ $timer == ci-fleet-*.timer ]] || continue
     case "$1" in
       enable) : >"$timer_state/$timer.enabled"; if [[ $2 == --now ]]; then : >"$timer_state/$timer.active"; fi ;;
       disable) rm -f "$timer_state/$timer.enabled"; if [[ $2 == --now ]]; then rm -f "$timer_state/$timer.active"; fi ;;
@@ -2891,8 +2891,8 @@ expect_failure 'rendered environment must be owned by root with mode 0600' "$ins
 chmod 600 "$rendered_env"
 export FAKE_REQUIRE_LOCAL_DOCKER_ENDPOINT=1
 manual_health_result=0
-"$repo_root/scripts/healthcheck.sh" >/dev/null || manual_health_result=$?
-((manual_health_result < 2)) || fail 'manual healthcheck did not source rendered capacity'
+manual_health=$("$repo_root/scripts/healthcheck.sh") || manual_health_result=$?
+((manual_health_result < 2)) || fail "manual healthcheck returned $manual_health_result with $manual_health"
 unset FAKE_REQUIRE_LOCAL_DOCKER_ENDPOINT
 PATH="$owner_bin:$PATH" FAKE_WRONG_OWNER=$install_state expect_failure 'install state must be owned by root with mode 0600' env CI_FLEET_INSTALL_STATE_FILE="$install_state" CI_FLEET_INSTALLER="$installer" "$repo_root/scripts/check-installed-state.sh"
 expect_success env CI_FLEET_INSTALL_STATE_FILE="$install_state" CI_FLEET_INSTALLER="$installer" "$repo_root/scripts/check-installed-state.sh" >/dev/null
