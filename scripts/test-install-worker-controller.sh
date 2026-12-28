@@ -2063,7 +2063,6 @@ drift_policy() {
 # nested installer, which unpauses before returning its ordinary failure.
 timeout_ref=$(write_config active 2 2)
 drift_policy
-export CI_FLEET_COMMAND_TIMEOUT_SECONDS=1 CI_FLEET_DRAIN_TIMEOUT_SECONDS=1
 export FAKE_TIMEOUT_LOG=$tmp/policy-timeout.log
 export FAKE_RUNNER_STATE=$tmp/policy-timeout-runner
 export FAKE_KEEP_RUNNER_ON_PAUSE=1
@@ -2072,13 +2071,14 @@ export FAKE_RELEASE_RUNNER_AFTER_DRAIN=1
 : >"$FAKE_RUNNER_STATE"
 timeout_output=$tmp/policy-timeout.out
 set +e
-"$installer" --upgrade "${base_args[@]}" --ref "$timeout_ref" >"$timeout_output" 2>&1
+CI_FLEET_COMMAND_TIMEOUT_SECONDS=1 CI_FLEET_DRAIN_TIMEOUT_SECONDS=1 \
+  "$installer" --upgrade "${base_args[@]}" --ref "$timeout_ref" >"$timeout_output" 2>&1
 timeout_status=$?
 set -e
 [[ "$timeout_status" != 124 ]] || fail 'outer policy command stole the nested drain timeout status'
 grep -Fq 'drain|2' "$FAKE_TIMEOUT_LOG" || fail "nested drain did not return its ordinary failure before the outer deadline: $(<"$FAKE_TIMEOUT_LOG")"
 [[ ! -f "$FAKE_PAUSED_STATE" ]] || fail 'nested drain timeout returned with the controller paused'
-unset FAKE_KEEP_RUNNER_ON_PAUSE FAKE_RUNNER_STATE FAKE_RELEASE_RUNNER_AFTER_DRAIN CI_FLEET_COMMAND_TIMEOUT_SECONDS
+unset FAKE_KEEP_RUNNER_ON_PAUSE FAKE_RUNNER_STATE FAKE_RELEASE_RUNNER_AFTER_DRAIN
 expect_success "$installer" --install "${base_args[@]}" --ref "$ref_one" >/dev/null
 
 # A failure after resume must still run one bounded rollback-drain.
@@ -2099,11 +2099,10 @@ set +e
 wait "$post_resume_pid"
 post_resume_status=$?
 set -e
-[[ "$post_resume_status" == 20 ]] || fail "post-resume failure returned $post_resume_status instead of 20: $(<"$post_resume_output")"
+[[ "$post_resume_status" == 20 ]] || fail "post-resume failure returned $post_resume_status instead of 20: $(<"$FAKE_TIMEOUT_LOG") $(<"$post_resume_output")"
 grep -Fxq 'rollback-drain|0' "$FAKE_TIMEOUT_LOG" || fail "post-resume rollback-drain did not complete inside its own deadline: $(<"$FAKE_TIMEOUT_LOG")"
 [[ $(<"$post_resume_result") == '{"schema_version":1,"outcome":"rollback_verified"}' ]] || fail 'post-resume failure did not report verified rollback'
-unset FAKE_PAUSE_SYSTEMCTL_ONCE CI_FLEET_COMMAND_TIMEOUT_SECONDS FAKE_TIMEOUT_LOG
-export CI_FLEET_DRAIN_TIMEOUT_SECONDS=2
+unset FAKE_PAUSE_SYSTEMCTL_ONCE FAKE_TIMEOUT_LOG
 
 # Preserve A's durable recovery if B is hard-stopped after nested activation.
 activate_cross_ref_incumbent
@@ -4024,14 +4023,14 @@ test_worker_observer_lifecycle() (
   [[ ! -e "$store" ]] || fail 'observer storage was prepared with no policy'
   expect_success "$retained_installer" --check "${base_args[@]}" --ref "$ref_one" >/dev/null
   install -d -m 0700 "$access"
-  python3 - "$config_repo" "$access" <<'PY'
+  python3 - "$config_repo" "$access" "$repo_root/examples/observer" <<'PY'
 import json
 import os
 from pathlib import Path
 import secrets
 import sys
 
-config, access = map(Path, sys.argv[1:])
+config, access, examples = map(Path, sys.argv[1:])
 evidence = config / "engine-rollout-evidence.json"
 value = json.loads(evidence.read_text())
 value["status_reporting_engine_capabilities"]["example-ci-01"]["endpoint_observation_ui"] = True
@@ -4042,11 +4041,8 @@ value["controllers"]["example-ci-01"]["state"] = "active"
 fleet.write_text(json.dumps(value))
 os.umask(0o077)
 for name, content in {
-    "access.json": json.dumps({"backend_credential_file": "/etc/ci-fleet/observer/backend-bearer",
-                               "gateway_evidence_file": "/etc/ci-fleet/observer/gateway.json"}),
-    "gateway.json": json.dumps({"operator_access": "authenticated-authorized-https",
-                                "upstream": "loopback-backend-bearer",
-                                "client_authentication_headers": "stripped"}),
+    "access.json": (examples / "access.json").read_text(),
+    "gateway.json": (examples / "gateway.json").read_text(),
     "backend-bearer": secrets.token_urlsafe(32),
 }.items():
     with (access / name).open("x") as stream:

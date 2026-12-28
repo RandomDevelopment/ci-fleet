@@ -5,8 +5,8 @@ project for each item. Passing the fleet's example tests alone is insufficient.
 
 ## Project contract
 
-- [ ] The [planner](../.github/actions/plan/plan.py) accepts both groups.
-      The matrix covers every ordinary test, with deterministic shards.
+- [ ] [Check both groups and ordinary workflows](PROJECT-STANDARD.md#check-ordinary-workflows-and-task-plans).
+      Confirm all tests run and shard selection is reproducible.
 - [ ] Both local aggregates and every direct shard run in the same project
       containers without host runtimes.
 - [ ] Simultaneous runs, attempts, tasks and shards have separate resources
@@ -17,10 +17,9 @@ project for each item. Passing the fleet's example tests alone is insufficient.
 
 ## Access
 
-- [ ] Verify the effective read-only token and runner-group access. Test
-      untrusted revisions and ensure inputs cannot select privileged groups.
-- [ ] Confirm only named test secrets reach authorized jobs. Inspect logs,
-      artifacts, caches and images for leaks. Forks receive no secrets.
+- [ ] Verify effective permissions and runner access on untrusted revisions.
+      Check that inputs cannot select privileged groups. Inspect named test
+      secrets for leaks in logs, artifacts, caches and images. Forks get no secrets.
 - [ ] Verify separate routing and credentials for deployment, publication,
       repository changes and internal access.
 

@@ -31,18 +31,9 @@ python3 -B scripts/observe_admission.py admission \
   --pool example-pool --group-id 17
 ```
 
-The observer requires the reviewed organization's own non-default group with the
-expected ID and name. It checks selected visibility, disabled public-repository
-access, and exact membership of the nonempty schema-v3 allowlist. It compares
-GitHub repository names case-insensitively and reports missing and extra counts
-separately. Schema v3 and the managed bootstrap expect unrestricted workflow
-access inside the selected repository boundary. Any live selected-workflow
-restriction is a mismatch. The observer never expands the allowlist to compensate
-for a mismatch.
-
-The JSON report records the configuration commit and logical target, the
-observation start time in UTC epoch seconds, the source, and controlled reason
-codes. The command exits zero for `match` and one for the other outcomes.
+Compare the [admission result](../scripts/observe_admission.py) with the
+reviewed pool. A live restriction to selected workflows is a mismatch.
+Do not broaden the allowlist to silence it.
 
 | Status | Meaning |
 | --- | --- |

@@ -2,31 +2,15 @@
 
 ## Portable managed-image config identity
 
-A runtime source declaring `portable_managed_image_ids` interprets the existing
-scalar image catalog as original config digests. Older sources keep opaque local
-Docker ID semantics. Root preparation binds config bytes to an immutable local
-runtime ID through full-ID export and retained authenticated descriptor proof.
-Launch uses that ID; policy retains the config digest. Keep classic and containerd
-stores, capacity, historical catalogs and raw recovery IDs unchanged.
-
-This is an implementation contract. Native compatibility, transfer time, temporary
-disk, image production, host activation and final acceptance need separate evidence.
-See [managed images](MANAGED-IMAGES.md).
+[Portable managed images](MANAGED-IMAGES.md) let hosts with different stores
+verify the same config digest. Retain local recovery IDs. Measure native
+compatibility, transfer time and temporary disk use before activation.
 
 ## Optional host-local APT cache
 
-Trusted private pools may opt into an existing apt-cacher-ng server through
-host-local configuration. The endpoint is excluded from Git-authored desired
-state. Routing, capacity, lifecycle, and engine revision remain desired-state
-authority. The selected engine must advertise `apt_cache` before its renderer
-accepts these settings. Support is disabled by default.
-
-Use APT-specific configuration and optional BuildKit secrets, preserving direct
-HTTPS traffic and image identity verification. Project builds and runtime
-containers require explicit integration. Jobs can inspect the runtime endpoint,
-so this does not grant network isolation or permit use in untrusted pools.
-Host APT and cache-server administration remain operator responsibilities.
-See [APT cache support](APT-CACHE.md) for activation, removal, and evidence.
+Keep [APT caching](APT-CACHE.md) optional and host-local. Jobs can read
+the endpoint, so admit only trusted pools. Leave host APT and cache-server
+administration with the operator.
 
 ## Opt-in pinned Chromium profile for the deployment broker
 
@@ -35,12 +19,8 @@ It becomes available only after this implementation passes exact-head review and
 CI and merges. The decision does not authorize host installation or production
 activation.
 
-Rootless application adapters may opt into the generic `chromium-v1` profile.
-The broker accepts only its canonical JSON digest, recorded in the
-[deployer contract](DEPLOYER-HOST.md#pinned-chromium-seccomp-profile), through the
-inline Docker API option. It never accepts an arbitrary profile, host filename,
-unconfined seccomp, additional capabilities or removal of no-new-privileges.
-Existing requests continue to use Docker's default seccomp policy.
+Review the [broker profile](DEPLOYER-HOST.md#pinned-chromium-seccomp-profile)
+before opting in.
 
 The reviewed profile derives from Playwright's Apache-2.0 Docker profile with
 `chroot` allowed for Chromium's sandbox. It permits `clone`, `setns` and `unshare`
@@ -98,21 +78,9 @@ The cleanup contract in [Issue #81](https://github.com/RandomDevelopment/ci-flee
 requires an amendment. Ownership and expiry labels alone cannot recover address
 capacity occupied by abandoned, unlabeled project Compose networks.
 
-The existing cleanup timer may remove a zero-container network at least ten
-minutes after creation when all of its
-allocated subnets lie inside the controller's rendered default address pools.
-Fleet labels and an expiry are not prerequisites for that pool-scoped removal.
-Unknown, invalid, and future creation timestamps preserve the network.
-The controller Compose networks and daemon bridge remain protected, even when
-empty. Active networks and unlabeled networks outside the pools remain intact.
-Removal uses individual network IDs and an exclusive maintenance gate shared
-with the credential-free Docker socket proxy. The proxy mediates controller and
-ordinary job reference mutations through completion, including caller
-cancellation. Cleanup waits for idle work without holding the exclusive gate,
-then checks existing created/stopped references before removal. Current-boot
-markers preserve uncertain proxy mutations or cleanup removals across process
-restarts; only a new host boot makes their old boot directories safe to clear.
-The low-water gate remains enabled.
+The [network tests](../scripts/test_cleanup_networks.py) define eligible
+networks. See [host maintenance](HOST-MAINTENANCE.md#network-reclamation)
+before enabling pool-based reclamation.
 
 This policy assumes configured pools on an isolated fleet daemon contain
 disposable job networks. An empty, intentionally reusable network inside a pool
@@ -122,13 +90,8 @@ shared daemon whose persistent networks cannot satisfy that boundary. This
 amendment changes neither pool capacity nor timer frequency, and it authorizes
 no host deployment or cleanup during repository development.
 
-This gate covers isolated ordinary Docker/Compose workloads using the proxy.
-Host-root clients bypassing the proxy and asynchronous orchestrators cannot be
-made atomic by this repository's cleanup loop. Cleanup defers on active or
-unknown Swarm state and older/uncoordinated runnable containers. The independent
-proxy survives controller-only restarts; proxy restarts may interrupt clients
-that bind its socket file directly. Direct runners also mount the shared
-directory and use `DOCKER_HOST` so their later jobs can reconnect.
+The proxy cannot coordinate direct host-root clients or asynchronous
+orchestrators. Keep those off a shared CI daemon.
 
 ## Admit disposable Docker storage retention
 
@@ -140,12 +103,8 @@ daemon. It permits age-bounded image removal and unused default-builder cache
 reclamation under the installer and proxy maintenance locks. It does not admit
 shared application daemons or authorize deletion by project/name prefix.
 
-The cleanup timer now runs hourly. The unchanged 80% upgrade gate remains a
-backstop. Storage cleanup starts at 70%, targets 65%, preserves seven days of
-images/cache, retains a 10 GiB cache reserve, and limits a pass to 50 images and
-two minutes of storage removal. Installed and checkpointed controller/runner
-images remain protected. Protected or recent storage can still exceed capacity.
-Admission therefore requires measured growth and sufficient disk capacity.
+Protected or recent storage can still exceed capacity. Measure growth and
+verify disk headroom before admitting cleanup.
 
 Workload diagnostics report terminal CI attempts without stopping their
 containers. Future run-based removal requires independently verified task/shard
@@ -165,25 +124,10 @@ repository whose changes they accept. They are not application allowlists,
 capacity policy, credentials, or infrastructure inventory. See
 [the acceptance and recovery contract](CONFIGURATION-APPROVAL.md).
 
-This implementation requires independent exact-head review, exact-applied
-commit workflow/job success, and equality of the reviewed and applied trees.
-Formal approval remains the default. A root-policy opt-in also accepts a verified
-clean Codex review from a pinned independent bot identity. It requires an unedited
-recognized response, full commit resolution, resolved review threads, and no
-newer conflicting review evidence or review request. This supports a bot that
-posts clean-review comments instead of formal approvals. Account takeover and
-incorrect conclusions by a trusted reviewer remain risks shared by both modes;
-format changes fail closed. Complete dashboard text and state schemas must match;
-later comment deletions or potentially erased requests require fresh review.
-The policy syntax requires the engine and manager
-capability `configuration_codex_reviews`; active-policy checks reject incompatible
-candidate engines and checkpoint managers before restoration. Remove the field
-to permit a separately authorized return to formal-only engines.
-Existing root-owned installation/checkpoints remain the trusted recovery
-baseline; an enabled host cannot restore a manager that drops the gate.
-Host-root compromise, trusted-engine compromise, and account takeover of an
-allowed reviewer are outside this check's boundary. No deployment, account
-permission change, host activation, or production approval is granted here.
+The [approval policy](CONFIGURATION-APPROVAL.md) lets an operator accept
+review receipts from a pinned independent bot. Reviewers can err or lose
+control of an account. Trust also depends on the installed engine and host
+root. Review the recovery baseline before enabling the gate.
 
 ## Project name
 
@@ -344,11 +288,8 @@ template schema or policy only after acceptance and tests of the contract.
 
 Status: stronger containment selected for issue #22 and PR #69. On 2026-10-13 the owner replaced the prepared-host end-to-end merge gate with local repository verification, required current-head CI and review. No host activation is authorized.
 
-Application adapters must run with a transient DynamicUser identity, no capabilities, a read-only host filesystem, private devices and network, and no direct Docker or systemd socket. A root-owned broker exposes a constrained Docker API for exactly the reviewed environment, target and deployer identity. The backend is a dedicated rootless daemon with a non-root peer UID, no privileged groups, and no host-root Docker authority. The daemon user must have no sudo, privileged socket ACL, or other administrative grant. Prepared-host acceptance must verify those host-local facts.
-
-The API permits approved immutable artifact pulls, labelled internal networks and local volumes without driver options, and bounded containers with private namespaces, dropped capabilities and a read-only root. Bind mounts are limited to a durable read-only copy of the approved application credential, owned by root and readable only by the dedicated daemon group. It forbids build, exec, archive access, host mounts, alternate network attachment and global pruning. Adapters must implement this narrower contract. Validation and health are read-only; cleanup may only inspect and delete scoped resources.
-
-Core retains activation state, replay protection, audits and installer journals under root-owned directories unavailable to either adapter or rootless daemon. Before dispatch, it fsyncs recovery copies and an outstanding-operation guard. A crash retains the guard and blocks subsequent operations. An operator must establish service termination and application/core alignment from protected recovery state or restore the authorized checkpoint before retiring it. Core does not infer application success after a crash. Rollback commit publication goes through a dedicated broker endpoint into the root-owned installer journal. When host-local rollback policy declares `ROLLBACK_EXCLUSIVE_SERVICES`, core disables container auto-restart, sends the configured graceful signal, and verifies container exit before switching state or dispatching `adapter rollback`; timeouts retain the rollback transaction and block replacement unless explicitly reconciled or escalated with `--force-stop-timeout`, while production paths and approval gates remain unchanged.
+See the [adapter contract](DEPLOYER-HOST.md#application-adapter-contract)
+and [broker tests](../scripts/test_deployer_adapter.py).
 
 The core implementation may merge after local deployer lifecycle, replay-ledger, adversarial adapter and unit tests pass, required CI passes on the exact head, and actionable code findings are verified and resolved. Prepared-host end-to-end testing is not a prerequisite for that merge. This decision applies only to the deployer implementation; it does not remove ordinary-CI migration or production approval requirements.
 
@@ -446,13 +387,8 @@ shared systemd executor for complete engine, standalone-template and private
 adopter validation. The owner selected this simplification on 2026-10-17.
 Implementation availability requires reviewed merge and disposable-host proof.
 
-Require a provisioned Linux worker with systemd 255 or newer as PID 1, cgroup v2
-and a root trusted launcher. Systemd owns each stage's process lifetime,
-deadline and cgroup cleanup. Remove the duplicated custom child-subreaper,
-pidfd and process-discovery implementations. There is no fallback backend.
-Ordinary configuration stages run under a locked unprivileged account; suite
-selection, source identities, independent policy and signing remain separate
-trust checks. An OS timeout alone never substitutes for complete test coverage.
+Use the [systemd executor](../scripts/local_validation_executor.py) to
+control the lifetime of each stage and its descendants.
 
 The portability cost is explicit worker preparation instead of arbitrary
 unprivileged Linux execution. The worker may be temporary and stores no unique

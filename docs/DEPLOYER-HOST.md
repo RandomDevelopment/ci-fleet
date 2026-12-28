@@ -28,14 +28,9 @@ Core writes and fsyncs policy, request, installed/LKG and deployed snapshot reco
 
 The installer supports Debian 12/13 and Ubuntu 22.04/24.04 with systemd. It checks a dedicated rootless Docker Engine at the canonical local `DOCKER_SOCKET`, synchronized time, disk capacity, DNS, HTTPS reachability, and Compose v2 when `REQUIRE_COMPOSE=1`. The configured network host is supplied to curl over standard input so a private endpoint is not placed in the process argument list.
 
-It rejects:
-
-- ordinary ci-fleet controller state or runner units, including the capacity sampler service and timer;
-- any unrelated running or stopped Docker container;
-- any unrelated custom Docker network or volume;
-- unsafe owners, modes, symlinks, traversal, malformed configuration, or ambiguous identities.
-
-Role admission checks installed unit paths, systemd unit-file inventory and all loaded units, including vendor, runtime and transient units. Controller, tester, status-receiver and ordinary runner units block installation, upgrade, repair, check, resume, drain, rollback and managed uninstall, plus runtime operations. Mutating modes repeat role admission under the shared role lock before adapter or journal recovery. An unavailable unit inventory fails admission. Emergency drain still works during a Docker outage, but cannot bypass mixed-role systemd state. Controller and status-receiver admission also reject deployer units from these inventories and block admission if a query fails.
+Use a dedicated host. Verify the installed and loaded units before switching
+roles. The [installer tests](../scripts/test-install-deployer.sh) cover
+role conflicts and unavailable systemd inventory.
 
 `--check` makes no persistent configuration or application change. It takes the existing operation lock and runs health in a bounded transient service, with a temporary protected adapter guard that successful completion removes. An interrupted check can retain that guard and require serialized recovery. It creates a transient DynamicUser service and protected recovery records, but no persistent user, release, service/timer, image, container, registration, or GitHub state. Every operating mode, including `--check`, requires root to access protected policy, credentials and recovery state and create the transient unit.
 
@@ -493,7 +488,6 @@ A rollback transaction that retains an adapter-unit record also requires the dur
 
 Installer transaction recovery runs before standalone volatile-guard recovery. After verifying the completed adapter record, it durably retires both dispatch guards and their shared adapter journal while the transaction's commit marker still exists, then restores or finalizes core state. A same-boot retry cannot delete the completion evidence before discovering the transaction that references it.
 
-
 New installer journals live in `/opt/ci-fleet-deployer/.installer-transactions`, outside adapter-accessible paths. They retain the incumbent core, deployed snapshot, pending/completed requests, drain marker, consumed-approval ledger, and audit history. Candidate health preserves that incumbent snapshot even when health succeeds. Recovery also recognizes older journals under `/var/lib/ci-fleet-deployer`. A legacy journal without an operation kind and with a rollback marker requires operator recovery. Restore the checkpoint or establish the journal's actual operation from trusted evidence before classifying it. Core cannot infer that operation from the marker alone. Mixed-role host state blocks adapter and journal recovery before either can mutate managed state. Retain the journal and resolve the host-role conflict through the reviewed operator recovery procedure. Runtime refuses work until an interrupted installer journal is recovered. Only a rollback transaction can honor an application rollback commit marker.
 
 1. Do not delete the lock, state, or current release blindly.
@@ -531,7 +525,7 @@ with two root-owned mode-`0600` regular files:
 
 | File | Contents |
 | --- | --- |
-| `gateway.json` | `{"operator_access":"authenticated-authorized-https","upstream":"loopback-backend-bearer","client_authentication_headers":"stripped"}` |
+| `gateway.json` | [Approved gateway assertions](../examples/observer/gateway.json) |
 | `backend-bearer` | A dedicated 43-character unpadded base64url bearer generated from 32 random bytes, with no final newline |
 
 From the exact reviewed checkout matching the installed deployer revision,
@@ -616,14 +610,6 @@ the real systemd sandbox and reboot, port conflict handling, Docker and service
 outages, and observation through interrupted operations on the separately
 authorized deployer. Production deployment, cleanup and rollback remain restricted.
 
-## Repository-only validation
-
-The deterministic test uses an explicit alternate-root test mode and mocked Docker/systemd/network commands. It never changes the test machine's Docker daemon, systemd, GitHub state, or a deployment target:
-
-```bash
-scripts/test-install-deployer.sh
-```
-
 ## Repository verification and project migration
 
 The owner removed prepared-host end-to-end testing as a merge requirement for PR #69 on 2026-10-13. The core implementation may merge after local tests, required CI on the exact head, and current-head review pass. Issue #22 remains open; repository verification does not claim host deployment or application acceptance.
@@ -635,8 +621,6 @@ bash scripts/test-install-deployer.sh
 python3 scripts/test_deployer_adapter.py
 bash scripts/test-deployer-units.sh
 ```
-
-The lifecycle suite includes replay-ledger regressions and uses an isolated alternate root with mocked Docker, systemd and network commands. The adapter tests exercise the broker's adversarial validation and protected recovery contracts. Unit tests validate systemd definitions and boot-time operation-lock preparation. Run shell syntax, ShellCheck, documentation-link and committed-secret validation too. Required hosted CI retains container and full repository verification; no required check is removed by this decision.
 
 Full local validation records the real Docker ingress case in the
 `container-build-and-cleanup` log. To isolate that case on a disposable Linux

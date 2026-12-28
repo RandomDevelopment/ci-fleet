@@ -94,13 +94,6 @@ template publication, private adoption and live-host acceptance are separate gat
 
 ## Local regression boundary
 
-`python3 -I -B scripts/test_explicit_recovery.py` uses temporary repositories and
-command doubles for authentication, installer, host collection and policy. The
-rollback-state regressions use the production reconciliation-state reader and
-health evaluator against persisted fixture records, including independent
-critical host-health and state-persistence failures. The suite needs Linux
-Bash, Git, Python and flock, but no fleet credentials, Docker or live host. It
-proves orchestration and fail-closed routing, not actual image builds, installer
-transactions, systemd behavior or host acceptance. Complete exact-source/base
-validation still follows [local validation](LOCAL-VALIDATION.md) on a disposable
-execution machine; a focused green suite is not complete acceptance evidence.
+Run [recovery fixtures](../scripts/test_explicit_recovery.py) with
+`python3 -I -B scripts/test_explicit_recovery.py`. Installer and systemd
+behavior still need [disposable worker validation](LOCAL-VALIDATION.md).

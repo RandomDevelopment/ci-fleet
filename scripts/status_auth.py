@@ -4,22 +4,30 @@ from __future__ import annotations
 import hashlib
 import hmac
 import os
+from contextlib import contextmanager
 from pathlib import Path
 import stat
-from typing import Mapping
+from typing import BinaryIO, Iterator, Mapping
 
 AUTH_SCHEME = "CI-Fleet-HMAC-SHA256"
 
 
-def read_status_key(path: Path, owner: int) -> bytes:
+@contextmanager
+def open_status_file(path: Path, owner: int) -> Iterator[BinaryIO]:
     with os.fdopen(os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK), "rb") as stream:
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_uid != owner or stat.S_IMODE(info.st_mode) != 0o600:
-            raise ValueError("status key must be a private regular file owned by its service user with mode 0600")
-        if not 32 <= info.st_size <= 128:
+            raise ValueError("status credentials require a regular file owned by the service user with mode 0600")
+        yield stream
+
+
+def read_status_key(path: Path, owner: int) -> bytes:
+    with open_status_file(path, owner) as stream:
+        size = os.fstat(stream.fileno()).st_size
+        if not 32 <= size <= 128:
             raise ValueError("status key must contain 32-128 bytes")
         key = stream.read(129)
-    if len(key) != info.st_size:
+    if len(key) != size:
         raise ValueError("status key size changed while reading")
     return key
 

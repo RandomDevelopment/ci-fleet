@@ -16,7 +16,7 @@ Schema v3 makes a reviewed private configuration repository the authority for co
 | Root-owned host files | GitHub App identity, private key path, rendered environment, checkpoints, and installation state |
 | Application repository | Independent CI tasks and shards; never fleet size or controller identity |
 
-Host addresses, VM IDs, storage names, backup identifiers, SSH details, tokens, private keys, and rendered `.env` files are rejected from the Git-authored configuration.
+Keep host addresses and private inventory outside Git.
 
 Private policy has one explicit Docker address exception. Reviewed
 `docker_network_policy.default_address_pools[].base` CIDRs define allocation
@@ -36,11 +36,6 @@ Draining stops new work but keeps capacity reserved for recovery. Size Docker
 address pools for concurrent job networks, the controller network and spare
 subnets. Size the optional default bridge separately for containers that
 join it directly. Its CIDR includes the gateway address.
-
-Real Docker network values belong only in the private desired-state repository
-under the narrow exception above. Public examples use RFC 5737 documentation
-ranges, which strict validation rejects until the operator supplies reviewed
-operational CIDRs.
 
 `docker_network_policy` is optional for first-install staging and for upgrades
 from older schema-v3 engines whose exact-key validator does not recognize it.
@@ -79,12 +74,9 @@ target-record validation, then integrate the replacement before selection.
 Remove an empty pending sidecar. Missing incumbent evidence, manager/runtime
 mismatch, image introduction and same-commit selection do not qualify.
 
-Transition validation requires prior integrated active capability evidence when
-introducing network policy or `default_bridge_cidr`. Retained fields need matching
-current evidence. The selected engine must advertise `docker_network_policy_config`,
-`docker_network_policy_adapter`, and, when the bridge field is present,
-`docker_default_bridge_cidr_config`. Remove unsupported fields before selecting
-an older engine through its own reviewed pending-evidence sequence.
+Before changing Docker network policy, confirm [engine support](../scripts/desired_state.py)
+and review the [transition checks](../templates/config-repository/scripts/validate.py).
+Remove unsupported fields before downgrading.
 
 The optional `endpoint_ui` block enables the [worker observer](WORKER-VIEWS.md#enable-and-check-the-observer).
 It requires image-enforced desired state and `endpoint_observation_ui: true`
@@ -94,27 +86,10 @@ observer in a later commit after verifying the active runtime and preparing
 the host-local gateway access files. A new controller starts without UI
 policy. Remove the block and apply the change before an unsupported downgrade.
 
-This accepted phase permits the executable policy stage to own Docker's
-`default-address-pools` key and, only when configured, its `bip` key. The stage
-records each prior key's presence and value in the existing root-only checkpoint,
-then drains the controller and managed runners. It rejects incompatible daemon
-authority such as `fixed-cidr` before the drain. The transaction writes only the
-managed keys, restarts Docker, verifies the effective default-bridge subnet and
-gateway when `bip` is owned, runs the bounded capacity probe, resumes the
-controller, and checks health against the candidate rendered environment.
-
-On interruption or failure, rollback must restore the managed keys and prior
-rendered environment from the checkpoint, restart Docker, verify effective
-network state, resume the prior controller state, and verify prior health. A
-failed rollback must retain its recovery checkpoint.
-
-During removal, the stage keeps the recovery files until it deletes the managed
-marker, syncs the checkpoint directory and rechecks the managed keys. If any
-of those steps fail, rollback preserves unrelated edits to `daemon.json` and
-records the digest of the restored file after verification. Once removal
-commits, a cleanup error leaves the restored settings in place. When cancelling
-an interrupted first apply, the stage records `rollback-complete` before
-deleting recovery files. A retry can finish cleanup without another restart.
+The [network adapter](../scripts/apply-docker-network-policy.sh) can restart
+Docker. Schedule a drain. Verify the effective subnet, gateway and health
+after apply or rollback. Preserve the checkpoint if recovery fails. See the
+[transaction tests](../scripts/test_apply_docker_network_policy.py).
 
 Rollout requires passing CI and proof for the exact reviewed engine and
 desired-state commits before any host mutation. This scope does not create
@@ -233,22 +208,11 @@ validate and merge each commit against its real predecessor before approved
 reconciliation. Source review alone is insufficient, and historical example
 pins without the required capabilities cannot support a capability claim.
 
-The installer:
-
-1. fetches only the requested configuration commit;
-2. validates the complete schema and capacity relationships;
-3. selects exactly one logical controller;
-4. renders `/etc/ci-fleet/ci-fleet.env` without secret values;
-5. fetches and verifies the pinned public engine commit;
-6. validates candidate Compose before checkpoint capture for opaque runtime sources;
-7. creates a root-only controller checkpoint and prepares and verifies images under temporary tags. Portable sources then validate Compose using both verified image bindings. Post-build host checks must pass;
-8. drains the current controller and waits for every managed runner to finish, including orphaned runners left after a stopped or crashed controller;
-9. runs managed workload-quiescence preflight, then publishes verified canonical tags within checkpoint recovery coverage;
-10. installs health, cleanup, and pinned-state drift unit definitions;
-11. starts the controller only when its desired state is active and verifies runtime health;
-12. atomically records redacted installation state, then enables the maintenance timers.
-
-A successful second `--install` run reports `NO_CHANGE` and performs no unnecessary replacement. Engine upgrades advance the runtime release and maintenance installer-manager together. A deliberate runtime downgrade retains a newer compatible manager so a later reviewed upgrade can still be rendered and activated; maintenance units always come from the selected runtime. Rollback restores both.
+Repeat the same install and check for `NO_CHANGE`.
+A runtime downgrade can retain a newer compatible manager. Verify both
+revisions after rollback. See the
+[installer tests](../scripts/test-install-worker-controller.sh) exercise
+fresh installation and recovery.
 
 ## Adopt an existing controller
 
@@ -372,19 +336,9 @@ An enabled gate rejects unavailable evidence and engine downgrades that remove
 verification. Without the separately provisioned policy/activation marker, the
 existing content validation does not establish GitHub review or hosted CI results.
 
-`ci-fleet-reconcile.timer` runs every five minutes to fetch the desired configuration from the private desired-state repository and apply it if a newer reviewed commit is available. Authentication uses the existing GitHub App identity — no PAT, no SSH, no inbound management port.
-
-How it works:
-
-1. The timer invokes `scripts/remote-reconcile.sh`.
-2. The script generates a short-lived GitHub App installation token using the existing private key on the host (openssl + curl, no new dependencies).
-3. It fetches the default-branch HEAD of the desired-state repository over authenticated HTTPS.
-4. The fetched commit is resolved to an immutable SHA and compared with the installed SHA.
-5. If unchanged, a drift check confirms convergence (NO_CHANGE).
-6. If changed, the new configuration is validated (schema, secret scan, tree completeness) before any mutation.
-7. On success, the last-known-good state is updated and the controller runs with the new configuration.
-8. An explicit installer rejection before transaction start preserves the installed configuration. Failures inside a transaction use the installer's checkpoint recovery; recovery must be verified before reporting rollback success.
-9. State is recorded at `/var/lib/ci-fleet/reconcile/state.json` with desired commit, applied commit, health, failure description, and controlled rejection phase/reason when available.
+Inspect `/var/lib/ci-fleet/reconcile/state.json` for desired and applied
+commits, health and failure evidence. See the [reconciler](../scripts/remote-reconcile.sh)
+and [recovery tests](../scripts/test_remote_reconcile.py).
 
 `CHECK_OK` verifies the selected installation against the pinned configuration.
 `converged` records the reconciler's local desired/applied result. GitHub's
@@ -392,15 +346,12 @@ effective organization runner-group policy has a separate
 [read-only admission observation](RUNNER-GROUP-ADMISSION.md). A consumer
 readiness decision needs current evidence for the intended pool and workload.
 
-Bounded retries up to three attempts handle transient fetch or API failures.
-
 ### Rejected upgrades and uncertain recovery
 
 On a worker with the optional observer, compare transaction evidence with
 the applied policy, actual container image, and systemd status in the
 [diagnostic view](WORKER-VIEWS.md#diagnose-a-worker-failure). A candidate
 can be applied while final health and reconciliation are still unverified.
-
 
 The installer reports an explicit rejection through its private transaction-result
 descriptor only when `die` stops it during initial read-only admission. Once the
@@ -477,26 +428,15 @@ Before mutation, the installer records the prior rendered environment, installat
 
 Installer checkpoints and machine backups serve different failure classes. A checkpoint rolls back a single failed reconciliation. Recoverability of the machine itself is governed by each host's declared failure boundary (see [Adding a host](ADDING-A-HOST.md)): a disposable controller needs no machine backup at all — recovery is rebuilding from reviewed Git-authored desired state — while a non-disposable host follows its own documented local backup policy. Rollback is a bounded convenience, not a guarantee that every catastrophic or major-version interruption leaves the controller operational. The installer repairs only canonical, digest-valid artifacts from their pinned revisions; otherwise it fails closed and reports that an operator must recover or reinstall from reviewed desired state rather than executing untrusted rollback material.
 
-Checkpoint creation stops if systemd cannot confirm whether an installed timer
-is enabled or disabled and active or inactive. Rollback checks both states
-against the checkpoint.
-If a command fails or systemd cannot confirm the restored state, rollback reports
-failure. A timer omitted by an older release must be absent and inactive.
-
-While reconciliation is executing, rollback preserves its live service definition
-and timeout settings at every daemon reload. An ordered transient systemd service
-restores the checkpointed reconcile unit, or removes it if absent from the
-checkpoint, after reconciliation exits. Its ordering blocks the next reconciliation
-until finalization completes. It uses the installer lock and refuses
-to overwrite a unit changed by a later installer. Dispatch failure makes rollback
-fail. Deferred execution failure retains its staged files and reports an error
-in the transient service journal. This deferred step has a fifteen-minute budget;
-completion after process death or reboot is not guaranteed.
+Check restored timer enablement and activity against the checkpoint.
+During reconciliation, verify that the deferred systemd unit restoration
+also finished. Inspect the transient service journal and retain staged files
+if it failed. A crash or reboot can interrupt this step. See the
+[rollback tests](../scripts/test-systemd-rollback.sh).
 
 Monitoring thresholds, heartbeat endpoints, and backup hooks are host-local operational facts, not fleet desired state. Keep them in the protected file documented by [Fleet health monitoring](HEALTH-MONITORING.md); the installer preserves that file across upgrades and rollback.
 
 This contract implements the engine portions of [issue #32](https://github.com/RandomDevelopment/ci-fleet/issues/32) and integrates the installer, documentation, phone-first bootstrap, and capacity work tracked by [#21](https://github.com/RandomDevelopment/ci-fleet/issues/21), [#24](https://github.com/RandomDevelopment/ci-fleet/issues/24), [#27](https://github.com/RandomDevelopment/ci-fleet/issues/27), and [#30](https://github.com/RandomDevelopment/ci-fleet/issues/30).
-
 
 ## Managed image scalar semantics and predecessor evidence
 

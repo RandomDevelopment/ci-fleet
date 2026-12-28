@@ -37,14 +37,6 @@ Use this index to find ci-fleet concepts, requirements, examples, and step-by-st
 
 The public configuration template has its own [first-install README](https://github.com/RandomDevelopment/ci-fleet-config-template#install-your-first-ci-controller) and versioned upgrade guide. See the [template navigation update](https://github.com/RandomDevelopment/ci-fleet-config-template/pull/56).
 
-## Concepts
-
-See the [glossary](GLOSSARY.md) for definitions of fleet roles, policy terms, and links to each owning document.
-
-## Troubleshooting
-
-See the [troubleshooting index](TROUBLESHOOTING.md) for failures already documented across the pilot, queuing, disk and network maintenance, reconciliation, observer, deployer, and tester runbooks. Each entry notes where the check or fix runs, whether it changes state, and the owning section.
-
 ## Design and boundaries
 
 - [System architecture](ARCHITECTURE.md)

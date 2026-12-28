@@ -8,7 +8,9 @@ from urllib.parse import unquote, urlsplit
 
 import yaml
 
-from check_doc_links import FENCE, LINK, destination, tracked_markdown
+from check_doc_links import FENCE, LINK, anchors, destination, tracked_markdown
+from endpoint_diagnostics import CATALOG, DOCS
+from status_receiver import unique_object
 
 root = Path(__file__).resolve().parents[1]
 
@@ -49,7 +51,7 @@ def check_examples(path):
                         r'\|\s+python3 "\$trusted_engine/scripts/verify_config_approval\.py"\s)', suffix
                     ), "token helper must discard output or pipe directly to the verifier"
             elif language == "json":
-                json.loads(body)
+                json.loads(body, object_pairs_hook=unique_object)
             elif language in {"yaml", "yml"}:
                 yaml.safe_load(body)
             elif language == "python":
@@ -60,6 +62,13 @@ def check_examples(path):
 
 for path in tracked_markdown():
     check_examples(path)
+
+for _, _, link in CATALOG.values():
+    if link.startswith(DOCS):
+        target = urlsplit(link.removeprefix(DOCS))
+        guide = root / "docs" / target.path
+        assert guide.is_file(), f"missing diagnostic runbook: {link}"
+        assert not target.fragment or target.fragment in anchors(guide), f"missing diagnostic heading: {link}"
 
 plan = json.loads((root / "examples/project/scripts/ci/plan.json").read_text())
 shards = {f"{task['id']} --shard {i}/{task['shards']}"

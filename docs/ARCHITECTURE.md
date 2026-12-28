@@ -1,9 +1,8 @@
 # Architecture
 
-A shared label lets GitHub route trusted projects to any compatible host.
-Add a site without editing projects. Authorize projects in the runner group
-without changing hosts. Keep deployment, release and repository writes on
-separate groups, hosts and networks.
+Choose a host boundary by trust. Each job can control its Docker daemon
+and the other jobs on it. Separate deployment, release and repository
+writes by group, host and network.
 
 ## System topology
 
@@ -19,17 +18,7 @@ flowchart TD
     G --> H
 ```
 
-A host may run multiple runners when resource measurements and project isolation permit it. Runners sharing a Docker daemon share one security boundary.
-
 ## Responsibility boundaries
-
-```mermaid
-flowchart LR
-    A["ci-fleet"] --> B["Runner lifecycle"]
-    C["Project repo"] --> D["Test environment"]
-    E["Private Git config"] --> F["Routing and capacity desired state"]
-    G["Host-local config"] --> H["Credentials and rendered runtime state"]
-```
 
 The fleet owns the controller, runner images, capacity and host maintenance.
 Projects own their test containers, fixtures, cleanup and release workflows.
@@ -38,10 +27,9 @@ credentials, machine addresses, storage and backup identifiers outside Git.
 
 ## Target runner lifecycle
 
-The [controller](CONTROLLER-DESIGN.md) converts scale-set demand into
-one-job runners. A job gets a short-lived registration and the Docker
-proxy. It can control the host. Grant access only to repositories and
-revisions trusted for that entire daemon.
+Use a shared label for interchangeable hosts. Keep project state in the
+[project repository](PROJECT-STANDARD.md) and long-lived credentials
+out of [one-job runners](CONTROLLER-DESIGN.md).
 
 ## Application deployment path
 
@@ -78,22 +66,14 @@ flowchart TD
     operator --> target
 ```
 
-The controller's GitHub App key stays outside all job containers. Release
-publishing credentials stay in the release workflow. The private config records
-logical targets and required secret names. The deployer reads protected policy,
-credentials, and evidence on the target host. Its host and Docker daemon are
-dedicated to deployment. See the
+Keep the App key on the [controller](../scripts/test_validation_images.py).
+Use separate publishing and deployment credentials. See the
 [secrets model](SECRETS.md) and [deployer runbook](DEPLOYER-HOST.md).
 
 ## Cleanup layers
 
-A project can lose its cleanup trap to cancellation or host failure.
-Keep resources identifiable by owner and age. The controller removes the
-runner. The [host maintenance policy](HOST-MAINTENANCE.md#network-reclamation)
-covers abandoned resources and coordinates with the Docker proxy.
-A shared host with persistent networks in the job pools would violate
-that policy. [Disk admission](DISK-ADMISSION.md) can stop new work while
-cleanup continues.
+Cancellation can interrupt project cleanup. Leave resources identifiable by
+owner and age. Keep persistent networks outside the [reclamation pools](HOST-MAINTENANCE.md#network-reclamation).
 
 ## Update layers
 
@@ -103,8 +83,5 @@ generic runner.
 
 ## Endpoint observation
 
-The [endpoint observation UI design](ENDPOINT-UI-DESIGN.md) defines an optional host service on loopback port 80, authenticated through an independently provisioned HTTPS gateway. The [read-only worker views](WORKER-VIEWS.md) read protected exports independently of Docker. Host installation, listener activation, and gateway integration are tracked in #122.
-
-## Project adoption
-
-All projects must follow the [Project CI Standard](PROJECT-STANDARD.md). Existing workflows must use the staged process in [Migrating Existing CI](MIGRATING-EXISTING-CI.md). Operators use [How to add a fleet host](ADDING-A-HOST.md) and [How to add a project](ADDING-A-PROJECT.md) without introducing project-specific host state.
+Authorize [observer access](ENDPOINT-UI-DESIGN.md#access-on-port-80)
+separately. Inspect [worker evidence](WORKER-VIEWS.md) through the gateway.

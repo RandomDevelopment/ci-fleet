@@ -80,37 +80,15 @@ daemons, persistent workload images, remote builders, and asynchronous
 orchestrators do not qualify. Custom Buildx builder volumes remain outside this
 policy.
 
-The hourly service checks actual Docker filesystem use. It starts storage
-reclamation at 70% and targets 65%, leaving headroom below the unchanged 80%
-installer gate. A pass removes at most 50 unreferenced images, oldest first,
-and spends at most two minutes on storage removal. Images must be at least seven
-days old. This is creation age, not a claim about their last use. Referenced images,
-including references from stopped or created containers, remain protected.
-Installed controller/runner tags and every retained checkpoint's image tags and
-immutable IDs remain protected, including a checkpoint's live controller image.
-Portable releases also protect authenticated config, manifest and runtime IDs
-from current and checkpoint binding metadata. Cleanup uses warm proof and exact
-runtime inspection, never a layer export in the removal loop. Missing, stale,
-untrusted or unreadable proof stops image/cache removal. An older opaque rollback ID absent from complete storage accounting
-also defers removal instead of guessing a config/root alias. Refresh proof only through
-controlled installer preparation. Cleanup uses authenticated captured
-`release-target` context for historical opaque checkpoints, including retained
-manager source when the old canonical release never existed. Installed historical
-source lookup also requires the exact captured engine revision. Missing, unsafe or
-mismatched source stops removal; do not delete checkpoints or rebuild mutable old
-images to bypass it. See [recovery source requirements](MANAGED-IMAGES.md#recovery-and-retained-images). Untrusted or unreadable protection files stop cleanup. Multiple tags on one
-eligible image are removed together without force or parent-image pruning.
-Classic-builder parents with surviving child images remain protected. Cleanup
-selects eligible leaves so a parent conflict cannot prevent other leaf removals
-or default-builder cache reclamation. Later passes can select a parent after its
-last child disappears. This also preserves ancestors of kept or recent images.
+The hourly service starts reclamation at 70% Docker filesystem use and
+targets 65%. Protected and recent data can exceed that target. Size the host
+for at least seven days of image and cache growth. Image age measures
+creation time. Cache and image estimates can count the same layers twice.
 
-Default-builder cache removal uses Engine's unused-cache selection with
-`until=168h` and a 10 GiB cache reserve. It preserves in-use cache and recently
-used records. Unknown cache use or last-use information defers cache removal.
-Shared image layers remain referenced by retained images. The cache reserve is
-a retention floor for Engine garbage collection, not a hard maximum. Do not sum
-Docker's image and cache estimates because their layers can overlap.
+Check the [retention rules](../scripts/cleanup_storage.py) and
+[protection tests](../scripts/test_cleanup_storage.py) before investigating
+a deferral. Preserve checkpoints and historical images. If proof is stale
+or missing, use controlled [image recovery](MANAGED-IMAGES.md#recovery-and-retained-images).
 
 On an admitted daemon, the documented dry-run reports each image/cache record
 and its retention reason, expired resource candidates, uncertain volume
@@ -122,46 +100,15 @@ Without storage admission, cleanup reports that retention is disabled and skips
 image/cache accounting. Container diagnostics use a separate inventory that
 includes inactive containers.
 
-Applying cleanup shares the installer lock, idle checks, exclusive proxy gate,
-and boot-scoped uncertainty markers used for network reclamation. Container and
-volume cleanup now run inside that gate too. Pulls, image loads, tagging, commits,
-image removal, and builder pruning participate in proxy protocol `v2` alongside
-builds and container reference mutations. Storage removal defers with older
-proxies. Image-load uploads use the same 1 GiB spool limit as build contexts.
-Image imports use that bounded spool too and share its two upload slots.
-Upload spools synchronize written file data and discard its cached pages in
-4 MiB windows. Forwarding also discards consumed pages. File-cache charges
-belong to the proxy's memory cgroup, so an unlinked disk file alone does not
-keep a large upload within its unchanged 128 MiB memory limit. Synchronization
-or cache-advice failures during spooling refuse the request before forwarding.
-A cache-advice error during forwarding retains the existing uncertainty guard.
-The body limit and two upload slots are unchanged.
-The temporary directory must have disk backing. Memory-backed `tmpfs` or `ramfs`
-spools are refused before forwarding because their data cannot be evicted from
-the memory limit as a disk page can. Do not move spools to a memory filesystem
-to avoid synchronization costs.
-Registry pulls and imports from remote URLs bypass upload slots while retaining
-the maintenance lock. Other guarded request bodies have a 1 MiB metadata limit;
-oversized bodies receive HTTP 413 before reaching Docker.
-Neither an installer nor a new job can enter while maintenance applies.
-Inside the gate, cleanup removes eligible expired containers and volumes, then
-eligible networks, then admitted images and cache. A storage-accounting timeout
-or image-protection failure still fails the service, but it cannot prevent the
-preceding network pass. It does not prove storage recovery. Network inspection
-or removal failures still stop the pass before storage maintenance.
-An interrupted or uncertain removal blocks subsequent mutations until a host
-reboot changes its boot identity. Confirmed daemon rejections clear their marker
-and fail the service. A failure to launch the Docker client clears its marker
-because no request was dispatched. Cleanup never forces removal, stops active
-work, or prunes volumes globally.
+Use disk-backed space for Docker uploads. Check the
+[proxy tests](../controller/docker_socket_proxy_spool_test.go) for upload
+limits and [maintenance cases](../scripts/test_cleanup_networks.py) for
+coordination with active clients. A failure in storage accounting can follow
+a completed network pass. Inspect each outcome independently.
 
-All raw removals share a fourteen-minute process budget, including preceding
-diagnostics and idle waits. Before creating a removal marker, cleanup checks
-that the command's full timeout fits that budget. Otherwise it defers remaining
-candidates without creating uncertainty. Network commands and other Docker
-inventory queries have a thirty-second timeout. This leaves a minute before
-the service's fifteen-minute termination limit; later timer passes can continue
-through a large expired-resource backlog.
+An interrupted removal can block further mutations until the next boot.
+Preserve uncertainty markers. Follow the [reboot procedure](#reboot-procedure)
+before rebooting. A time or count limit can leave work for the next pass.
 
 The service reports measured filesystem use rounded up to whole percentages after
 applying. `COMPLETE default-builder cache prune` means the command succeeded, not
@@ -281,14 +228,8 @@ errors in the cleanup service and check the [controller admission signal](HEALTH
 
 Dependabot proposes updates for GitHub Actions, Go modules, and both Dockerfiles. Those pull requests must pass inert validation and be reviewed before merge. This preserves unattended host security patching without silently changing the runner control plane.
 
-The engine's read-only `Verify Dependabot artifact patch` workflow verifies a
-`routine-actions` patch to the `actions/upload-artifact` SHA pin and version
-comment in `.github/workflows/build.yml`. It requires a signed Dependabot
-update, the exact diff, the upstream release pin and a successful GitHub
-Actions `Run the full ci-fleet validation suite` check tied to the same pull
-request, current head and current `main` base. Merge remains manual. Mixed,
-minor, major and security updates, checkout and Buildx changes, and controller,
-runner and other runtime or production dependencies remain outside this check.
+The [Dependabot verifier](../scripts/verify_dependabot_patch.py) covers only
+routine upload-artifact patch updates. Merge remains manual.
 
 Activation follows the existing [required-check cutover](https://github.com/RandomDevelopment/ci-fleet/issues/114).
 Before requesting native auto-merge, enforce a trusted eligibility check at
@@ -297,14 +238,8 @@ eligibility. GitHub offers native auto-merge only while a pull request has a
 merge requirement pending. A passing full validation check can leave the pull
 request ready for manual merge when it is the sole requirement.
 
-The `Update runner dependencies` workflow checks for stable updates each Monday. It verifies both Linux archives from the official `actions/runner` release and updates the pins in `runner/Dockerfile` and `deploy/compose.yaml` on `automation/update-actions-runner`.
-
-For Buildx, APT verifies Docker's signed Debian trixie stable indexes against the pinned Docker signing key. The updater requires the same package version for amd64 and arm64. It downloads and checks both packages before updating all three Buildx pins in `runner/Dockerfile` on `automation/update-buildx`.
-
-Each updater also updates its current row in [Managed images](MANAGED-IMAGES.md) and leaves historical rows intact. If it cannot find exactly one row matching the current pins, it stops before writing any files.
-
-Each updater refreshes its own pull request if one exists. Before opening a new one, it checks open pull requests targeting the default branch, including those from forks. If another pull request changes the pin in `runner/Dockerfile` to the same version, the updater logs its number and skips PR creation and Build validation for the automation branch. This check only compares versions. Review the other pull request's checksums separately.
-
-For other updates, the workflow dispatches Build validation when it pushes a change or opens a pull request. Current pins produce no change to their branch or pull request. Run the workflow on demand from **Actions → Update runner dependencies → Run workflow**.
-
-Controller and runner engine updates are also pinned. A merged private configuration change is applied with `install-worker-controller.sh --upgrade`; the host never follows a moving engine or configuration branch automatically. See [Git-authored controller desired state](DESIRED-STATE.md).
+Review [runner and Buildx updates](../.github/workflows/update-actions-runner.yml)
+against the [managed image evidence](MANAGED-IMAGES.md). A matching version
+in another PR still needs independent checksum review. Use the
+[upgrade procedure](DESIRED-STATE.md#check-upgrade-roll-back-and-remove)
+to change the installed engine.

@@ -17,7 +17,7 @@ def summarize(export, ceiling=None):
         raise ValueError("need every job for one attempt")
     first = jobs[0]
     identity = first["run_id"], first["run_attempt"], first["head_sha"]
-    if not re.fullmatch("[0-9a-f]{40}", identity[2]):
+    if not re.fullmatch("[0-9a-f]{40}", identity[2]) or identity[2] == "0" * 40:
         raise ValueError("invalid revision")
     ids = set()
     starts, ends = [], []
@@ -55,6 +55,8 @@ def compare(plan, previous, parallel):
     before, after = previous["jobs"][0], parallel["jobs"][0]
     if before["run_id"] == after["run_id"] or before["head_sha"] != after["head_sha"]:
         raise ValueError("need two distinct runs of the same revision")
+    if not {job["id"] for job in previous["jobs"]}.isdisjoint(job["id"] for job in parallel["jobs"]):
+        raise ValueError("a job cannot belong to both runs")
     expected = ["plan", *(f"{r['task']} {r['shard']}/{r['shards']}" for r in matrix["include"])]
     if Counter(job["name"] for job in parallel["jobs"]) != Counter(expected):
         raise ValueError("parallel jobs must cover the planner and each full shard exactly once")

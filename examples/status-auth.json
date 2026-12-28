@@ -1,0 +1,6 @@
+{
+  "controllers": {
+    "example-ci-01": "controller-keys/example-ci-01.key"
+  },
+  "read_token_file": "read-api.token"
+}

@@ -647,7 +647,7 @@ observer_exports=$root/var/lib/ci-fleet-deployer-observer/exports
 observer_ref=$(git -C "$repo_root" rev-parse HEAD)
 before_observer_adapter=$(wc -l <"$FAKE_ADAPTER_LOG")
 install -d -m 0700 "$observer_access"
-printf '%s\n' '{"operator_access":"authenticated-authorized-https","upstream":"loopback-backend-bearer","client_authentication_headers":"stripped"}' >"$observer_access/gateway.json"
+install -m 0600 "$repo_root/examples/observer/gateway.json" "$observer_access/gateway.json"
 printf 'fixture%036d' 0 >"$observer_access/backend-bearer"
 chmod 0600 "$observer_access/"*
 expect_failure 'tester host state is present' env FAKE_SYSTEMD_LOADED_UNITS='ci-fleet-tester-observer.socket loaded active' \

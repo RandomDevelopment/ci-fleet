@@ -113,46 +113,12 @@ source files, command lines, resource names, job identities, and logs.
 Controller logs can include forwarded runner output. The observer gives no
 access to those logs.
 
-
 ## Repository interface
 
-`scripts/endpoint_ui.py` takes a validated `SnapshotReader` through
-`WorkerObserver(reader)`. `ObserverServer(listener, observer)` owns an
-already listening IPv4 loopback socket. The installed launcher takes that
-socket from systemd. The observer reads only the existing export reader
-and its bundled static assets. It does not use Docker, host probes, or
-private job history.
-
-The authenticated routes support `GET` and `HEAD`.
-
-| Route | Response |
-| --- | --- |
-| `/`, `/jobs`, `/health`, `/configuration`, `/enrollment` | Worker HTML views |
-| `/worker.css`, `/worker.js` | Bundled styles and polling script |
-| `/api/v1/endpoint` | Snapshot v1 with derived freshness |
-| `/api/v1/capacity` | Capacity evidence from the same snapshot |
-| `/api/v1/diagnostics` | Bounded shareable diagnostics with `schema_version: 1` |
-| `/api/v1/jobs` | Retained job history, its liveness and coverage, and up to 50 matching records |
-
-The endpoint, capacity, and job read APIs include `read_schema_version: 1`. Job routes accept
-`repository` as a case-insensitive substring of the owner and repository,
-`state` as the recorded state, `result` as the recorded result, and
-`cursor` from the prior page. A cursor expires when its validated export
-changes, its anchor falls out of retention, or the observer restarts. A
-`409` prompts the client to reload the first page. Missing or invalid
-exports return `503` from the affected API. If the export directory disappears,
-the Jobs page reports unavailable history and the API stops serving cached jobs.
-
-Every request requires the backend bearer. The server caps connections at
-16 and authenticated handlers at four. It allows one request per
-connection, caps headers at 16 KiB with a five-second receive deadline,
-and caps responses at 1 MiB with a 30-second write deadline. Responses have
-no cross-origin access and use `Cache-Control: no-store`. The browser
-refreshes an active view every 15 seconds, backs off to at most two minutes
-when data or transport is unavailable, and pauses while hidden. The page
-explains when focus pauses refresh. It resumes when focus leaves, subject
-to a five-second minimum between requests and the failure backoff. Browser
-polling uses the published files at their existing producer cadences.
+See [routes and filters](../scripts/endpoint_ui.py) and the
+[HTTP and pagination tests](../scripts/test_endpoint_ui.py).
+If a cursor expires, restart from the first page. On HTTP 503,
+check the affected export before relying on cached job history.
 
 ## Enable and check the observer
 
@@ -181,38 +147,14 @@ Have the authorized credential process prepare `/etc/ci-fleet/observer`
 with root ownership, mode `0700`, and no ACLs. Provision the backend
 bearer as described in [Secrets](SECRETS.md#endpoint-observer-access).
 Use root-owned mode-`0600` files with no ACLs for the bearer and both JSON
-files. `access.json` contains these fixed references.
-
-```json
-{
-  "backend_credential_file": "/etc/ci-fleet/observer/backend-bearer",
-  "gateway_evidence_file": "/etc/ci-fleet/observer/gateway.json"
-}
-```
-
-Record these assertions in `gateway.json` only after verifying the approved
-gateway. Keep gateway configuration and the evidence supporting the assertions
-under the gateway's own access controls.
-
-```json
-{
-  "operator_access": "authenticated-authorized-https",
-  "upstream": "loopback-backend-bearer",
-  "client_authentication_headers": "stripped"
-}
-```
+files. Use the [access references](../examples/observer/access.json) in
+`access.json`. Record the [gateway assertions](../examples/observer/gateway.json)
+in `gateway.json` only after verifying the approved gateway. Keep the evidence
+under the gateway operator's access controls.
 
 Use the normal worker [`--upgrade` and `--check` commands](DESIRED-STATE.md#check-upgrade-roll-back-and-remove)
-with the reviewed configuration commit. An unsafe or missing access file,
-unexpected unit, or occupied port blocks preparation before controller
-activation. The installer leaves an incumbent listener in place. Once CI
-converges, the installer enables `ci-fleet-observer.socket` and
-`ci-fleet-observer-publish.timer`. Before every bind, including on reboot,
-the socket checks committed desired state and the protected access files.
-That check works during a Docker outage. The snapshot publisher runs separately
-from the browser-facing process. Only the controller mounts the private
-job-history directory. The browser-facing process gets the allowlisted
-exports and its systemd credential.
+with the reviewed configuration commit. Keep an incumbent listener in
+place if the port is occupied.
 
 If the installer reports `OBSERVER_RECONCILIATION_PENDING`, the controller
 transaction has finished and the observer needs repair. Check the two

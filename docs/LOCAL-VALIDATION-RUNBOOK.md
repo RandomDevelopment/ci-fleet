@@ -118,20 +118,10 @@ stage logs; its per-group logs retain output that the console filters. See
 for resource-aware concurrency and protected same-input resumption. A focused
 task result never substitutes for the complete command above.
 
-The harness refreshes and verifies source and policy checkouts for every stage.
-Those checkouts fetch only declared commit identities and ancestors. Release
-runs also freeze the needed stable tag objects from declared source/main in
-`result.json`; fresh source stages preserve those exact annotated or lightweight
-tags. Other branches and tags remain unavailable, including their unrelated
-objects. The policy checkout receives no release tags. Keep the original
-operator checkout's complete history and release tags available for selection.
-Treat a checkout-mutation or forced-cleanup failure as failed validation and
-investigate it before rerunning. Mutation diagnostics identify the first changed
-relative paths and change kinds without exposing file contents. Mutable test
-fixtures must create commits and replacement refs in their own repositories;
-never waive source Git-metadata changes. These checks do not isolate hostile root code
-or detect edits restored within a stage. Independently review the source and
-supervise the disposable machine; never run candidate tests on the signer.
+Keep the full operator checkout, history and release tags available.
+Investigate checkout mutation or forced cleanup before rerunning.
+Stage checks cannot detect changes restored within a stage or isolate
+hostile root code. Supervise the disposable machine. Keep the signer separate.
 
 For Actions-independent acceptance, launch the full run from the operator's
 shell on this machine without an Actions job, event or runner. Record the actual

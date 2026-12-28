@@ -1112,7 +1112,7 @@ observer_config=$root/etc/ci-fleet-tester/observer
 observer_package=$root/opt/ci-fleet-tester/observer
 observer_rule=$root/usr/lib/tmpfiles.d/ci-fleet-tester-observer-lock.conf
 install -d -m 0700 "$observer_config"
-printf '%s\n' '{"operator_access":"authenticated-authorized-https","upstream":"loopback-backend-bearer","client_authentication_headers":"stripped"}' >"$observer_config/gateway.json"
+install -m 0600 "$repo_root/examples/observer/gateway.json" "$observer_config/gateway.json"
 printf '%043d' 0 >"$observer_config/backend-bearer"
 chmod 0600 "$observer_config/"*
 cat >"$fake_bin/getent" <<'EOF'

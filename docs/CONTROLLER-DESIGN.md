@@ -2,34 +2,15 @@
 
 ## Purpose
 
-The controller turns GitHub job demand into disposable Dockerized GitHub Actions runners. It lets trusted private repositories share idle capacity without installing project runtimes directly on fleet hosts.
-
-A persistent runner service per VM fragments capacity and retains job state. This controller instead creates one runner for one job and destroys it afterward.
+Use disposable runners to share capacity across trusted projects. The
+[Docker daemon](ARCHITECTURE.md) remains a shared security boundary.
 
 ## How it works
 
-```mermaid
-flowchart TD
-  A[GitHub App private key] -->|read-only mounted secret| C[Controller]
-  G[GitHub job queue] --> C
-  C -->|short-lived registration| R[Ephemeral runner]
-  C -->|create, observe, log, destroy| R
-  R -->|Docker socket| D[Host Docker Engine]
-  D --> P[Project-owned test containers]
-  P -. no fleet credential .-> X[No controller credential access]
-```
-
-The [scale-set tests](../controller/scale_set_test.go) cover creating,
-resuming and refusing mismatched sets. [Recovery tests](../controller/recovery_test.go)
-cover startup with surviving runners. Treat a surviving runner as busy
-until completion or exit. Keep the instance and scale-set identity stable
-through recovery.
-
-The [listener tests](../controller/messages_test.go) cover replay and
-cancellation. When [disk admission](DISK-ADMISSION.md) blocks new work,
-the controller must still process completions. The
-[unassigned cancellation cases](../controller/unassigned_completion_test.go)
-distinguish cancellation before assignment from a contradictory event.
+Keep the instance and scale-set identity stable through recovery. Treat
+surviving runners as busy until completion or exit. See the
+[recovery tests](../controller/recovery_test.go) and
+[unassigned completion cases](../controller/unassigned_completion_test.go).
 
 For repeated `job completed for unknown runner ""` exits, compare the installed
 engine's handler with the reviewed source before changing code or restarting.
@@ -41,15 +22,7 @@ diagnostics, verify representative jobs
 start and complete, and verify runner cleanup and later reconciliation. Fixture
 success and a running listener alone do not establish operational recovery.
 
-## Security boundary
-
-Docker socket access is host-root-equivalent. This pool is therefore limited to trusted repositories and trusted workflow revisions. Containers provide repeatability and cleanup; they do not make hostile workflow code safe.
-
-The GitHub App private key exists only as a file-mounted controller secret. A runner receives only its short-lived registration configuration. Project secrets remain in GitHub repository or environment settings and are supplied only to jobs that explicitly require them.
-
 ## Choosing a runner model
-
-ci-fleet is optimized for organizations that already operate Linux and Docker hosts, trust the repositories using the pool, and want idle capacity shared across projects. Other runner models may fit different requirements.
 
 | Runner model | Good fit | Important tradeoff |
 | --- | --- | --- |
@@ -65,8 +38,6 @@ together. Verify an updated build on an isolated host before rollout.
 
 ## Operations and rollback
 
-Hosts must be treated as disposable infrastructure, patched automatically, monitored for disk pressure, and restricted to trusted jobs.
-
 To roll back an experimental controller:
 
 1. stop new capacity;
@@ -75,5 +46,3 @@ To roll back an experimental controller:
 4. run scoped cleanup for that fleet instance;
 5. verify that host's scale set is absent from GitHub;
 6. restore the last reviewed image and configuration if needed.
-
-Existing project-specific CI remains available until migration validation is complete.
