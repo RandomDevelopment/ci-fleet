@@ -11,6 +11,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import signal
 import subprocess
 import sys
@@ -19,6 +20,7 @@ import threading
 import time
 
 from validation_resources import resources
+from local_validate import log_summary
 from local_validation_executor import Progress
 
 # A host-mutating group is a barrier: it runs alone, not alongside other groups.
@@ -83,7 +85,6 @@ TASKS = [
     ('status-installer', ['scripts/test-install-status-receiver.sh'], True),
 ]
 PRINT_LOCK = threading.Lock()
-SKIPPED = re.compile(rb'(?:skipped=[1-9][0-9]*|\.\.\. skipped )')
 
 
 def require_registered_task(expected):
@@ -179,7 +180,7 @@ def protected(path):
             raise ValueError('unsafe validation resume evidence')
 
 
-def cached_result(directory, name, key):
+def cached_result(directory, name, key, destination):
     receipt = directory / (name + '.json')
     if not receipt.exists():
         return None
@@ -191,10 +192,12 @@ def cached_result(directory, name, key):
         raise ValueError('invalid validation resume receipt')
     log = directory / (name + '.log')
     protected(log)
-    raw = log.read_bytes()
-    if hashlib.sha256(raw).hexdigest() != value.get('sha256') or SKIPPED.search(raw):
+    shutil.copyfile(log, destination)
+    digest, skipped = log_summary(destination)
+    if digest != value.get('sha256') or skipped:
+        destination.unlink()
         raise ValueError('invalid validation resume log')
-    return value, raw
+    return value
 
 
 def run_task(task, root, output, context=None, resume=None):
@@ -202,11 +205,9 @@ def run_task(task, root, output, context=None, resume=None):
     key = hashlib.sha256(json.dumps([context, name, command], sort_keys=True).encode()).hexdigest()
     log = output / (name + '.log')
     began = time.monotonic()
-    previous = cached_result(resume, name, key) if resume is not None and context else None
+    previous = cached_result(resume, name, key, log) if resume is not None and context else None
     if previous:
-        value, raw = previous
-        log.write_bytes(raw)
-        value = dict(value, reused=True, elapsed_seconds=0)
+        value = dict(previous, reused=True, elapsed_seconds=0)
         record('reused', task=name, sha256=value['sha256'])
     else:
         record('begin', task=name)
@@ -219,17 +220,19 @@ def run_task(task, root, output, context=None, resume=None):
                 with PRINT_LOCK:
                     progress.feed(chunk)
             code = process.wait()
-        raw = log.read_bytes()
-        if code == 0 and SKIPPED.search(raw):
+        digest, skipped = log_summary(log)
+        if code == 0 and skipped:
             code = 1
         value = {'task': name, 'key': key, 'status': 'passed' if code == 0 else 'failed',
                  'exit_code': code, 'elapsed_seconds': round(time.monotonic() - began, 6),
-                 'sha256': hashlib.sha256(raw).hexdigest(), 'reused': False}
+                 'sha256': digest, 'reused': False}
         record('end', task=name, status=value['status'], exit_code=code,
                elapsed_seconds=value['elapsed_seconds'], sha256=value['sha256'])
         if code:
             with PRINT_LOCK:
-                print(raw[-8192:].decode('utf-8', errors='replace'), file=sys.stderr, flush=True)
+                with log.open('rb') as stream:
+                    stream.seek(max(0, os.fstat(stream.fileno()).st_size - 8192))
+                    print(stream.read().decode('utf-8', errors='replace'), file=sys.stderr, flush=True)
     (output / (name + '.json')).write_text(json.dumps(value, indent=2) + '\n')
     return value
 

@@ -197,6 +197,27 @@ Path(own + '.done').touch()
         with self.assertRaisesRegex(ValueError, 'unsafe'):
             self.execute(selected, 'writable', context='candidate', resume=self.root / 'original')
 
+    def test_resume_rejects_skips_even_with_a_matching_digest(self):
+        selected = [self.task('first', "print('original')")]
+        self.assertEqual(self.execute(selected, 'original', context='candidate'), 0)
+        log = self.root / 'original/first.log'
+        log.write_bytes(b'OK (skipped=1)\n')
+        receipt = log.with_suffix('.json')
+        value = json.loads(receipt.read_text())
+        value['sha256'] = hashlib.sha256(log.read_bytes()).hexdigest()
+        receipt.write_text(json.dumps(value))
+        with self.assertRaisesRegex(ValueError, 'resume log'):
+            self.execute(selected, 'skipped', context='candidate', resume=self.root / 'original')
+        self.assertFalse((self.root / 'skipped/first.log').exists())
+
+    def test_skip_markers_crossing_a_chunk_boundary_preserve_the_digest(self):
+        log = self.root / 'output.log'
+        for marker, skipped in ((b'... skipped ', True), (b'skipped=12', True), (b'skipped=0', False)):
+            for offset in range(len(marker)):
+                data = b'x' * (65536 - offset) + marker + b'y' * 65536
+                log.write_bytes(data)
+                self.assertEqual(tasks.log_summary(log), (hashlib.sha256(data).hexdigest(), skipped))
+
     def test_unexpected_skip_does_not_pass_even_with_zero_process_exit(self):
         self.assertEqual(self.execute([self.task('skipped', "print('OK (skipped=1)')")]), 1)
 

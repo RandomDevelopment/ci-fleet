@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from collections import deque
 import hashlib
 import importlib.util
 import json
@@ -223,6 +224,21 @@ def run(command: list[str], cwd: Path, env: dict, log: Path, timeout: int, *, us
     load_executor(executor_revision).run(command, cwd, env, log, timeout, grace=CLEANUP_GRACE_SECONDS, user=user)
 
 
+def log_summary(path: Path) -> tuple[str, bool]:
+    digest = hashlib.sha256()
+    skipped = False
+    previous = b""
+    with path.open("rb") as stream:
+        while chunk := stream.read(65536):
+            digest.update(chunk)
+            if not skipped:
+                block = previous + chunk
+                skipped = b"skipped" in block and re.search(rb"skipped=[1-9]|\.\.\. skipped ", block) is not None
+                # A skip marker can start in the last bytes of the preceding chunk.
+                previous = block[-(len(b"... skipped ") - 1):]
+    return digest.hexdigest(), skipped
+
+
 def validate(args: argparse.Namespace) -> int:
     repo = args.repository.resolve()
     policy_repo = (args.policy_repository or repo).resolve()
@@ -231,7 +247,7 @@ def validate(args: argparse.Namespace) -> int:
     identities = [(repo, args.source), (repo, reviewed_head), (policy_repo, args.policy), (repo, args.main)]
     if not no_prior:
         identities.append((repo, args.base))
-    for origin, value in identities:
+    for origin, value in dict.fromkeys(identities):
         if not SHA.fullmatch(value) or git(origin, "rev-parse", value + "^{commit}") != value:
             raise ValueError("source, base, policy and main must be full available commit SHAs")
     for origin in {repo, policy_repo}:
@@ -258,6 +274,17 @@ def validate(args: argparse.Namespace) -> int:
     if args.profile == "quick" and args.kind == "engine":
         report["expected_skips"] = ["container-build-and-cleanup"]
     try:
+        # Neither profile may execute candidate code on a fleet or signing role.
+        installed = ("ci-fleet", "ci-fleet-tester", "ci-fleet-deployer", "ci-fleet-status", "ci-fleet-signing")
+        markers = [Path(parent, role) for parent in ("/etc", "/var/lib", "/opt") for role in installed]
+        markers.extend((Path("/var/lib/ci-fleet-status-installer"),
+                        Path("/var/lib/ci-fleet-deployer-container-credentials"),
+                        Path("/srv/ci-fleet-signing")))
+        for parent in ("/etc/systemd/system", "/run/systemd/system", "/usr/lib/systemd/system"):
+            for pattern in ("ci-fleet-*", "actions.runner*"):
+                markers.extend(Path(parent).rglob(pattern))
+        if any(path.exists() or path.is_symlink() for path in markers):
+            raise ValueError("validation refuses an installed fleet host or signing authority")
         with tempfile.TemporaryDirectory(prefix="ci-fleet-validation-", dir=Path.home() if args.kind == "engine" else WORK) as temporary, \
                 tempfile.TemporaryDirectory(prefix="ci-fleet-fixtures-", dir="/tmp" if args.kind == "engine" else WORK) as fixture_temporary:
             root = Path(temporary)
@@ -291,17 +318,6 @@ def validate(args: argparse.Namespace) -> int:
                 if args.profile == "full":
                     tools.update(docker=["docker", "version"], compose=["docker", "compose", "version"],
                                  buildx=["docker", "buildx", "version"])
-            # Neither profile may execute candidate code on a fleet or signing role.
-            installed = ("ci-fleet", "ci-fleet-tester", "ci-fleet-deployer", "ci-fleet-status", "ci-fleet-signing")
-            markers = [Path(parent, role) for parent in ("/etc", "/var/lib", "/opt") for role in installed]
-            markers.extend((Path("/var/lib/ci-fleet-status-installer"),
-                            Path("/var/lib/ci-fleet-deployer-container-credentials"),
-                            Path("/srv/ci-fleet-signing")))
-            for parent in ("/etc/systemd/system", "/run/systemd/system", "/usr/lib/systemd/system"):
-                for pattern in ("ci-fleet-*", "actions.runner*"):
-                    markers.extend(Path(parent).rglob(pattern))
-            if any(path.exists() or path.is_symlink() for path in markers):
-                raise ValueError("validation refuses an installed fleet host or signing authority")
             if args.kind == "engine" and (os.geteuid() != 0 or not Path("/dev/shm").is_dir()):
                 raise ValueError("complete fixture coverage requires root and /dev/shm on an isolated execution host")
             load_executor(executor_revision).require_worker()
@@ -398,19 +414,22 @@ def validate(args: argparse.Namespace) -> int:
                         verify_checkout(target, expected)
                     for seed, expected, _, _, _, _ in seeds:
                         verify_checkout(seed, expected)
-                    if re.search(rb"(?:skipped=[1-9][0-9]*|\.\.\. skipped )", (output / entry["log"]).read_bytes()):
+                    entry["sha256"], skipped = log_summary(output / entry["log"])
+                    if skipped:
                         raise RuntimeError("unexpected skipped tests; see " + entry["log"])
                     entry["status"] = "passed"
                 except (Exception, KeyboardInterrupt):
                     entry["status"] = "failed"
                     if (output / entry["log"]).exists():
-                        tail = (output / entry["log"]).read_bytes().splitlines()[-40:]
-                        print(b"\n".join(tail).decode("utf-8", errors="replace"), file=sys.stderr)
+                        with (output / entry["log"]).open(encoding="utf-8", errors="replace") as stream:
+                            tail = "".join(deque(stream, maxlen=40))
+                        print(tail.removesuffix("\n"), file=sys.stderr)
                     raise
                 finally:
                     entry["finished_at"] = int(time.time())
-                    if (output / entry["log"]).exists():
-                        entry["sha256"] = hashlib.sha256((output / entry["log"]).read_bytes()).hexdigest()
+                    if "sha256" not in entry and (output / entry["log"]).exists():
+                        with (output / entry["log"]).open("rb") as stream:
+                            entry["sha256"] = hashlib.file_digest(stream, "sha256").hexdigest()
                     for _, _, target, _, _, _ in seeds:
                         if target.is_symlink():
                             target.unlink()
