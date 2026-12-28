@@ -43,7 +43,7 @@ wait_http() {
 (
   KEEP_TEST_TMP=1
   trap cleanup EXIT
-  # shellcheck disable=SC2317  # The EXIT trap calls kill through cleanup.
+  # shellcheck disable=SC2317,SC2329  # The EXIT trap calls kill through cleanup.
   kill() {
     printf '%s\n' "$1" >>"$tmp/terminated"
     [[ $1 != "$active" ]] || builtin kill "$@"
