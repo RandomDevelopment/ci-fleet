@@ -28,6 +28,7 @@ TASKS = [
     ('task-execution', ['python3', 'scripts/test_validation_tasks.py'], False),
     ('fixture-manifest', ['python3', 'scripts/test_fixture_manifest.py'], False),
     ('validation-images', ['python3', 'scripts/test_validation_images.py'], False),
+    ('configuration-bundle', ['python3', 'scripts/test_configuration_bundle.py'], False),
     ('task-plan', ['python3', '.github/actions/plan/test_plan.py'], False),
     ('project-workflow', ['python3', 'scripts/test_project_workflow.py'], False),
     ('runner-update', ['python3', 'scripts/test_update_actions_runner.py'], False),

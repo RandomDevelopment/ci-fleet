@@ -1,0 +1,27 @@
+services:
+  check:
+    build: .
+    user: "1000:1000"
+    network_mode: none
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    pids_limit: 128
+    mem_limit: 1g
+    cpus: 1
+    tmpfs:
+      - /work:rw,noexec,nosuid,nodev,uid=1000,gid=1000,size=512m
+      - /tmp:rw,noexec,nosuid,nodev,size=128m
+    volumes:
+      - type: bind
+        source: ${CONFIGURATION_INPUT:?use run.sh}
+        target: /input
+        read_only: true
+        bind:
+          create_host_path: false
+    labels:
+      io.randomdevelopment.ci-fleet.repository: ${GITHUB_REPOSITORY:-local/configuration}
+      io.randomdevelopment.ci-fleet.run-id: ${CONFIGURATION_RUN_ID:?use run.sh}
+      io.randomdevelopment.ci-fleet.run-attempt: ${GITHUB_RUN_ATTEMPT:-1}
+      io.randomdevelopment.ci-fleet.task: check
+      io.randomdevelopment.ci-fleet.shard: 1of1
