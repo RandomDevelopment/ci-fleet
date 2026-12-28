@@ -32,6 +32,10 @@ class MaintenanceDeferred(Exception):
     """Stop before dispatching a mutation that cannot fit the service budget."""
 
 
+class DockerLaunchError(ValueError):
+    """The client never started, so the daemon cannot have received the request."""
+
+
 def host_path(path: str) -> Path:
     return Path(os.environ.get("CI_FLEET_ROOT_PREFIX", "") + path)
 
@@ -117,7 +121,7 @@ def remove_network(network_id: str) -> None:
     marker = removal_marker()
     try:
         docker("network", "rm", network_id)
-    except MaintenanceDeferred:
+    except (MaintenanceDeferred, DockerLaunchError):
         marker.unlink()
         sync_directory(marker.parent)
         raise
@@ -189,8 +193,24 @@ def configured_pools() -> list[ipaddress.IPv4Network]:
 def docker(*args: str) -> str:
     if time.monotonic() + COMMAND_TIMEOUT_SECONDS >= SERVICE_DEADLINE:
         raise MaintenanceDeferred("cleanup service-deadline; remaining candidates retained")
-    return subprocess.run(["docker", *args], check=True, capture_output=True, text=True,
-                          timeout=COMMAND_TIMEOUT_SECONDS).stdout
+    return run_docker(*args, timeout=COMMAND_TIMEOUT_SECONDS)
+
+
+def run_docker(*args: str, timeout: float) -> str:
+    try:
+        process = subprocess.Popen(["docker", *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+    except OSError:
+        raise DockerLaunchError("Docker client could not start; no request dispatched") from None
+    with process:
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.wait()
+            raise
+        if process.returncode:
+            raise subprocess.CalledProcessError(process.returncode, process.args, stdout, stderr)
+        return stdout
 
 
 def in_pools(item: dict, pools: list[ipaddress.IPv4Network]) -> bool:
@@ -289,14 +309,12 @@ def remove_networks(*, apply: bool, instance: str, pools: list[ipaddress.IPv4Net
                     remove_network(network_id)
                     print(f"REMOVE network {name} {reason}", flush=True)
                     break
-                except subprocess.TimeoutExpired:
-                    if observe is not None:
-                        observe("cleanup_result_uncertain")
-                    raise
-                except subprocess.CalledProcessError as error:
+                except (OSError, subprocess.TimeoutExpired, subprocess.CalledProcessError) as error:
                     if pending_requests("removals"):
                         if observe is not None:
                             observe("cleanup_result_uncertain")
+                        raise
+                    if not isinstance(error, subprocess.CalledProcessError):
                         raise
                     current = inspect_network(network_id)
                     if current is None or protected_network(current) or has_containers(current, network_id):

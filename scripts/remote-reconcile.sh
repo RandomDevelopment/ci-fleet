@@ -87,6 +87,9 @@ cleanup_temp() { rm -rf "$temp_dir"; }
 trap cleanup_temp EXIT
 
 note() { printf 'RECONCILE %s\n' "$*"; }
+report_installer_cleanup() {
+  grep -aFx 'WARNING: installer cleanup incomplete' "$1" >&2 || true
+}
 die() {
   printf 'RECONCILE_ERROR: %s\n' "$*" >&2
   save_reconcile_state 'failed' "${2:-}" "${3:-}" "${4:-}" "${5:-$*}"
@@ -131,6 +134,7 @@ save_reconcile_state() {
   install -d -m 0700 "$reconcile_state_dir"
   python3 - "$reconcile_state_file" "$status" "$desired_commit" "$applied_commit" "$health" "$message" "$mark_success" "$transaction_phase" "$failure_reason" "${installed_controller:-}" "$desired_evidence" "$transaction_outcome" "$pending_health_commit" <<'PY' 2>/dev/null || write_status=$?
 import json, os, re, stat, sys, tempfile
+from pathlib import Path
 
 path = sys.argv[1]
 now = int(__import__("time").time())
@@ -195,7 +199,7 @@ try:
     os.chmod(tmp, 0o600)
     os.replace(tmp, path)
 except:
-    os.unlink(tmp, missing_ok=True)
+    Path(tmp).unlink(missing_ok=True)
     raise
 PY
   [[ "$strict" == true ]] || return 0
@@ -299,23 +303,25 @@ generate_token() {
 
 # --- Remote fetch ---
 
-fetch_remote_config() {
-  local repo=$1 token=$2 ref=${3:-HEAD}
-  local fetch_dir=$temp_dir/config-repo
-  mkdir -p "$fetch_dir"
-  git init -q "$fetch_dir"
-  # Use auth_url with embedded token for authenticated fetch
-  local auth_url="https://x-access-token:${token}@github.com/${repo}.git"
-  GIT_TERMINAL_PROMPT=0 git -C "$fetch_dir" fetch -q --filter=blob:none --depth=2 origin "$ref" 2>"$temp_dir/fetch_err" || {
-    # Retry with auth_url if plain fetch failed (private repo needs auth)
-    GIT_TERMINAL_PROMPT=0 git -C "$fetch_dir" fetch -q --filter=blob:none --depth=2 "$auth_url" "$ref" 2>"$temp_dir/fetch_err" || {
-      return 1
-    }
-  }
-  local resolved
-  resolved=$(git -C "$fetch_dir" rev-parse 'FETCH_HEAD^{commit}') || die "cannot resolve FETCH_HEAD"
-  printf '%s' "$resolved"
-}
+fetch_remote_config() (
+  local fetch_dir=$1 ref=$2 variable
+  # Ignore inherited tracing, URL rewrites, credential stores and Git templates.
+  for variable in "${!GIT_@}"; do
+    [[ "$variable" == GIT_ALLOW_PROTOCOL ]] || unset "$variable"
+  done
+  unset SSH_ASKPASS
+  export HOME="$temp_dir" LC_ALL=C GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0
+  export GIT_CONFIG_COUNT=3 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0=
+  export GIT_CONFIG_KEY_1=credential.useHttpPath GIT_CONFIG_VALUE_1=true
+  export GIT_CONFIG_KEY_2=http.followRedirects GIT_CONFIG_VALUE_2=false
+  git init -q --template= "$fetch_dir" || return 1
+  # Fetch blobs now so validation and checkout never need the token.
+  # shellcheck disable=SC2016 # Git's shell must expand HOME after parsing the command.
+  GIT_CONFIG_COUNT=4 GIT_CONFIG_KEY_3=credential.helper GIT_CONFIG_VALUE_3='!/bin/sh "$HOME/git-credential"' \
+    CI_FLEET_FETCH_REPO="$installed_config_repo" \
+    git -C "$fetch_dir" fetch -q --depth=2 "https://github.com/${installed_config_repo}.git" "$ref" >/dev/null 2>&1 || return 1
+  git -C "$fetch_dir" rev-parse 'FETCH_HEAD^{commit}' || die "cannot resolve FETCH_HEAD"
+)
 
 validate_config() {
   local checkout_dir=$1 commit=$2 parent_ref
@@ -392,24 +398,12 @@ PY
   # Re-apply the LKG ref via the installer
   # Create a checkout containing the LKG ref (may differ from fetched HEAD)
   local lkg_pinned=$temp_dir/lkg-pinned
-  mkdir -p "$lkg_pinned"
-  git init -q "$lkg_pinned"
-  # Use the reconciliation token for authenticated fetch
-  local lkg_token
-  lkg_token=$(cat "$temp_dir/reconcile-token" 2>/dev/null || echo "")
-  if [[ -n "$lkg_token" ]]; then
-    GIT_TERMINAL_PROMPT=0 git -C "$lkg_pinned" fetch -q --depth=2 \
-      "https://x-access-token:${lkg_token}@github.com/${lkg_repo}.git" "$lkg_ref" 2>"$temp_dir/lkg_fetch_err" || {
-      log_json "ERROR" "rollback" "LKG fetch failed"
-      return 1
-    }
-  else
-    GIT_TERMINAL_PROMPT=0 git -C "$lkg_pinned" fetch -q --depth=2 origin "$lkg_ref" 2>"$temp_dir/lkg_fetch_err" || {
-      log_json "ERROR" "rollback" "LKG fetch failed"
-      return 1
-    }
+  if [[ "$lkg_repo" != "$installed_config_repo" || "$lkg_controller" != "$installed_controller" ||
+        ! "$lkg_ref" =~ ^[0-9a-f]{40}$ ]] || ! fetch_remote_config "$lkg_pinned" "$lkg_ref" >/dev/null; then
+    log_json "ERROR" "rollback" "LKG fetch failed"
+    return 1
   fi
-  git -C "$lkg_pinned" checkout -q FETCH_HEAD
+  git -C "$lkg_pinned" checkout -q FETCH_HEAD || return 1
 
   exec 7>"$transaction_result"
   CI_FLEET_TRANSACTION_RESULT_FD=7 CI_FLEET_INSTALLER_LOCK_FD=9 "$installer" --upgrade \
@@ -420,6 +414,7 @@ PY
     --controller "$lkg_controller" 2>"$temp_dir/rollback_err" || lkg_status=$?
   outcome=$(transaction_outcome)
   if ((lkg_status == 0)) && [[ "$outcome" == applied ]]; then
+    report_installer_cleanup "$temp_dir/rollback_err"
     log_json "WARN" "rollback" "restored last-known-good"
     return 0
   fi
@@ -438,6 +433,7 @@ save_lkg() {
   install -d -m 0700 "$lkg_dir" || return 1
   python3 - "$lkg_dir/metadata.json" "$installed_config_repo" "$commit" "$installed_controller" "$replace" <<'PY' 2>/dev/null
 import json, os, stat, sys, tempfile
+from pathlib import Path
 
 path = sys.argv[1]
 replace = sys.argv[5] == "true"
@@ -483,7 +479,7 @@ try:
         if json.load(handle) != meta:
             raise OSError("LKG persistence readback mismatch")
 except:
-    os.unlink(tmp, missing_ok=True)
+    Path(tmp).unlink(missing_ok=True)
     raise
 PY
 }
@@ -605,6 +601,8 @@ fi
 
 # Load installed state
 load_installed_state || die "no installed state found at $state_file"
+[[ "$installed_config_repo" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+$ &&
+   ${installed_config_repo#*/} != . && ${installed_config_repo#*/} != .. ]] || die 'installed config repository must be OWNER/REPOSITORY'
 [[ "$installed_config_ref" =~ ^[0-9a-f]{40}$ ]] || die "installed config ref is not a full lowercase commit SHA"
 fetch_ref=HEAD
 if [[ -n "$explicit_ref" ]]; then
@@ -625,23 +623,40 @@ else
   die "no host environment file found for token generation"
 fi
 
+install -m 0600 /dev/null "$temp_dir/reconcile-token"
+cat >"$temp_dir/git-credential" <<'SH'
+protocol= host= path= username=x-access-token
+while IFS='=' read -r key value && [ -n "$key" ]; do
+  case "$key" in
+    protocol) protocol=$value ;;
+    host) host=$value ;;
+    path) path=$value ;;
+    username) username=$value ;;
+  esac
+done
+[ "$1" = get ] && [ "$protocol" = https ] && [ "$host" = github.com ] &&
+  [ "$path" = "$CI_FLEET_FETCH_REPO.git" ] && [ "$username" = x-access-token ] || exit 0
+printf 'username=x-access-token\npassword='
+cat "$HOME/reconcile-token"
+printf '\n'
+SH
+chmod 0600 "$temp_dir/git-credential"
+
 attempt=0
 while ((attempt < max_attempts)); do
   attempt=$((attempt + 1))
 
   # Generate token — retry on transient failure
   note "GENERATING_TOKEN attempt=${attempt}"
-  token=$(generate_token "$token_env") || {
+  generate_token "$token_env" >"$temp_dir/reconcile-token" || {
     err=$(cat "$temp_dir/last_token_err" 2>/dev/null || echo "unknown")
     note "TOKEN_FAILED attempt=${attempt} error=${err}"
     ((attempt < max_attempts)) && { sleep 5; continue; }
     die "token generation exhausted after ${max_attempts} attempts"
   }
-  printf '%s' "$token" >"$temp_dir/reconcile-token"
-
   # Fetch remote config
   note "FETCHING_CONFIG repo=${installed_config_repo}"
-  desired_commit=$(fetch_remote_config "$installed_config_repo" "$token" "$fetch_ref") || {
+  desired_commit=$(fetch_remote_config "$temp_dir/config-repo" "$fetch_ref") || {
     note "FETCH_FAILED attempt=${attempt}"
     ((attempt < max_attempts)) && { sleep 5; continue; }
     die "fetch exhausted after ${max_attempts} attempts"
@@ -654,7 +669,7 @@ note "RESOLVED desired_ref=${desired_commit}"
 if [[ -n "$explicit_ref" ]]; then
   [[ "$desired_commit" == "$explicit_ref" ]] || die 'explicit ref fetch identity mismatch'
   git -C "$temp_dir/config-repo" show "$desired_commit:fleet.json" >"$temp_dir/recovery-candidate.json" || die 'candidate unavailable'
-  fetch_remote_config "$installed_config_repo" "$token" "$installed_config_ref" >/dev/null || die 'drained baseline unavailable'
+  fetch_remote_config "$temp_dir/config-repo" "$installed_config_ref" >/dev/null || die 'drained baseline unavailable'
   git -C "$temp_dir/config-repo" show "$installed_config_ref:fleet.json" >"$temp_dir/recovery-baseline.json" || die 'baseline unavailable'
   python3 "$script_dir/explicit_recovery.py" "$temp_dir/recovery-candidate.json" "$temp_dir/recovery-baseline.json" \
     "$state_file" "$config_review_root/opt/ci-fleet/current" "$lkg_dir/metadata.json" || die 'explicit recovery policy rejected'
@@ -662,8 +677,9 @@ fi
 
 if [[ -e "$config_review_policy" || -L "$config_review_policy" || -e "$config_review_required" || -L "$config_review_required" ]]; then
   desired_tree=$(git -C "$temp_dir/config-repo" rev-parse "$desired_commit^{tree}") || die 'configuration tree is unavailable'
-  if ! printf '%s' "$token" | python3 "$script_dir/verify_config_approval.py" --policy "$config_review_policy" \
-    --repository "$installed_config_repo" --commit "$desired_commit" --tree "$desired_tree" --installed-state "$state_file"; then
+  if ! python3 "$script_dir/verify_config_approval.py" --policy "$config_review_policy" \
+    --repository "$installed_config_repo" --commit "$desired_commit" --tree "$desired_tree" --installed-state "$state_file" \
+    <"$temp_dir/reconcile-token"; then
     save_reconcile_state 'invalid' "$desired_commit" "$installed_config_ref" 'unknown' 'configuration approval rejected'
     exit 3
   fi
@@ -808,6 +824,7 @@ if CI_FLEET_TRANSACTION_RESULT_FD=7 CI_FLEET_INSTALLER_LOCK_FD=9 "$installer" --
   --config-identity "$installed_config_repo" \
   --ref "$desired_commit" \
   --controller "$installed_controller" 2>"$temp_dir/upgrade_err"; then
+  report_installer_cleanup "$temp_dir/upgrade_err"
   outcome=$(transaction_outcome)
   [[ -z "$explicit_ref" || "$outcome" == applied ]] || die 'explicit recovery apply outcome unverified'
   if ! load_installed_state || [[ "$installed_controller" != "$incumbent_controller" || "$installed_config_repo" != "$incumbent_repo" ]]; then

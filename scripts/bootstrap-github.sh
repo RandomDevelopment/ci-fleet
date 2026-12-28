@@ -137,6 +137,27 @@ if [[ -n $config_repo ]]; then
     git -C "$config_repo" show "$config_ref:engine-rollout-evidence.json" >"$rollout_evidence" || die 'cannot read engine rollout evidence'
     validator_args+=(--rollout-evidence "$rollout_evidence")
   fi
+  if git -C "$config_repo" cat-file -e "$config_ref:next-engine-rollout-evidence.json" 2>/dev/null; then
+    git -C "$config_repo" show "$config_ref:next-engine-rollout-evidence.json" >"$temporary/next-evidence.json" || die 'cannot read pending engine evidence'
+    validator_args+=(--next-engine-rollout-evidence "$temporary/next-evidence.json")
+  fi
+  # A shallow checkout can hide a committed parent from rev-parse.
+  parent_ref=$(git -C "$config_repo" cat-file -p "$config_ref" | awk '!NF {exit} $1 == "parent" {print $2; exit}') || die 'cannot inspect configuration history'
+  if python3 -c 'import json, sys; sys.exit(0 if "managed_images" not in json.load(open(sys.argv[1])) else 1)' "$candidate_config"; then
+    : # As in --install, strict validation must reject image-free manager staging.
+  elif [[ -n $parent_ref ]]; then
+    git -C "$config_repo" cat-file -e "$parent_ref^{commit}" 2>/dev/null || die 'previous integrated configuration history is unavailable'
+    git -C "$config_repo" show "$config_ref^:fleet.json" >"$temporary/previous-fleet.json" || die 'previous integrated configuration is unavailable'
+    validator_args+=(--previous-config "$temporary/previous-fleet.json")
+    if git -C "$config_repo" cat-file -e "$config_ref^:engine-rollout-evidence.json" 2>/dev/null; then
+      git -C "$config_repo" show "$config_ref^:engine-rollout-evidence.json" >"$temporary/previous-evidence.json" || die 'cannot read previous engine rollout evidence'
+      validator_args+=(--previous-rollout-evidence "$temporary/previous-evidence.json")
+    fi
+    if git -C "$config_repo" cat-file -e "$config_ref^:next-engine-rollout-evidence.json" 2>/dev/null; then
+      git -C "$config_repo" show "$config_ref^:next-engine-rollout-evidence.json" >"$temporary/previous-next-evidence.json" || die 'cannot read previous pending evidence'
+      validator_args+=(--previous-next-engine-rollout-evidence "$temporary/previous-next-evidence.json")
+    fi
+  fi
   python3 "$script_dir/../templates/config-repository/scripts/validate.py" "${validator_args[@]}" || die 'pinned configuration commit validation failed'
   python3 "$script_dir/scan_committed_secrets.py" --repository "$config_repo" --commit "$config_ref" || die 'pinned configuration commit secret scan failed'
   python3 - "$candidate_config" "$organization" "$instance" "$runner_group" "${repository_names[@]}" <<'PY' || die 'pinned desired-state routing differs from bootstrap arguments'
@@ -155,6 +176,7 @@ etc_dir=$(root_path /etc/ci-fleet)
 secret_dir=$etc_dir/secrets
 pem=$secret_dir/github-app.pem
 host_env=$etc_dir/host.env
+host_options=(CI_FLEET_RUNNER_TTL=6h)
 bootstrap_state=$etc_dir/bootstrap-app.env
 bootstrap_recovery=$etc_dir/bootstrap-recovery.json
 bootstrap_pending=$etc_dir/bootstrap-recovery.pending
@@ -253,15 +275,18 @@ load_metadata() {
 from pathlib import Path
 import sys
 sys.path.insert(0, sys.argv[1])
-from desired_state import parse_env, validate_host_values
+from desired_state import HOST_OPTIONAL, parse_env, validate_host_values
 values = validate_host_values(parse_env(Path(sys.argv[2]), allow_unknown=False))
 if values['CI_FLEET_GITHUB_APP_CLIENT_ID'] != sys.argv[3] or values['CI_FLEET_GITHUB_APP_PRIVATE_KEY_FILE'] != '/etc/ci-fleet/secrets/github-app.pem': raise SystemExit(1)
-print(values['CI_FLEET_GITHUB_APP_INSTALLATION_ID']); print(values['CI_FLEET_RUNNER_TTL'])
+print(values['CI_FLEET_GITHUB_APP_INSTALLATION_ID'])
+for name, value in values.items():
+    if name in HOST_OPTIONAL:
+        print(f"{name}={value}")
 PY
 )
-      ((${#host_data[@]} == 2)) || die 'existing host configuration differs from bootstrap identity or is invalid'
+      ((${#host_data[@]} >= 2)) || die 'existing host configuration differs from bootstrap identity or is invalid'
       CI_FLEET_GITHUB_APP_INSTALLATION_ID=${host_data[0]}
-      runner_ttl=${host_data[1]}
+      host_options=("${host_data[@]:1}")
     fi
   else
     return 1
@@ -687,7 +712,8 @@ if $created_group; then rm -f "$group_pending"; fi
 created_group=false
 
 staged=$temporary/host.env
-printf '%s\n' "CI_FLEET_GITHUB_APP_CLIENT_ID=$CI_FLEET_GITHUB_APP_CLIENT_ID" "CI_FLEET_GITHUB_APP_INSTALLATION_ID=$installation_id" "CI_FLEET_GITHUB_APP_PRIVATE_KEY_FILE=/etc/ci-fleet/secrets/github-app.pem" "CI_FLEET_RUNNER_TTL=${runner_ttl:-6h}" >"$staged"
+printf '%s\n' "CI_FLEET_GITHUB_APP_CLIENT_ID=$CI_FLEET_GITHUB_APP_CLIENT_ID" "CI_FLEET_GITHUB_APP_INSTALLATION_ID=$installation_id" \
+  "CI_FLEET_GITHUB_APP_PRIVATE_KEY_FILE=/etc/ci-fleet/secrets/github-app.pem" "${host_options[@]}" >"$staged"
 if [[ $mode == check ]]; then
   python3 - "$script_dir" "$staged" "$host_env" <<'PY' || die 'host configuration differs from verified GitHub state'
 from pathlib import Path

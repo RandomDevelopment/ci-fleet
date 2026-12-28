@@ -25,13 +25,39 @@ managed_buildkit='moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221
 keep_staged=false
 staged_runner=$CI_FLEET_RUNNER_IMAGE-staged-$build_id
 staged_controller=$CI_FLEET_CONTROLLER_IMAGE-staged-$build_id
+cleanup_docker() { timeout --kill-after=5 60 docker "$@" 2>/dev/null; }
 cleanup_build() {
-  local image
-  if [[ "$keep_staged" != true ]]; then
-    for image in "$staged_runner" "$staged_controller"; do docker image rm "$image" >/dev/null 2>&1 || true; done
+  local status=$? image remaining failed=false
+  # A failed create can leave a registration even when its reply never arrived.
+  if ! $builder_created; then
+    if ! remaining=$(cleanup_docker buildx ls --format '{{.Name}}'); then
+      failed=true
+    elif grep -Fxq "$managed_builder" <<<"$remaining"; then
+      builder_created=true
+    fi
   fi
-  if $builder_created; then docker buildx rm --force "$managed_builder" >/dev/null 2>&1 || true; fi
-  rm -rf "$apt_temporary"
+  if $builder_created; then
+    cleanup_docker buildx rm --force "$managed_builder" >/dev/null || failed=true
+    if ! remaining=$(cleanup_docker buildx ls --format '{{.Name}}') || grep -Fxq "$managed_builder" <<<"$remaining"; then
+      failed=true
+    fi
+  fi
+  rm -rf "$apt_temporary" || failed=true
+  if $builder_created && { ! $keep_staged || $failed; }; then
+    for image in "$staged_runner" "$staged_controller"; do
+      if ! remaining=$(cleanup_docker image ls --quiet "$image"); then
+        failed=true
+      elif [[ -n $remaining ]]; then
+        cleanup_docker image rm "$image" >/dev/null || failed=true
+        if ! remaining=$(cleanup_docker image ls --quiet "$image") || [[ -n $remaining ]]; then failed=true; fi
+      fi
+    done
+  fi
+  if $failed; then
+    printf 'managed image build cleanup incomplete\n' >&2
+    ((status != 0)) || status=1
+  fi
+  exit "$status"
 }
 trap cleanup_build EXIT
 build_image() {

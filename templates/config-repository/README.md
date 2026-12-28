@@ -102,6 +102,11 @@ That leaves room for the controller and operator reserve in the fictional
 
 ### First-install capability evidence
 
+Every current or previous evidence file must contain a JSON object. Use an
+empty `status_reporting_engine_capabilities` map for an active file with no
+records. Omit the pending file when it has no records. The validator rejects
+JSON `null` for either file.
+
 1. Initialize with an actual reviewed merged engine and its reviewed image
    scalars for the host architecture. The initializer omits network, status,
    observer and storage policies. Keep `managed_images` and an empty

@@ -102,8 +102,16 @@ func (s *Scaler) configureRunnerAPT(ctx context.Context, id string) error {
 }
 
 func (s *Scaler) copyRunnerLogs(destination io.Writer, source io.Reader) error {
+	input := bufio.NewReader(source)
+	header, _ := input.Peek(8)
+	framed := len(header) == 8 && header[0] <= byte(stdcopy.Systemerr) &&
+		header[1] == 0 && header[2] == 0 && header[3] == 0
 	if s.config.APTHTTPProxy == "" {
-		_, err := io.Copy(destination, source)
+		if framed {
+			_, err := stdcopy.StdCopy(destination, destination, input)
+			return err
+		}
+		_, err := io.Copy(destination, input)
 		return err
 	}
 	parsed, err := url.Parse(s.config.APTHTTPProxy)
@@ -117,14 +125,18 @@ func (s *Scaler) copyRunnerLogs(destination io.Writer, source io.Reader) error {
 		}
 	}
 	replacer := strings.NewReplacer(replacements...)
-	// Docker can split one log line across multiplexed frames.
-	decoded, writer := io.Pipe()
-	defer decoded.Close()
-	go func() {
-		_, err := stdcopy.StdCopy(writer, writer, source)
-		_ = writer.CloseWithError(err)
-	}()
-	scanner := bufio.NewScanner(decoded)
+	source = input
+	if framed {
+		// Reassemble lines split across Docker frames before redacting them.
+		decoded, writer := io.Pipe()
+		defer decoded.Close()
+		go func() {
+			_, err := stdcopy.StdCopy(writer, writer, input)
+			_ = writer.CloseWithError(err)
+		}()
+		source = decoded
+	}
+	scanner := bufio.NewScanner(source)
 	scanner.Buffer(make([]byte, 64*1024), 1024*1024)
 	for scanner.Scan() {
 		if _, err := fmt.Fprintln(destination, replacer.Replace(scanner.Text())); err != nil {

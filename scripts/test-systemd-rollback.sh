@@ -9,6 +9,7 @@ checkpoint_dir=$tmp/checkpoint
 expected_dir=$tmp/expected
 unit_names=(ci-fleet-health.service ci-fleet-health.timer ci-fleet-cleanup.service ci-fleet-cleanup.timer ci-fleet-drift.service ci-fleet-drift.timer)
 timer_names=(ci-fleet-health.timer ci-fleet-cleanup.timer ci-fleet-drift.timer)
+capacity_unit_names=(ci-fleet-capacity.service ci-fleet-capacity.timer)
 optional_unit_names=(ci-fleet-reconcile.service ci-fleet-reconcile.timer)
 staging_paths=()
 reconcile_unit=ci-fleet-reconcile.service
@@ -22,7 +23,7 @@ fail() { printf 'FAIL %s\n' "$*" >&2; exit 1; }
 
 # Exercise the production functions without running the installer's CLI.
 source_functions=$tmp/functions.sh
-sed -n '/^stop_capacity_units() {$/,/^}$/p; /^remove_systemd_units() {$/,/^}$/p; /^restore_systemd_snapshot() {$/,/^}$/p' "$repo_root/scripts/install-worker-controller.sh" >"$source_functions"
+sed -n '/^stop_capacity_units() {$/,/^}$/p; /^remove_systemd_units() {$/,/^}$/p; /^timer_activation_state() {$/,/^}$/p; /^restore_systemd_snapshot() {$/,/^}$/p' "$repo_root/scripts/install-worker-controller.sh" >"$source_functions"
 # shellcheck disable=SC1090
 source "$source_functions"
 
@@ -63,12 +64,16 @@ systemctl() {
   case "$action" in
     show)
       [[ ${fail_show:-false} != true ]] || return 1
-      if [[ ${*: -1} == ci-fleet-capacity.timer || ${*: -1} == ci-fleet-capacity.service ]]; then
+      unit=${*: -1}
+      if [[ $unit == *.timer || $unit == ci-fleet-capacity.service ]]; then
         case ${1:-} in
-          --property=LoadState) printf 'not-found\n'; return ;;
-          --property=ActiveState) printf 'inactive\n'; return ;;
-          *) fail 'unexpected capacity unit query' ;;
+          --property=LoadState) if [[ -f $systemd_dir/$unit ]]; then echo loaded; else echo not-found; fi ;;
+          --property=ActiveState) if [[ -f $tmp/active/$unit ]]; then echo active; else echo inactive; fi ;;
+          --property=UnitFileState) if [[ -f $tmp/enabled/$unit ]]; then echo enabled; else echo disabled; fi ;;
+          *) fail 'unexpected timer query' ;;
         esac
+        [[ ${fail_readback:-} != "$1 $unit" ]]
+        return
       fi
       if [[ -n ${modeled_state_file:-} ]]; then
         local queried_state
@@ -79,7 +84,7 @@ systemctl() {
         printf '%s\n' "$modeled_service_state"
       fi
       ;;
-    daemon-reload)
+    daemon-reload|implicit-reload)
       # This is a timeout model, not a real systemd timing test. Recovery takes
       # 128 seconds, beyond the 90-second manager default and within 2h/15min.
       for unit in "${unit_names[@]}" "${optional_unit_names[@]}"; do
@@ -102,15 +107,21 @@ systemctl() {
       directory=$tmp/enabled
       [[ "$action" != start && "$action" != stop ]] || directory=$tmp/active
       for unit in "$@"; do
-        [[ "$unit" != --now ]] || continue
+        [[ "$unit" != --now && "$unit" != --no-reload ]] || continue
         [[ "$unit" != "$reconcile_unit" ]] || fail 'rollback tried to stop or restart its parent service'
         [[ "$unit" != "${fail_timer:-}" ]] || return 1
+        [[ "$action $unit" != "${fail_operation:-}" ]] || return 1
+        [[ "$action $unit" != "${ignored_operation:-}" ]] || continue
+        [[ -f $systemd_dir/$unit ]] || return 1
         case "$action" in
           enable|start) : >"$directory/$unit" ;;
           disable|stop) rm -f "$directory/$unit" ;;
         esac
         [[ " $* " != *' --now '* || "$action" != disable ]] || rm -f "$tmp/active/$unit"
       done
+      if [[ "$action" == enable || "$action" == disable ]] && [[ " $* " != *' --no-reload '* ]]; then
+        systemctl implicit-reload
+      fi
       ;;
     *) fail "unexpected systemctl call: $action $*" ;;
   esac
@@ -124,6 +135,7 @@ reset_fixture() {
   printf '{"engine_ref":"fixture-one"}\n' >"$state_file"
   ln -sfn "$tmp/manager-release-one" "$manager_current"
   fail_install_unit='' fail_move_unit='' fail_timer='' fail_reload=false fail_show=false fail_dispatch=false
+  fail_operation='' ignored_operation='' fail_readback=''
   staging_paths=()
   deferred_command=()
   modeled_service_state=activating model_running_service=true
@@ -211,6 +223,34 @@ for state in inactive failed; do
   restore_systemd_snapshot || fail "absent stopped unit was not removed: $state"
 done
 
+for timer in ci-fleet-health.timer ci-fleet-reconcile.timer; do
+  for property in UnitFileState ActiveState; do
+    reset_fixture
+    fail_readback="--property=$property $timer"
+    if timer_activation_state "$timer" >/dev/null; then fail "captured failed $property query for $timer"; fi
+    if restore_systemd_snapshot; then fail "restoration accepted a failed $property query for $timer"; fi
+  done
+  for action in disable stop; do
+    for fault in fail_operation ignored_operation; do
+      reset_fixture
+      : >"$checkpoint_dir/enabled-timers"
+      : >"$checkpoint_dir/active-timers"
+      : >"$tmp/enabled/$timer"
+      : >"$tmp/active/$timer"
+      printf -v "$fault" '%s %s' "$action" "$timer"
+      if restore_systemd_snapshot; then fail "restoration hid $fault for $action $timer"; fi
+    done
+  done
+done
+
+reset_fixture
+rm "$checkpoint_dir/systemd/ci-fleet-reconcile.timer" "$expected_dir/ci-fleet-reconcile.timer"
+: >"$checkpoint_dir/enabled-timers"
+: >"$checkpoint_dir/active-timers"
+: >"$tmp/active/ci-fleet-reconcile.timer"
+restore_systemd_snapshot || fail 'could not restore an older checkpoint without the optional timer'
+[[ ! -e "$tmp/active/ci-fleet-reconcile.timer" ]] || fail 'removed optional timer remains active'
+
 for failure in install move show reload timer dispatch; do
   reset_fixture
   case "$failure" in
@@ -262,7 +302,7 @@ reset_fixture
 rm -f "$expected_dir"/*
 model_running_service=false
 remove_systemd_units || fail 'explicit uninstall failed'
-for unit in "${unit_names[@]}" "${optional_unit_names[@]}"; do
+for unit in "${unit_names[@]}" "${capacity_unit_names[@]}" "${optional_unit_names[@]}"; do
   [[ ! -e "$systemd_dir/$unit" ]] || fail "uninstall retained $unit"
 done
 printf 'SYSTEMD_ROLLBACK_REGRESSION_OK timing=model\n'

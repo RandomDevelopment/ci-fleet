@@ -106,12 +106,20 @@ controller, and checks health against the candidate rendered environment.
 On interruption or failure, rollback must restore the managed keys and prior
 rendered environment from the checkpoint, restart Docker, verify effective
 network state, resume the prior controller state, and verify prior health. A
-failed rollback must retain its recovery checkpoint. Rollout requires exact-head
-CI and proof for the reviewed
-engine and desired-state commits before any host mutation. No deployment occurs
-in this PR. This scope does not create or remove networks, prune resources,
-alter controller scale, change downstream-consumer labels, or authorize
-application production deployment.
+failed rollback must retain its recovery checkpoint.
+
+During removal, the stage keeps the recovery files until it deletes the managed
+marker, syncs the checkpoint directory and rechecks the managed keys. If any
+of those steps fail, rollback preserves unrelated edits to `daemon.json` and
+records the digest of the restored file after verification. Once removal
+commits, a cleanup error leaves the restored settings in place. When cancelling
+an interrupted first apply, the stage records `rollback-complete` before
+deleting recovery files. A retry can finish cleanup without another restart.
+
+Rollout requires passing CI and proof for the exact reviewed engine and
+desired-state commits before any host mutation. This scope does not create
+or remove networks, prune resources, alter controller scale, change
+downstream-consumer labels, or authorize application production deployment.
 
 The [project standard](PROJECT-STANDARD.md#infrastructure-owned-capacity)
 covers application concurrency and exceptions for external limits.
@@ -428,6 +436,12 @@ therefore does not establish successful reconciliation. Inspect the durable
 `status`, desired/applied commits and rejection fields, together with the service
 journal. These observations do not authorize cleanup or bypass any admission gate.
 
+After an otherwise successful upgrade or recovery, reconciliation forwards
+`WARNING: installer cleanup incomplete` to the journal if the installer could
+not verify temporary file or image cleanup. Check for leftover staging files
+and tags before retrying. The warning leaves the recorded transaction outcome
+unchanged.
+
 Prerequisites:
 
 - The controller's GitHub App must have `contents: read` permission and be authorized for the desired-state repository — see [GitHub App setup](GITHUB-APP-SETUP.md).
@@ -462,6 +476,12 @@ Legacy project-specific hosts remain until CI, promotion, and deployment no long
 Before mutation, the installer records the prior rendered environment, installation metadata, runtime release, installer-manager release, and maintenance unit/timer state under `/var/lib/ci-fleet/checkpoints`. Each checkpoint is staged and atomically renamed with a completion marker; rollback ignores partial staging directories. Portable preparation hydrates verified runtime IDs before candidate Compose validation. Required builds use temporary tags after checkpoint creation and before drain. Both roles must pass the runtime source's managed-image identity contract, source and platform checks, and post-build host checks must pass, before drain; canonical tags are published only after a successful drain within checkpoint recovery coverage. Failed preparation or drain preserves incumbent tags and the active controller; scoped candidate image or layer artifacts may remain. A failed activation or health check drains the candidate, restores those artifacts, restarts the prior controller only when no managed runner is active, and verifies prior-release health before reporting rollback success. A host-local installer lock serializes every check and mutation. Runtime and installer-manager releases are staged on their respective target filesystems and renamed atomically so a failed copy cannot masquerade as an installed immutable release.
 
 Installer checkpoints and machine backups serve different failure classes. A checkpoint rolls back a single failed reconciliation. Recoverability of the machine itself is governed by each host's declared failure boundary (see [Adding a host](ADDING-A-HOST.md)): a disposable controller needs no machine backup at all — recovery is rebuilding from reviewed Git-authored desired state — while a non-disposable host follows its own documented local backup policy. Rollback is a bounded convenience, not a guarantee that every catastrophic or major-version interruption leaves the controller operational. The installer repairs only canonical, digest-valid artifacts from their pinned revisions; otherwise it fails closed and reports that an operator must recover or reinstall from reviewed desired state rather than executing untrusted rollback material.
+
+Checkpoint creation stops if systemd cannot confirm whether an installed timer
+is enabled or disabled and active or inactive. Rollback checks both states
+against the checkpoint.
+If a command fails or systemd cannot confirm the restored state, rollback reports
+failure. A timer omitted by an older release must be absent and inactive.
 
 While reconciliation is executing, rollback preserves its live service definition
 and timeout settings at every daemon reload. An ordered transient systemd service

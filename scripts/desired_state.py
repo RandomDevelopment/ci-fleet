@@ -273,6 +273,47 @@ def validate_default_bridge_cidr(value: Any, *, path: str) -> ipaddress.IPv4Inte
     return interface
 
 
+def validate_completed_network_checkpoint(marker: Any) -> None:
+    """Accept a verified, legacy or fully rolled back Docker network checkpoint."""
+    if not isinstance(marker, dict) or marker.get("managed") is not True:
+        raise DesiredStateError("invalid managed network checkpoint")
+    fields = {"managed", "prior_present", "prior_mode", "prior_default_address_pools_present",
+              "prior_default_address_pools"}
+    if "phase" in marker:
+        fields.update(("phase", "verified_generation"))
+        if marker["phase"] != "rollback-complete" or marker.get("verified_generation") is not None:
+            raise DesiredStateError("invalid completed network rollback")
+    elif "verified_generation" in marker:
+        # Early checkpoints omitted the generation entirely.
+        fields.add("verified_generation")
+        generation = marker["verified_generation"]
+        if not isinstance(generation, str) or not re.fullmatch(r"[0-9a-f]{64}", generation):
+            raise DesiredStateError("invalid network checkpoint generation")
+    if "bip_managed" in marker:
+        fields.update(("bip_managed", "prior_bip", "prior_bip_present"))
+        if marker["bip_managed"] is not True or not isinstance(marker.get("prior_bip_present"), bool):
+            raise DesiredStateError("invalid checkpoint bridge state")
+        if marker["prior_bip_present"]:
+            validate_ipv4_interface_cidr(marker.get("prior_bip"), path="checkpoint prior bip")
+        elif marker.get("prior_bip") is not None:
+            raise DesiredStateError("unexpected checkpoint bridge")
+    if fields != marker.keys() or not isinstance(marker["prior_present"], bool):
+        raise DesiredStateError("invalid network checkpoint fields")
+    mode = marker["prior_mode"]
+    if marker["prior_present"]:
+        if not isinstance(mode, str) or not re.fullmatch(r"[0-7]{3,4}", mode):
+            raise DesiredStateError("invalid network checkpoint mode")
+    elif mode is not None:
+        raise DesiredStateError("unexpected network checkpoint mode")
+    present = marker["prior_default_address_pools_present"]
+    if not isinstance(present, bool) or (present and not marker["prior_present"]):
+        raise DesiredStateError("invalid checkpoint address pool state")
+    if present:
+        validate_docker_address_pools(marker["prior_default_address_pools"], path="checkpoint prior default address pools")
+    elif marker["prior_default_address_pools"] is not None:
+        raise DesiredStateError("unexpected checkpoint address pools")
+
+
 def validate_docker_network_policy(policy: dict[str, Any], *, path: str, max_runners: int) -> tuple[int, int, int, list[dict[str, Any]]]:
     if not isinstance(policy, dict):
         raise DesiredStateError(f"{path}: must be an object")

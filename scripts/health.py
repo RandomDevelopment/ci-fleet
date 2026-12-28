@@ -63,7 +63,8 @@ def thresholds_from(values: dict[str, str]) -> Thresholds:
     kwargs["load_warn_per_cpu"] = float(values.get("CI_FLEET_HEALTH_LOAD_WARN_PER_CPU", defaults.load_warn_per_cpu))
     kwargs["load_critical_per_cpu"] = float(values.get("CI_FLEET_HEALTH_LOAD_CRITICAL_PER_CPU", defaults.load_critical_per_cpu))
     for field, value in kwargs.items():
-        if value < 0 or (field.endswith("percent") and value > 100):
+        if (value < 0 or (field.endswith("percent") and value > 100)
+                or (isinstance(value, float) and not math.isfinite(value))):
             raise ValueError(f"invalid health threshold: {field}")
     if kwargs["disk_warn_percent"] >= kwargs["disk_critical_percent"]:
         raise ValueError("disk thresholds must increase from warning to critical")
@@ -80,7 +81,10 @@ def thresholds_from(values: dict[str, str]) -> Thresholds:
 
 def render_human(report: dict[str, Any]) -> str:
     lines = [f'{report["status"].upper()} controller={report.get("controller", "fleet")}']
-    lines.extend(f'{check["status"].upper()} {check["id"]}' for check in report.get("checks", []) if check["status"] != "ok")
+    for check in report.get("checks", []):
+        if check["status"] != "ok":
+            suffix = " unavailable" if check.get("state") == "unavailable" else ""
+            lines.append(f'{check["status"].upper()} {check["id"]}{suffix}')
     return "\n".join(lines)
 
 
@@ -174,11 +178,20 @@ def evaluate(snapshot: dict[str, Any], thresholds: Thresholds) -> dict[str, Any]
     expected = configured if desired == "active" else {"min": 0, "max": 0}
     add("capacity", "ok" if effective == expected else "critical", configured=configured, effective=effective)
 
+    def resources(check_id: str, severity: str, **counts: int | None) -> None:
+        if None in counts.values():
+            add(check_id, "warning", state="unavailable")
+        else:
+            add(check_id, severity if any(counts.values()) else "ok", **counts)
+
     managed = snapshot["managed"]
-    add("managed_unhealthy", "critical" if managed["unhealthy"] or managed["restarting"] else "ok", unhealthy=managed["unhealthy"], restarting=managed["restarting"])
-    add("managed_inactive", "warning" if managed["inactive"] else "ok", count=managed["inactive"])
+    if managed.get("confirmed_failure"):
+        add("managed_unhealthy", "critical", state="unavailable")
+    else:
+        resources("managed_unhealthy", "critical", unhealthy=managed["unhealthy"], restarting=managed["restarting"])
+    resources("managed_inactive", "warning", count=managed["inactive"])
     for kind, count in snapshot["stale"].items():
-        add(f"stale_{kind[:-1] if kind.endswith('s') else kind}", "warning" if count else "ok", count=count)
+        resources(f"stale_{kind.removesuffix('s')}", "warning", count=count)
 
     for name, state in snapshot["services"].items():
         add(name, "ok" if state == "ok" else "critical" if state == "failed" else "warning", state=state)
@@ -230,7 +243,9 @@ def build_status_report(snapshot: dict[str, Any], health_report: dict[str, Any],
         checks = health_report.get("checks", [])
         failed = next((check for check in checks if check.get("status") == "critical"), None)
         failed = failed or next((check for check in checks if check.get("status") == "warning"), None)
-        error_code = f"health_{failed['id']}" if failed else ""
+        if failed:
+            suffix = "_unavailable" if failed.get("state") == "unavailable" else ""
+            error_code = f"health_{failed['id']}{suffix}"
     error = {"code": error_code, "message": error_code.replace("_", " ")} if error_code else None
     timers = snapshot.get("timers", {})
     disks = snapshot["disks"]
@@ -294,8 +309,14 @@ Runner = Callable[[list[str]], subprocess.CompletedProcess[str]]
 def _run(args: list[str]) -> subprocess.CompletedProcess[str]:
     try:
         return subprocess.run(args, text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False, timeout=30)
-    except (OSError, subprocess.TimeoutExpired) as error:
-        return subprocess.CompletedProcess(args, 124 if isinstance(error, subprocess.TimeoutExpired) else 127, "", "")
+    except subprocess.TimeoutExpired as error:
+        # A complete row before the timeout can still prove a container failed.
+        partial = error.stdout if args[:3] == ["docker", "ps", "-a"] else None
+        if isinstance(partial, bytes):
+            partial = partial.decode(errors="replace")
+        return subprocess.CompletedProcess(args, 124, partial or "", "")
+    except OSError:
+        return subprocess.CompletedProcess(args, 127, "", "")
 
 
 def _disk(path: str, *, strict: bool = False) -> dict[str, int]:
@@ -317,21 +338,50 @@ def _disk(path: str, *, strict: bool = False) -> dict[str, int]:
     }
 
 
-def _count(run: Runner, args: list[str]) -> int:
+def _count(run: Runner, args: list[str]) -> int | None:
     result = run(args)
-    return len([line for line in result.stdout.splitlines() if line.strip()]) if result.returncode == 0 else 0
+    return sum(1 for line in result.stdout.splitlines() if line.strip()) if result.returncode == 0 else None
 
 
-def _stale_resources(run: Runner, instance: str) -> dict[str, int]:
-    result = run([str(Path(__file__).with_name("cleanup.sh")), "--instance", instance])
+def _managed_resources(run: Runner, *, docker_ok: bool) -> dict[str, int | None]:
+    managed = {"running": 0, "inactive": 0, "unhealthy": 0, "restarting": 0}
+    result = run(["docker", "ps", "-a", "--filter", "label=io.randomdevelopment.ci-fleet.managed=true",
+                  "--format", "{{json .}}"]) if docker_ok else None
+    if result is None:
+        return dict.fromkeys(managed)
+    complete = result.returncode == 0
+    for line in result.stdout.splitlines():
+        try:
+            item = json.loads(line)
+        except ValueError:
+            complete = False
+            continue
+        if not isinstance(item, dict):
+            complete = False
+            continue
+        state, status = item.get("State"), item.get("Status")
+        if not isinstance(state, str) or not state or not isinstance(status, str):
+            complete = False
+        status = status.lower() if isinstance(status, str) else ""
+        managed["unhealthy"] += int("unhealthy" in status)
+        managed["restarting"] += int(state == "restarting" or "restarting" in status)
+        managed["running" if state == "running" else "inactive"] += 1
+    if not complete:
+        return dict.fromkeys(managed) | {"confirmed_failure": bool(managed["unhealthy"] or managed["restarting"])}
+    return managed
+
+
+def _stale_resources(run: Runner, instance: str, *, docker_ok: bool = True) -> dict[str, int | None]:
+    result = run([str(Path(__file__).with_name("cleanup.sh")), "--instance", instance]) if docker_ok else None
     stale = {"containers": 0, "networks": 0, "volumes": 0, "images": 0}
-    if result.returncode == 0:
-        for line in result.stdout.splitlines():
-            match = re.match(r"(?:WOULD_REMOVE|KEEP) (container|network|volume) ", line)
-            if match:
-                stale[f"{match.group(1)}s"] += 1
-            elif line.startswith("ELIGIBLE image "):
-                stale["images"] += 1
+    if result is None or result.returncode:
+        return dict.fromkeys(stale)
+    for line in result.stdout.splitlines():
+        match = re.match(r"(?:WOULD_REMOVE|KEEP) (container|network|volume) ", line)
+        if match:
+            stale[f"{match.group(1)}s"] += 1
+        elif line.startswith("ELIGIBLE image "):
+            stale["images"] += 1
     return stale
 
 
@@ -405,7 +455,9 @@ def _docker_network_headroom(run: Runner, values: dict[str, str], *, docker_ok: 
         subnets: list[ipaddress.IPv4Network] = []
         saw_ipv6 = False
         for entry in payload:
-            configs = entry.get("IPAM", {}).get("Config", []) if isinstance(entry, dict) else []
+            if not isinstance(entry, dict) or not isinstance(entry.get("IPAM"), dict):
+                return unavailable
+            configs = entry["IPAM"].get("Config", [])
             if configs is None and name in {"host", "none"}:
                 configs = []
             if not isinstance(configs, list):
@@ -689,18 +741,7 @@ def collect_snapshot(values: dict[str, str], *, root: Path = Path("/"), run: Run
     controller, effective = _container(run, controller_name) if docker_ok else ({"state": "missing", "restart_count": 0, "oom_killed": False}, {"min": 0, "max": 0})
     docker_socket_proxy = _docker_socket_proxy(run, controller_name) if docker_ok and controller["state"] == "running" and values.get("CI_FLEET_CONTROLLER_STATE", "active") == "active" else "not_required"
     runners, software_version, controller_status_valid = _controller_status(run, controller_name, instance, configured["max"]) if docker_ok else ({"current": 0, "busy": 0, "maximum": configured["max"]}, "unknown", False)
-    managed = {"running": 0, "inactive": 0, "unhealthy": 0, "restarting": 0}
-    if docker_ok:
-        result = run(["docker", "ps", "-a", "--filter", "label=io.randomdevelopment.ci-fleet.managed=true", "--format", "{{json .}}"])
-        for line in result.stdout.splitlines() if result.returncode == 0 else []:
-            try:
-                item = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            state, status = item.get("State", ""), item.get("Status", "").lower()
-            managed["running" if state == "running" else "inactive"] += 1
-            managed["unhealthy"] += int("unhealthy" in status)
-            managed["restarting"] += int(state == "restarting" or "restarting" in status)
+    managed = _managed_resources(run, docker_ok=docker_ok)
     oom = run(["journalctl", "--dmesg", "--since=-24h", "--grep=Out of memory|Killed process", "--quiet"])
     timer_ages = {"health": 900, "cleanup": 7200, "drift": 3600}
     capacity_installed = (root / "etc/systemd/system/ci-fleet-capacity.timer").is_file()
@@ -733,10 +774,10 @@ def collect_snapshot(values: dict[str, str], *, root: Path = Path("/"), run: Run
         # ponytail: activation validates unit installation separately; scheduled runs verify maintenance state after commit.
         timers = {name: "ok" for name in timers}
         services = {name: "ok" for name in services}
-    stale = _stale_resources(run, instance) if docker_ok else {"containers": 0, "networks": 0, "volumes": 0, "images": 0}
+    stale = _stale_resources(run, instance, docker_ok=docker_ok)
     if docker_ok and not values.get("CI_FLEET_DOCKER_STORAGE_RETENTION"):
         stale["images"] = _count(run, ["docker", "images", "-q", "--filter", "dangling=true", "--filter", "label=io.randomdevelopment.ci-fleet.managed=true"])
-    stale["build_cache"] = _count(run, ["docker", "buildx", "du", "--filter", "until=168h", "--format", "json"]) if docker_ok else 0
+    stale["build_cache"] = _count(run, ["docker", "buildx", "du", "--filter", "until=168h", "--format", "json"]) if docker_ok else None
     docker_network_headroom = _docker_network_headroom(run, values, docker_ok=docker_ok)
     return {
         "controller_id": instance,

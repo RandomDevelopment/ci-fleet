@@ -234,7 +234,10 @@ class GitHub:
     def latest_base_change(self, repository: str, number: int) -> datetime | None:
         events = self.pull_request_nodes(repository, number, "timelineItems",
                                          "... on BaseRefChangedEvent { createdAt }", "BASE_REF_CHANGED_EVENT")
-        return max((evidence_timestamp(event["createdAt"]) for event in events), default=None)
+        try:
+            return max((evidence_timestamp(event.get("createdAt")) for event in events), default=None)
+        except ValueError as error:
+            raise Rejected("invalid PR base history timestamp") from error
 
     def pull_request_nodes(self, repository: str, number: int, connection: str, fields: str,
                            item_type: str | None = None) -> list[dict[str, Any]]:
@@ -242,6 +245,7 @@ class GitHub:
         label = "PR base history" if history else "PR review evidence"
         owner, name = repository.split("/")
         cursor = None
+        cursors = set()
         items = []
         for _ in range(20):
             query = '''query { repository(owner: %s, name: %s) { pullRequest(number: %d) {
@@ -250,17 +254,21 @@ class GitHub:
                         "" if item_type is None else ", itemTypes: [" + item_type + "]", fields)
             result = self.get("/graphql", query)
             require(isinstance(result, dict) and not result.get("errors"), f"{label} is unavailable")
-            collection = result["data"]["repository"]["pullRequest"][connection]
-            nodes, page = collection["nodes"], collection["pageInfo"]
+            try:
+                collection = result["data"]["repository"]["pullRequest"][connection]
+                nodes, page = collection["nodes"], collection["pageInfo"]
+            except (KeyError, TypeError) as error:
+                raise Rejected(f"incomplete {label}") from error
             require(isinstance(nodes, list) and len(nodes) <= 100
                     and all(isinstance(node, dict) for node in nodes), f"invalid {label}")
             items.extend(nodes)
-            require(type(page.get("hasNextPage")) is bool, f"incomplete {label}")
+            require(isinstance(page, dict) and type(page.get("hasNextPage")) is bool, f"incomplete {label}")
             if not page["hasNextPage"]:
                 return items
             following = page.get("endCursor")
-            require(isinstance(following, str) and bool(following) and following != cursor,
+            require(isinstance(following, str) and bool(following) and following not in cursors,
                     "invalid PR base history cursor" if history else "invalid PR review cursor")
+            cursors.add(following)
             cursor = following
         raise Rejected(f"{label} pagination limit reached")
 

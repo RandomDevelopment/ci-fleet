@@ -282,6 +282,7 @@ class SnapshotStoreTests(unittest.TestCase):
     def test_missing_publication_directories_are_not_created(self) -> None:
         missing = self.root / "not-provisioned"
         self.assert_error("not_found", store.publish_endpoint, missing, {}, self.observer_gid)
+        self.assert_error("not_found", store.read_jobs, missing, self.observer_gid)
         self.assertFalse(missing.exists())
 
     def test_directory_modes_and_group_are_exact(self) -> None:

@@ -402,6 +402,15 @@ class WorkerObserverTests(unittest.TestCase):
         self.assertIn(b"Worker snapshot unavailable", self.request("/health")[2])
         self.assertEqual(self.json("/api/v1/capacity"), (503, {"error": "observation_unavailable"}))
 
+    def test_missing_exports_directory_makes_cached_jobs_unavailable(self):
+        self.history([terminal()])
+        self.assertEqual(self.json("/api/v1/jobs")[0], 200)
+        self.exports.rename(self.base / "previous")
+        self.assertEqual(self.json("/api/v1/jobs"), (503, {"error": "observation_unavailable"}))
+        status, _, body = self.request("/jobs")
+        self.assertEqual(status, 200)
+        self.assertIn(b"Job history unavailable", body)
+
     def test_job_rows_render_safely_and_keep_historical_results_during_outages(self):
         name = '<b>Build & verify</b>'
         running = {**active(), "display_name": name}

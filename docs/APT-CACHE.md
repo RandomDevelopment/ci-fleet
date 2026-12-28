@@ -174,8 +174,10 @@ The complete validator builds its direct pair once and supplies it using
 its own pair. Only the pinned validator's known documentation-only selection
 omits that pair comparison. Unknown or image-related changes include it. The test
 also checks project images for endpoint leakage and tests outage failure and
-direct HTTPS. It removes only its own containers, images, and
-builders. It never clears or changes a production cache.
+direct HTTPS. The fixture checks Docker and Buildx inventories for its own
+containers, image tags and builders. An unavailable inventory, failed removal
+or remaining resource fails the test. The fixture leaves external reference
+images and production caches untouched.
 
 The disposable cache uses the pinned Go build image's APT 2.6.1 client identifier
 for outbound requests. The disposable cache returned 404 for a signed Bookworm

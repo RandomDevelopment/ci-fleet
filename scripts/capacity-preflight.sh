@@ -204,10 +204,17 @@ done <<<"$compose_network_names"
 ((compose_network_count == 1)) || die 'committed controller Compose network is missing or duplicated'
 
 running_names=$(docker ps --format '{{.Names}}') || die 'running containers could not be inspected'
+running_controller=0
+running_proxy=0
 while IFS= read -r running_name; do
-  if [[ "$proxy_required" == 1 && "$running_name" == "$proxy" ]]; then continue; fi
-  [[ -z "$running_name" || "$running_name" == "$controller" ]] || die 'unrelated running Docker workload exists'
+  case "$running_name" in
+    "$controller") ((++running_controller)) ;;
+    "$proxy") ((++running_proxy)) ;;
+    '') ;;
+    *) die 'unrelated running Docker workload exists' ;;
+  esac
 done <<<"$running_names"
+((running_controller == 1 && running_proxy == proxy_required)) || die 'running container inventory does not match the controller configuration'
 
 if ! oom_evidence=$(dmesg --level=err,crit,alert,emerg 2>/dev/null); then
   die 'kernel OOM evidence could not be inspected'

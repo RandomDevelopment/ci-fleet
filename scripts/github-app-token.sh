@@ -4,6 +4,7 @@
 # Usage:
 #   github-app-token.sh --app-id ID --install-id ID --key-path PATH
 #   github-app-token.sh --env-file PATH  # reads APP_ID/INSTALL_ID/KEY_PATH from env file
+set +x
 set -Eeuo pipefail
 
 app_id=
@@ -47,18 +48,22 @@ b64payload=$(printf '%s' "$payload" | b64url)
 signature=$(printf '%s.%s' "$b64header" "$b64payload" | openssl dgst -sha256 -sign "$key_path" | b64url)
 jwt="${b64header}.${b64payload}.${signature}"
 
-response=$(curl -sS -X POST \
-  -H "Authorization: Bearer ${jwt}" \
-  -H "Accept: application/vnd.github+json" \
-  "https://api.github.com/app/installations/${install_id}/access_tokens" 2>/dev/null) || {
+response=$(printf 'header = "Authorization: Bearer %s"\n' "$jwt" |
+  curl -q --config - --connect-timeout 10 --max-time 30 -fsS -X POST \
+    -H "Accept: application/vnd.github+json" \
+    "https://api.github.com/app/installations/${install_id}/access_tokens" 2>/dev/null) || {
   echo "ERROR: token exchange request failed" >&2
   exit 2
 }
 
-token=$(printf '%s' "$response" | python3 -c "import json,sys; d=json.load(sys.stdin); print(d.get('token',''))" 2>/dev/null) || token=
+token=$(printf '%s' "$response" | python3 -c '
+import json, sys
+token = json.load(sys.stdin).get("token")
+if isinstance(token, str) and not any(c.isspace() for c in token):
+    print(token)
+' 2>/dev/null) || token=
 if [[ -z "$token" ]]; then
-  msg=$(printf '%s' "$response" | python3 -c "import json,sys; d=json.load(sys.stdin); print(d.get('message',''))" 2>/dev/null)
-  echo "ERROR: token exchange rejected: ${msg:-unknown}" >&2
+  echo "ERROR: token exchange rejected" >&2
   exit 2
 fi
 

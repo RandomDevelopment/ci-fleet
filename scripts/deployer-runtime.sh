@@ -124,10 +124,17 @@ if [[ $operation == deploy && -z ${CI_FLEET_DEPLOYER_INHIBITED:-} ]]; then
   exec systemd-inhibit --what=shutdown:sleep --mode=block --who=ci-fleet-deployer \
     --why='approved deployment is active' -- "$0" deploy
 fi
+discard_unpublished_snapshot() {
+  local target
+  if [[ -n ${snapshot:-} && -d $snapshot && ! -L $snapshot ]]; then
+    target=$(readlink "$deployed_current" 2>/dev/null || true)
+    if [[ $target != "${snapshot##*/}" ]]; then rm -rf -- "$snapshot"; fi
+  fi
+}
 deploy_exit() {
   local status=$?
   local recorded_status=${adapter_status:-$status}
-  local target state_root_safe=1 log_parent=${log_root%/*}
+  local state_root_safe=1 log_parent=${log_root%/*}
   # The adapter may recursively clear its writable state root or drift its
   # metadata. Recreate or repair only a real directory; unsafe types fail.
   if [[ ${audit_pending:-0} == 1 && ! -e "$state_root" && ! -L "$state_root" ]]; then
@@ -233,10 +240,7 @@ deploy_exit() {
   fi
   rm -f "$active" "${active_temporary:-}" "${request_snapshot:-}" "${policy_snapshot:-}" || true
   sync -f "$state_root" 2>/dev/null || sync "$state_root" 2>/dev/null || status=1
-  if [[ -n ${snapshot:-} && -d $snapshot && ! -L $snapshot ]]; then
-    target=$(readlink "$deployed_current" 2>/dev/null || true)
-    if [[ $target != "${snapshot##*/}" ]]; then rm -rf -- "$snapshot"; fi
-  fi
+  discard_unpublished_snapshot || status=1
   if [[ -n ${snapshot_pointer:-} && $snapshot_pointer != "$deployed_current" ]]; then rm -f "$snapshot_pointer"; fi
   return "$status"
 }
@@ -254,6 +258,14 @@ secure_file() {
   [[ "$path" == "$(realpath -m -- "$path")" ]] || die "$description path contains a symlink or non-canonical component"
   [[ $(realpath -e -- "$path") == $(realpath -m -- "$path") ]] || die "$description path contains a symlink"
   [[ $(stat -c '%u:%a' "$path") == "$expected_uid:$mode" ]] || die "$description has unsafe owner or mode"
+}
+secure_adapter_input() {
+  local links size
+  secure_file "$@"
+  # The broker's protected_file rejects linked or oversized inputs at dispatch.
+  read -r links size < <(stat -c '%h %s' -- "$1") || die "cannot inspect $2"
+  [[ $links == 1 ]] || die "$2 must have exactly one link"
+  ((size <= 1024 * 1024)) || die "$2 exceeds 1 MiB"
 }
 secure_directory() {
   local path=$1 description=$2
@@ -277,7 +289,7 @@ reject_other_role_state() {
     [[ -n "$runner_unit" ]] && die 'ordinary GitHub Actions runner service is present'
   done
   shopt -u nullglob
-  for path in "$root/etc/ci-fleet/ci-fleet.env" "$root/etc/ci-fleet/host.env" "$root/etc/ci-fleet/secrets" "$root/opt/ci-fleet/current" "$root/var/lib/ci-fleet/install-state.json"; do
+  for path in "$root/etc/ci-fleet/ci-fleet.env" "$root/etc/ci-fleet/host.env" "$root/etc/ci-fleet/secrets" "$root/opt/ci-fleet/current" "$root/var/lib/ci-fleet/install-state.json" "$root/var/lib/ci-fleet-observer" "$systemd_root"/ci-fleet-observer*; do
     [[ ! -e "$path" && ! -L "$path" ]] || die 'ordinary CI controller or runner state is present'
   done
   inventory_status=0
@@ -293,6 +305,7 @@ reject_other_role_state() {
       ci-fleet-tester*) die 'tester host state is present' ;;
       ci-fleet-status-receiver.service) die 'status receiver state is present' ;;
       actions.runner.service|actions.runner.*.service) die 'ordinary GitHub Actions runner service is present' ;;
+      ci-fleet-observer*) die 'ordinary CI observer service is present' ;;
     esac
     for unit in "${controller_units[@]}"; do
       [[ "$loaded_unit" != "$unit" ]] || die 'ordinary CI controller or runner state is present'
@@ -351,7 +364,7 @@ validate_credential() {
   case ${credential_policy[CREDENTIAL_PROVIDER]} in
     file)
       inside "${credential_policy[CREDENTIAL_REF]}" "$credential_dir" || die 'credential reference is outside the protected credential directory'
-      secure_file "${credential_policy[CREDENTIAL_REF]}" 'credential file'
+      secure_adapter_input "${credential_policy[CREDENTIAL_REF]}" 'credential file'
       ;;
     external) [[ ${credential_policy[CREDENTIAL_REF]} =~ ^external:[a-z0-9][a-z0-9-]{0,31}:[A-Za-z0-9._/-]{1,128}$ ]] || die 'external credential reference is malformed' ;;
     *) die 'unsupported credential provider' ;;
@@ -429,7 +442,7 @@ if [[ "$operation" == drain ]]; then
 fi
 [[ ${cfg[ADAPTER_SHA256]} =~ ^[0-9a-f]{64}$ ]] || die 'invalid adapter digest'
 inside "${cfg[ADAPTER_PATH]}" "$(root_path /etc/ci-fleet-deployer/adapters)" || die 'application adapter is outside the protected adapter directory'
-secure_file "${cfg[ADAPTER_PATH]}" 'application adapter' 700
+secure_adapter_input "${cfg[ADAPTER_PATH]}" 'application adapter' 700
 exec 7<"${cfg[ADAPTER_PATH]}"
 [[ $(sha256sum /proc/$$/fd/7 | cut -d' ' -f1) == "${cfg[ADAPTER_SHA256]}" ]] || die 'application adapter digest mismatch'
 adapter_path=/proc/$$/fd/7
@@ -437,6 +450,7 @@ validate_credential
 python3 "$script_dir/deployer_adapter.py" validate-stop-policy --policy "$config" >/dev/null || die 'configuration has invalid rollback exclusive-service settings'
 if [[ -e $log_root/pending-consumption.json || -L $log_root/pending-consumption.json ]]; then
   [[ $operation == deploy ]] || die 'pending approval consumption requires mutating installer recovery'
+  reject_mixed_role
   python3 "$script_dir/deployer_adapter.py" consumption --store "$log_root" || die 'approval consumption recovery failed'
 fi
 
@@ -493,11 +507,12 @@ case "$operation" in
     reject_mixed_role
     secure_file "$request" 'deployment request'
     request_snapshot=$(mktemp "$state_root/.request.XXXXXX")
+    snapshot=
+    trap 'rm -f -- "$request_snapshot" "$policy_snapshot"; discard_unpublished_snapshot' EXIT
+    trap 'exit 2' INT TERM
     install -m 0600 "$request" "$request_snapshot"
     request_snapshot_sha=$(sha256sum "$request_snapshot" | cut -d' ' -f1)
     request_snapshot_backup=$(base64 -w0 "$request_snapshot")
-    trap 'rm -f "${request_snapshot:-}" "${policy_snapshot:-}"' EXIT
-    trap 'exit 2' INT TERM
     request_keys='SCHEMA_VERSION ENVIRONMENT TARGET_ID SOURCE_COMMIT ARTIFACT_IMAGE APPROVAL_IDENTITY POLICY_IDENTITY APPROVAL_ID APPROVED_AT'
     parse_file "$request_snapshot" req request "$request_keys"
     for key in SCHEMA_VERSION ENVIRONMENT TARGET_ID SOURCE_COMMIT ARTIFACT_IMAGE APPROVAL_IDENTITY POLICY_IDENTITY APPROVAL_ID APPROVED_AT; do
@@ -521,7 +536,7 @@ case "$operation" in
     parse_file "${cfg[CHECKPOINT_EVIDENCE_PATH]}" checkpoint 'checkpoint evidence' "$checkpoint_keys"
     for key in $checkpoint_keys; do [[ -v "checkpoint[$key]" ]] || die "checkpoint evidence is missing $key"; done
     [[ ${checkpoint[SCHEMA_VERSION]} == 1 && ${checkpoint[ENVIRONMENT]} == "${req[ENVIRONMENT]}" && ${checkpoint[TARGET_ID]} == "${req[TARGET_ID]}" ]] || die 'checkpoint evidence does not match the deployment target'
-    if [[ ! ${checkpoint[CHECKPOINT_ID]} =~ ^[A-Za-z0-9._:@/-]{1,128}$ ]] || ! valid_utc "${checkpoint[RECORDED_AT]}"; then die 'checkpoint evidence is malformed'; fi
+    if [[ ! ${checkpoint[CHECKPOINT_ID]} =~ ^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$ ]] || ! valid_utc "${checkpoint[RECORDED_AT]}"; then die 'checkpoint evidence is malformed'; fi
     [[ -v 'cfg[APPROVAL_EVIDENCE_PATH]' ]] || die 'installed policy is missing approval evidence'
     inside "${cfg[APPROVAL_EVIDENCE_PATH]}" "$evidence_dir" || die 'approval evidence is outside the protected evidence directory'
     secure_file "${cfg[APPROVAL_EVIDENCE_PATH]}" 'approval evidence'
@@ -573,7 +588,7 @@ case "$operation" in
     consumed_requests+=("$request_id")
     if [[ -e "$audit_log" || -L "$audit_log" ]]; then secure_file "$audit_log" 'deployer audit log'; else install -m 0600 /dev/null "$audit_log"; fi
     exec 8>>"$audit_log"
-    secure_file "$install_state" 'deployer install state'
+    secure_adapter_input "$install_state" 'deployer install state'
     python3 - "$install_state" "${cfg[CORE_REF]}" "${cfg[ENVIRONMENT]}" "${cfg[TARGET_ID]}" "${cfg[DEPLOYER_IDENTITY]}" "${cfg[SOURCE_COMMIT]}" "${cfg[ARTIFACT_IMAGE]}" <<'PY' >/dev/null 2>&1 || die 'deployer install state is malformed'
 import json, sys
 try: value = json.load(open(sys.argv[1], encoding='utf-8'))
@@ -589,8 +604,8 @@ PY
     previous_state=$state_root/last-known-good.json
     previous_policy=$state_root/last-known-good-policy.conf
     if [[ -e "$previous_state" || -L "$previous_state" || -e "$previous_policy" || -L "$previous_policy" ]]; then
-      secure_file "$previous_state" 'last-known-good state'
-      secure_file "$previous_policy" 'last-known-good policy'
+      secure_adapter_input "$previous_state" 'last-known-good state'
+      secure_adapter_input "$previous_policy" 'last-known-good policy'
       declare -A lkg_policy=()
       parse_file "$previous_policy" lkg_policy 'last-known-good policy' "$config_keys"
       [[ ${lkg_policy[CORE_REF]:-} =~ ^[0-9a-f]{40}$ ]] || die 'last-known-good policy has an invalid core revision'
@@ -632,7 +647,7 @@ raise SystemExit(0 if ok else 1)
 PY
       [[ -v 'lkg_policy[ADAPTER_PATH]' && -v 'lkg_policy[ADAPTER_SHA256]' ]] || die 'last-known-good policy is missing its adapter pin'
       inside "${lkg_policy[ADAPTER_PATH]}" "$deployer_etc/adapters" || die 'last-known-good adapter is outside the protected adapter directory'
-      [[ ! -L "${lkg_policy[ADAPTER_PATH]}" && -f "${lkg_policy[ADAPTER_PATH]}" && $(stat -c '%u:%a' "${lkg_policy[ADAPTER_PATH]}") == "$expected_uid:700" ]] || die 'last-known-good adapter is missing or unsafe'
+      secure_adapter_input "${lkg_policy[ADAPTER_PATH]}" 'last-known-good adapter' 700
       [[ $(sha256sum "${lkg_policy[ADAPTER_PATH]}" | cut -d' ' -f1) == "${lkg_policy[ADAPTER_SHA256]}" ]] || die 'last-known-good adapter digest does not match its retained policy'
       validate_credential lkg_policy
       python3 "$script_dir/deployer_adapter.py" validate-stop-policy --policy "$previous_policy" --incumbent-policy "$installed_policy" >/dev/null || die 'active and last-known-good rollback stop policies are incompatible'
@@ -642,8 +657,8 @@ PY
     deployed_snapshot=$(readlink -f "$deployed_current")
     inside "$deployed_snapshot" "$deployed_root" || die 'deployed snapshot pointer escapes managed state'
     secure_directory "$deployed_snapshot" 'deployed snapshot'
-    secure_file "$deployed_snapshot/policy.conf" 'deployed rollback policy'
-    secure_file "$deployed_snapshot/state.json" 'deployed rollback state'
+    secure_adapter_input "$deployed_snapshot/policy.conf" 'deployed rollback policy'
+    secure_adapter_input "$deployed_snapshot/state.json" 'deployed rollback state'
     # Deploying consumes the approval; the retained rollback point must be
     # fully usable first, or the change proceeds with no way back.
     declare -A deployed_policy=()
@@ -669,12 +684,12 @@ ok = (sys.argv[2] == '1' and isinstance(state, dict)
 raise SystemExit(0 if ok else 1)
 PY
     inside "${deployed_policy[ADAPTER_PATH]}" "$deployer_etc/adapters" || die 'deployed rollback adapter is outside the protected adapter directory'
-    [[ ! -L "${deployed_policy[ADAPTER_PATH]}" && -f "${deployed_policy[ADAPTER_PATH]}" && $(stat -c '%u:%a' "${deployed_policy[ADAPTER_PATH]}") == "$expected_uid:700" ]] || die 'deployed rollback adapter is missing or unsafe'
+    secure_adapter_input "${deployed_policy[ADAPTER_PATH]}" 'deployed rollback adapter' 700
     [[ $(sha256sum "${deployed_policy[ADAPTER_PATH]}" | cut -d' ' -f1) == "${deployed_policy[ADAPTER_SHA256]}" ]] || die 'deployed rollback adapter digest does not match its snapshot policy'
     [[ ${deployed_policy[CREDENTIAL_SCOPE]} == "${deployed_policy[ENVIRONMENT]}" ]] || die 'deployed rollback credential scope does not match its environment'
     if [[ ${deployed_policy[CREDENTIAL_PROVIDER]} == file ]]; then
       inside "${deployed_policy[CREDENTIAL_REF]}" "$credential_dir" || die 'deployed rollback credential is outside the protected credential directory'
-      secure_file "${deployed_policy[CREDENTIAL_REF]}" 'deployed rollback credential'
+      secure_adapter_input "${deployed_policy[CREDENTIAL_REF]}" 'deployed rollback credential'
     elif [[ ${deployed_policy[CREDENTIAL_PROVIDER]} == external ]]; then
       [[ ${deployed_policy[CREDENTIAL_REF]} =~ ^external:[a-z0-9][a-z0-9-]{0,31}:[A-Za-z0-9._/-]{1,128}$ ]] || die 'deployed rollback policy has an invalid external secret-manager adapter reference'
     else

@@ -335,6 +335,7 @@ class SnapshotTests(unittest.TestCase):
         observed['services'].update(capacity='failed', updates='failed', reconcile='failed')
         observed['timers'].update(capacity='failed', reconcile='failed')
         observed['stale'] = {name: 1 for name in ('containers', 'images', 'networks', 'volumes', 'build_cache')}
+        observed['stale']['images'] = None
         report = health.evaluate(observed, health.Thresholds())
         report['timestamp'] = NOW - 20
         docs = documents(); docs['health'] = report
@@ -344,6 +345,7 @@ class SnapshotTests(unittest.TestCase):
         expected = {item['id'] + '_service' if item['id'] in {'capacity', 'updates'} and 'state' in item else item['id']
                     for item in report['checks']}
         self.assertEqual({item['id'] for item in projected['data']['checks']}, expected)
+        self.assertIn({'id': 'stale_image', 'status': 'warning'}, projected['data']['checks'])
         self.assertTrue({'capacity_service', 'updates_service', 'stale_build_cache', 'timer_capacity', 'reconcile'} <= expected)
 
     def test_source_loss_retains_original_last_success_without_zero_fallback(self):
@@ -381,13 +383,25 @@ class SnapshotTests(unittest.TestCase):
         self.assertEqual(value["sources"]["health"]["availability"], "available")
 
     def test_rendered_policy_requires_installed_identity_and_revision_binding(self):
+        previous = self.build()
         for field, bad in (("CI_FLEET_INSTANCE", "different-ci-01"), ("CI_FLEET_CONFIG_REF", "4" * 40),
-                           ("CI_FLEET_ENGINE_REF", "5" * 40)):
-            docs = documents()
-            docs["rendered"][field] = bad
-            value = self.build(docs)
-            self.assertEqual(value["sources"]["configuration"]["error"], "identity_mismatch")
-            self.assertEqual(value["sources"]["configuration"]["data"], {})
+                           ("CI_FLEET_ENGINE_REF", "5" * 40), ("CI_FLEET_CONTROLLER_STATE", "drained"),
+                           ("CI_FLEET_SCALE_SET_NAME", "different-ci-01-scale-set"),
+                           ("CI_FLEET_CONFIGURED_MAX_RUNNERS", "5"), ("CI_FLEET_MAX_RUNNERS", "5"),
+                           ("CI_FLEET_MIN_RUNNERS", "1"),
+                           ("CI_FLEET_CAPACITY_BUDGET", "9")):
+            with self.subTest(field=field):
+                docs = documents()
+                docs["rendered"][field] = bad
+                source = self.build(docs, previous=previous)["sources"]["configuration"]
+                self.assertEqual(source, {"availability": "unavailable", "error": "identity_mismatch", "data": {},
+                                          "observed_at": None, "last_success_at": None, "source_version": None})
+
+        docs = documents()
+        docs["rendered"].update(CI_FLEET_MAX_RUNNERS="5", CI_FLEET_RUNNER_CPUS="invalid")
+        source = self.build(docs, previous=previous)["sources"]["configuration"]
+        self.assertEqual(source["error"], "identity_mismatch")
+        self.assertIsNone(source["last_success_at"])
 
     def test_routing_labels_follow_schema_v3_without_a_private_count_limit(self):
         docs = documents()

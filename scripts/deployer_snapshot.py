@@ -28,7 +28,7 @@ DIGEST = re.compile(r"sha256:[0-9a-f]{64}")
 IMAGE = re.compile(r"[a-z0-9][a-z0-9.-]*(?::[0-9]{1,5})?/[a-z0-9][a-z0-9._:/-]*@sha256:[0-9a-f]{64}")
 BEARER = re.compile(rb"[A-Za-z0-9_-]{43}")
 EVIDENCE_ID = re.compile(r"[A-Za-z0-9._:@/-]{1,128}")
-APPROVAL_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}")
+AUDIT_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}")
 REQUEST_KEYS = set("SCHEMA_VERSION ENVIRONMENT TARGET_ID SOURCE_COMMIT ARTIFACT_IMAGE APPROVAL_IDENTITY "
                    "POLICY_IDENTITY APPROVAL_ID APPROVED_AT".split())
 CHECKPOINT_KEYS = set("SCHEMA_VERSION ENVIRONMENT TARGET_ID CHECKPOINT_ID RECORDED_AT".split())
@@ -223,7 +223,7 @@ def approval_record(path, now):
     record = config(path, REQUEST_KEYS)
     scope(record)
     identity(record)
-    require(all(matches(APPROVAL_ID, record[key]) for key in ("APPROVAL_IDENTITY", "POLICY_IDENTITY", "APPROVAL_ID")))
+    require(all(matches(AUDIT_ID, record[key]) for key in ("APPROVAL_IDENTITY", "POLICY_IDENTITY", "APPROVAL_ID")))
     return record, utc(record["APPROVED_AT"], now)
 
 
@@ -254,7 +254,7 @@ def approval(root, policy, now):
 def checkpoint(root, policy, now):
     try:
         record = config(evidence_path(root, policy.get("CHECKPOINT_EVIDENCE_PATH")), CHECKPOINT_KEYS)
-        require(matches(EVIDENCE_ID, record["CHECKPOINT_ID"]))
+        require(matches(AUDIT_ID, record["CHECKPOINT_ID"]))
         at = utc(record["RECORDED_AT"], now)
         return evidence("matches" if scope(record) == scope(policy) else "mismatch", recorded_at=at)
     except (OSError, ValueError) as error:

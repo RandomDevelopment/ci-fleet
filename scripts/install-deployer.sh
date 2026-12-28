@@ -154,71 +154,12 @@ report() {
     "$action" "$result" "$environment" "$target" "$core_ref" "${artifact#*@}" "$health" "$changed" "$rollback" "$next"
 }
 rollback_available() {
-  if [[ $mode == enable-observer || $mode == disable-observer ]]; then printf no; return; fi
-  [[ ${validating_rollback_marker:-0} != 1 ]] || { printf no; return; }
-  [[ -n ${previous_state:-} && -f ${previous_state:-/nonexistent} && ! -L ${previous_state:-/nonexistent} && -n ${previous_policy:-} && -f ${previous_policy:-/nonexistent} && ! -L ${previous_policy:-/nonexistent} ]] || { printf no; return; }
-  [[ $(stat -c '%u:%a' "$previous_state" 2>/dev/null) == "$expected_uid:600" && $(stat -c '%u:%a' "$previous_policy" 2>/dev/null) == "$expected_uid:600" ]] || { printf no; return; }
-  python3 - "$previous_state" "$previous_policy" "$repo_root/scripts" <<'PY' >/dev/null 2>&1 || { printf no; return; }
-import json, sys
-allowed = {"SCHEMA_VERSION","CORE_REF","ENVIRONMENT","TARGET_ID","DEPLOYER_IDENTITY","DOCKER_SOCKET","ADAPTER_PATH","ADAPTER_SHA256","CREDENTIAL_PROVIDER","CREDENTIAL_REF","CREDENTIAL_SCOPE","APPROVAL_PROVIDER","APPROVAL_EVIDENCE_PATH","APPROVAL_CAPABILITY_EVIDENCE_PATH","PRODUCTION_AUTHORIZATION_EVIDENCE_PATH","CHECKPOINT_EVIDENCE_PATH","SOURCE_COMMIT","ARTIFACT_IMAGE","NETWORK_HOST","MIN_DISK_GIB","REQUIRE_COMPOSE","ROLLBACK_EXCLUSIVE_SERVICES","ROLLBACK_STOP_TIMEOUT_SECONDS","ROLLBACK_STOP_SIGNAL"}
-try:
-    state = json.load(open(sys.argv[1], encoding='utf-8'))
-except (OSError, ValueError):
-    raise SystemExit(1)
-policy = {}
-try:
-    for line in open(sys.argv[2], encoding='utf-8'):
-        line = line.rstrip('\n')
-        if not line or line.startswith('#'):
-            continue
-        key, sep, value = line.partition('=')
-        if not sep or key not in allowed or key in policy or not value:
-            raise SystemExit(1)
-        policy[key] = value
-except OSError:
-    raise SystemExit(1)
-sys.path.insert(0, sys.argv[3])
-try:
-    from deployer_adapter import parse_rollback_stop_policy
-    parse_rollback_stop_policy(policy)
-except Exception:
-    raise SystemExit(1)
-import re
-sha = re.compile(r'^[0-9a-f]{40}$')
-pairs = (('core_ref','CORE_REF'), ('environment','ENVIRONMENT'), ('target','TARGET_ID'), ('source_commit','SOURCE_COMMIT'), ('artifact','ARTIFACT_IMAGE'), ('deployer_identity','DEPLOYER_IDENTITY'))
-ok = (all(state.get(k) and state.get(k) == policy.get(p) for k, p in pairs)
-      and bool(sha.match(state['core_ref'])) and bool(sha.match(state['source_commit']))
-      and bool(re.search(r'@sha256:[0-9a-f]{64}$', state['artifact']))
-      and policy.get('SCHEMA_VERSION') == '1')
-raise SystemExit(0 if ok else 1)
-PY
-  local rollback_adapter_path rollback_adapter_sha rollback_credential_provider rollback_credential_ref
-  rollback_adapter_path=$(awk '$0 ~ /^ADAPTER_PATH=/ {sub(/^ADAPTER_PATH=/, ""); print}' "$previous_policy")
-  rollback_adapter_sha=$(awk '$0 ~ /^ADAPTER_SHA256=/ {sub(/^ADAPTER_SHA256=/, ""); print}' "$previous_policy")
-  [[ $rollback_adapter_path == "$etc_root/adapters/"* ]] || { printf no; return; }
-  [[ ! -L "$rollback_adapter_path" && -f "$rollback_adapter_path" && $(stat -c '%u:%a' "$rollback_adapter_path" 2>/dev/null) == "$expected_uid:700" ]] || { printf no; return; }
-  [[ $(sha256sum "$rollback_adapter_path" 2>/dev/null | cut -d' ' -f1) == "$rollback_adapter_sha" ]] || { printf no; return; }
-  rollback_credential_provider=$(awk '$0 ~ /^CREDENTIAL_PROVIDER=/ {sub(/^CREDENTIAL_PROVIDER=/, ""); print}' "$previous_policy")
-  rollback_credential_ref=$(awk '$0 ~ /^CREDENTIAL_REF=/ {sub(/^CREDENTIAL_REF=/, ""); print}' "$previous_policy")
-  if [[ $rollback_credential_provider == file ]]; then
-    [[ $rollback_credential_ref == "$etc_root/credentials/"* ]] || { printf no; return; }
-    [[ ! -L "$rollback_credential_ref" && -f "$rollback_credential_ref" && $(stat -c '%u:%a' "$rollback_credential_ref" 2>/dev/null) == "$expected_uid:600" ]] || { printf no; return; }
-  elif [[ $rollback_credential_provider == external ]]; then
-    [[ $rollback_credential_ref =~ ^external:[a-z0-9][a-z0-9-]{0,31}:[A-Za-z0-9._/-]{1,128}$ ]] || { printf no; return; }
-  else
-    printf no; return
+  if [[ $mode == enable-observer || $mode == disable-observer || ${checking_rollback:-0} == 1 || -z ${previous_state:-} ]]; then
+    printf no
+    return
   fi
-  local rollback_scope rollback_environment rollback_target rollback_release
-  rollback_scope=$(awk '$0 ~ /^CREDENTIAL_SCOPE=/ {sub(/^CREDENTIAL_SCOPE=/, ""); print}' "$previous_policy")
-  rollback_environment=$(awk '$0 ~ /^ENVIRONMENT=/ {sub(/^ENVIRONMENT=/, ""); print}' "$previous_policy")
-  rollback_target=$(awk '$0 ~ /^TARGET_ID=/ {sub(/^TARGET_ID=/, ""); print}' "$previous_policy")
-  [[ $rollback_scope == "$rollback_environment" ]] || { printf no; return; }
-  rollback_release=$(awk '$0 ~ /^CORE_REF=/ {sub(/^CORE_REF=/, ""); print}' "$previous_policy")
-  [[ $rollback_release =~ ^[0-9a-f]{40}$ ]] || { printf no; return; }
-  release_complete "$releases/$rollback_release" 2>/dev/null || { printf no; return; }
-  # Rollback requires a completed deployment; mirror the perform_rollback gate.
-  (validating_rollback_marker=1; validate_completed_request "$state_root/last-request.conf" "$rollback_environment" "$rollback_target") >/dev/null 2>&1 || { printf no; return; }
-  printf yes
+  # Isolate the retained identities and suppress nested reports on validation failure.
+  if (checking_rollback=1; load_rollback_target) >/dev/null 2>&1; then printf yes; else printf no; fi
 }
 die() { error_reported=1; printf 'ERROR: %s\n' "$*" >&2; report FAILED no "${failure_next:-inspect-and-retry}" "$(rollback_available)" >&2; exit 2; }
 block() { error_reported=1; printf 'BLOCKED: %s\n' "$*" >&2; report BLOCKED no "${failure_next:-resolve-precondition}" "$(rollback_available)" >&2; exit 3; }
@@ -494,7 +435,7 @@ validate_evidence() {
   secure_file "${cfg[CHECKPOINT_EVIDENCE_PATH]}" 'checkpoint evidence'
   parse_file "${cfg[CHECKPOINT_EVIDENCE_PATH]}" checkpoint 'checkpoint evidence' 'SCHEMA_VERSION ENVIRONMENT TARGET_ID CHECKPOINT_ID RECORDED_AT'
   [[ ${checkpoint[SCHEMA_VERSION]:-} == 1 && ${checkpoint[ENVIRONMENT]:-} == "$environment" && ${checkpoint[TARGET_ID]:-} == "$target" ]] || block 'checkpoint evidence does not match the explicit environment and target'
-  if [[ ! ${checkpoint[CHECKPOINT_ID]:-} =~ ^[A-Za-z0-9._:@/-]{1,128}$ ]] || ! valid_utc "${checkpoint[RECORDED_AT]:-}"; then block 'checkpoint evidence is malformed'; fi
+  if [[ ! ${checkpoint[CHECKPOINT_ID]:-} =~ ^[A-Za-z0-9][A-Za-z0-9._:@/-]{0,127}$ ]] || ! valid_utc "${checkpoint[RECORDED_AT]:-}"; then block 'checkpoint evidence is malformed'; fi
 }
 
 require_host() {
@@ -736,6 +677,12 @@ acquire_role_lock() {
   reject_other_role_state
 }
 
+recover_pending_consumption() {
+  if [[ -e $log_root/pending-consumption.json || -L $log_root/pending-consumption.json ]]; then
+    python3 "$repo_root/scripts/deployer_adapter.py" consumption --store "$log_root" || block 'approval consumption recovery failed'
+  fi
+}
+
 acquire_lock() {
   local path
   if [[ $mode == drain && ( ! -d $state_root || ! -f $state_file || ! -L $current ) ]]; then
@@ -748,9 +695,8 @@ acquire_lock() {
       [[ ! -e $path && ! -L $path ]] || block 'disable the deployer observer before uninstalling'
     done
   fi
-  if [[ -e $log_root/pending-consumption.json || -L $log_root/pending-consumption.json ]]; then
-    python3 "$repo_root/scripts/deployer_adapter.py" consumption --store "$log_root" || block 'approval consumption recovery failed'
-  fi
+  # Rollback needs the retained policy's Docker socket and identity for admission.
+  [[ $mode == rollback ]] || recover_pending_consumption
   [[ ! -e "$state_root/.adapter-recovery/pending-unit" && ! -L "$state_root/.adapter-recovery/pending-unit" ]] || block 'interrupted runtime adapter requires operator recovery'
   [[ ! -L "$active_operation" ]] || block 'active operation marker is an unsafe symlink'
   if [[ -e "$active_operation" && ! -f "$active_operation" ]]; then block 'active operation marker has an unsafe type'; fi
@@ -1248,14 +1194,14 @@ print(d.get("escalation","none"), f"{val:.3f}", sep="\t")' <<<"$stop_status_json
 }
 
 rollback_policy_matches_state() {
-  python3 - "$1" "$2" "$etc_root/adapters" "$etc_root/credentials" "$repo_root/scripts" <<'PY' >/dev/null 2>&1
+  python3 - "$1" "$2" "$etc_root/adapters" "$etc_root/credentials" "$repo_root/scripts" "$config_keys" <<'PY' >/dev/null 2>&1
 import json, re, sys
 try:
     state = json.load(open(sys.argv[1], encoding='utf-8'))
 except (OSError, ValueError):
     raise SystemExit(1)
 policy = {}
-allowed = {"SCHEMA_VERSION","CORE_REF","ENVIRONMENT","TARGET_ID","DEPLOYER_IDENTITY","DOCKER_SOCKET","ADAPTER_PATH","ADAPTER_SHA256","CREDENTIAL_PROVIDER","CREDENTIAL_REF","CREDENTIAL_SCOPE","APPROVAL_PROVIDER","APPROVAL_EVIDENCE_PATH","APPROVAL_CAPABILITY_EVIDENCE_PATH","PRODUCTION_AUTHORIZATION_EVIDENCE_PATH","CHECKPOINT_EVIDENCE_PATH","SOURCE_COMMIT","ARTIFACT_IMAGE","NETWORK_HOST","MIN_DISK_GIB","REQUIRE_COMPOSE","ROLLBACK_EXCLUSIVE_SERVICES","ROLLBACK_STOP_TIMEOUT_SECONDS","ROLLBACK_STOP_SIGNAL"}
+allowed = set(sys.argv[6].split())
 try:
     for line in open(sys.argv[2], encoding='utf-8'):
         line = line.rstrip('\n')
@@ -1827,27 +1773,30 @@ PY
   report CHANGED yes run-check "$(rollback_available)"
 }
 
-perform_rollback() {
-  local deployer_identity key exclusive_services_csv='' stop_escalation=${recovered_stop_escalation:-none} stop_elapsed_s=${recovered_stop_elapsed_s:-0.000} stop_status=0 incumbent_tx_policy='' stop_json=''
-  local -A rollback_policy=() incumbent_policy=()
-  if ((recovered_rollback)); then report_committed_rollback; return; fi
-  active_deployment && block 'active deployment prevents rollback'
+check_retained_input() {
+  local links size
+  read -r links size < <(stat -c '%h %s' -- "$1") || block "cannot inspect $2"
+  [[ $links == 1 ]] || block "$2 must have exactly one link"
+  ((size <= 1024 * 1024)) || block "$2 exceeds 1 MiB"
+}
+
+load_rollback_target() {
+  local key
+  local -A incumbent_policy=()
   [[ -f "$previous_state" && -f "$previous_policy" ]] || block 'no last-known-good release is available'
-  secure_directory "$state_root" 700 0
+  secure_directory "$state_root" 700 0 || block 'deployer state directory is missing'
   secure_file "$previous_state" 'last-known-good state'
+  check_retained_input "$previous_state" 'last-known-good state'
   secure_file "$previous_policy" 'last-known-good policy'
   parse_file "$previous_policy" rollback_policy 'last-known-good policy' "$config_keys"
   for key in CORE_REF ENVIRONMENT TARGET_ID DEPLOYER_IDENTITY SOURCE_COMMIT ARTIFACT_IMAGE; do [[ -v "rollback_policy[$key]" ]] || block "last-known-good policy is missing $key"; done
   [[ ${rollback_policy[SCHEMA_VERSION]:-} == 1 ]] || block 'last-known-good policy has an unsupported or missing schema version'
-  read -r core_ref environment target source_commit artifact deployer_identity < <(python3 - "$previous_state" <<'PY'
-import json, sys
-try: value=json.load(open(sys.argv[1], encoding='utf-8'))
-except (OSError, ValueError): raise SystemExit(1)
-print(*(value.get(k, '') for k in ('core_ref','environment','target','source_commit','artifact','deployer_identity')))
-PY
-  ) || block 'last-known-good state is malformed'
-  [[ "$core_ref" =~ ^[0-9a-f]{40}$ && "$source_commit" =~ ^[0-9a-f]{40}$ && "$artifact" =~ @sha256:[0-9a-f]{64}$ ]] || block 'last-known-good state has unsafe immutable identifiers'
-  [[ "$core_ref" == "${rollback_policy[CORE_REF]}" && "$environment" == "${rollback_policy[ENVIRONMENT]}" && "$target" == "${rollback_policy[TARGET_ID]}" && "$source_commit" == "${rollback_policy[SOURCE_COMMIT]}" && "$artifact" == "${rollback_policy[ARTIFACT_IMAGE]}" && "$deployer_identity" == "${rollback_policy[DEPLOYER_IDENTITY]}" ]] || block 'last-known-good state and policy do not match'
+  rollback_policy_matches_state "$previous_state" "$previous_policy" || block 'last-known-good state and policy do not match'
+  core_ref=${rollback_policy[CORE_REF]}
+  environment=${rollback_policy[ENVIRONMENT]}
+  target=${rollback_policy[TARGET_ID]}
+  source_commit=${rollback_policy[SOURCE_COMMIT]}
+  artifact=${rollback_policy[ARTIFACT_IMAGE]}
   [[ "$environment" =~ ^[a-z][a-z0-9-]{0,31}$ && "$target" =~ ^[a-z0-9][a-z0-9._-]{0,63}$ ]] || block 'last-known-good identity is malformed'
   # Production deployment paths, including application rollback, remain
   # separately gated; no accepted decision enables them yet.
@@ -1857,14 +1806,15 @@ PY
   # completed (the runtime records last-request.conf on success).
   [[ -e "$state_root/last-request.conf" || -L "$state_root/last-request.conf" ]] || block 'no completed deployment is available to roll back to'
   validate_completed_request "$state_root/last-request.conf" "$environment" "$target"
-  cfg[ENVIRONMENT]=$environment
-  cfg[TARGET_ID]=$target
-  cfg[DEPLOYER_IDENTITY]=${rollback_policy[DEPLOYER_IDENTITY]}
   [[ $testing == 1 || -v 'rollback_policy[DOCKER_SOCKET]' ]] || block 'last-known-good policy requires its dedicated Docker socket'
-  DOCKER_HOST=unix://${rollback_policy[DOCKER_SOCKET]:-$(root_path /run/docker.sock)}
-  export DOCKER_HOST
-  unset DOCKER_CONTEXT
-  command -v docker >/dev/null || block 'docker is required for rollback isolation validation'
+  credential_reference_safe "${rollback_policy[CREDENTIAL_PROVIDER]}" "${rollback_policy[CREDENTIAL_REF]}" 'last-known-good policy'
+  if [[ ${rollback_policy[CREDENTIAL_PROVIDER]} == file ]]; then
+    check_retained_input "${rollback_policy[CREDENTIAL_REF]}" 'last-known-good credential'
+  fi
+  inside "${rollback_policy[ADAPTER_PATH]}" "$etc_root/adapters" || block 'last-known-good adapter is outside the protected adapter directory'
+  secure_file "${rollback_policy[ADAPTER_PATH]}" 'last-known-good adapter' 700
+  check_retained_input "${rollback_policy[ADAPTER_PATH]}" 'last-known-good adapter'
+  [[ $(sha256sum "${rollback_policy[ADAPTER_PATH]}" | cut -d' ' -f1) == "${rollback_policy[ADAPTER_SHA256]}" ]] || block 'last-known-good adapter digest mismatch'
   release_complete "$releases/$core_ref" || die 'last-known-good release is incomplete'
   if [[ -v 'rollback_policy[ROLLBACK_EXCLUSIVE_SERVICES]' || -v 'rollback_policy[ROLLBACK_STOP_TIMEOUT_SECONDS]' || -v 'rollback_policy[ROLLBACK_STOP_SIGNAL]' ]]; then
     if ! grep -Fq 'ROLLBACK_EXCLUSIVE_SERVICES' "$releases/$core_ref/scripts/deployer-runtime.sh" || ! grep -Fq 'ROLLBACK_EXCLUSIVE_SERVICES' "$releases/$core_ref/scripts/install-deployer.sh" || ! grep -Fq 'ROLLBACK_EXCLUSIVE_SERVICES' "$releases/$core_ref/scripts/deployer_adapter.py"; then
@@ -1878,8 +1828,23 @@ PY
   else
     stop_json=$(python3 "$repo_root/scripts/deployer_adapter.py" validate-stop-policy --policy "$previous_policy" 2>&1) || block "${stop_json#ERROR: }"
   fi
+}
+
+perform_rollback() {
+  local exclusive_services_csv='' stop_escalation=${recovered_stop_escalation:-none} stop_elapsed_s=${recovered_stop_elapsed_s:-0.000} stop_status=0 incumbent_tx_policy='' stop_json=''
+  if ((recovered_rollback)); then report_committed_rollback; return; fi
+  active_deployment && block 'active deployment prevents rollback'
+  load_rollback_target
+  cfg[ENVIRONMENT]=$environment
+  cfg[TARGET_ID]=$target
+  cfg[DEPLOYER_IDENTITY]=${rollback_policy[DEPLOYER_IDENTITY]}
+  DOCKER_HOST=unix://${rollback_policy[DOCKER_SOCKET]:-$(root_path /run/docker.sock)}
+  export DOCKER_HOST
+  unset DOCKER_CONTEXT
+  command -v docker >/dev/null || block 'docker is required for rollback isolation validation'
   exclusive_services_csv=$(python3 -c 'import json,sys; d=json.loads(sys.stdin.read()); print(",".join(d["services"]))' <<<"$stop_json")
   reject_mixed_role
+  recover_pending_consumption
   if [[ -n $exclusive_services_csv ]]; then
     check_unit_boundary
     local retained_units=$releases/$core_ref/deploy/deployer

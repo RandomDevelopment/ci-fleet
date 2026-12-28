@@ -272,6 +272,7 @@ validation_case tester.converge-inspect-idempotence
 write_environment preview-a 18080
 FAKE_TESTER_ROUTE_PORT=18080 "$runtime" --converge --environment preview-a | grep -Fq CONVERGED || fail 'converge failed'
 state=$root/var/lib/ci-fleet-tester/environments/preview-a.state
+preview_model=$root/var/lib/ci-fleet-tester/environments/preview-a.compose.json
 [[ -f $state && $(stat -c %a "$state") == 600 ]] || fail 'state was not protected'
 if FAKE_TESTER_ROUTE_PORT=18080 FAKE_TESTER_PREEXISTING_VOLUME=ci-fleet-test-preview-a_data "$runtime" --converge --environment preview-a >/dev/null 2>&1; then fail 'converge accepted a pre-existing bind-backed volume'; fi
 if FAKE_TESTER_ROUTE_PORT=18080 FAKE_TESTER_PREEXISTING_NETWORK=ci-fleet-test-preview-a_default "$runtime" --converge --environment preview-a >/dev/null 2>&1; then fail 'converge accepted a pre-existing network outside approved IPAM'; fi
@@ -279,10 +280,10 @@ inspect_output=$(FAKE_TESTER_ROUTE_PORT=18080 "$runtime" --inspect --environment
 grep -q 'IMAGE_DIGESTS=sha256:[a-f0-9]\{64\}.*STATUS=running DISK_BYTES=[1-9][0-9]*' <<<"$inspect_output" || fail 'inspect did not report health and disk use'
 if FAKE_TESTER_PS_FAIL=1 "$runtime" --inspect --environment preview-a >/dev/null 2>&1; then fail 'container inventory failure was hidden'; fi
 if FAKE_TESTER_VOLUME_LS_FAIL=1 "$runtime" --inspect --environment preview-a >/dev/null 2>&1; then fail 'volume inventory failure was hidden'; fi
-deployed_inode=$(stat -c %i "$root/var/lib/ci-fleet-tester/environments/preview-a.compose.json")
+deployed_inode=$(stat -c %i "$preview_model")
 FAKE_TESTER_ROUTE_PORT=18080 "$runtime" --converge --environment preview-a >/dev/null
 [[ $(find "$root/var/lib/ci-fleet-tester/environments" -name '*.state' | wc -l) == 1 ]] || fail 'idempotent converge duplicated state'
-[[ $(stat -c %i "$root/var/lib/ci-fleet-tester/environments/preview-a.compose.json") == "$deployed_inode" ]] || fail 'idempotent converge replaced the protected Compose snapshot'
+[[ $(stat -c %i "$preview_model") == "$deployed_inode" ]] || fail 'idempotent converge replaced the protected Compose snapshot'
 original_expiry=$(awk -F= '$1=="EXPIRES_AT"{print $2}' "$state")
 grep -v '^CI_FLEET_TESTER_EXPIRES_AT=' "$root/etc/ci-fleet-tester/environments/preview-a.env" >"$tmp/spec"
 mv "$tmp/spec" "$root/etc/ci-fleet-tester/environments/preview-a.env"; chmod 600 "$root/etc/ci-fleet-tester/environments/preview-a.env"
@@ -290,10 +291,16 @@ FAKE_TESTER_ROUTE_PORT=18080 "$runtime" --converge --environment preview-a >/dev
 [[ $(awk -F= '$1=="EXPIRES_AT"{print $2}' "$state") == "$original_expiry" ]] || fail 'idempotent converge extended expiration'
 FAKE_TESTER_ROUTE_PORT=18080 FAKE_TESTER_MIXED_ADDRESS_POOLS=1 "$runtime" --converge --environment preview-a >/dev/null || fail 'IPv6 pool prevented matching the approved IPv4 network'
 validation_case tester.role-drift-teardown
+worker_socket=$root/etc/systemd/system/ci-fleet-observer.socket
+worker_store=$root/var/lib/ci-fleet-observer
 for teardown in remove cleanup; do
   id=role-drift-$teardown
   write_environment "$id" 18097
   FAKE_TESTER_ROUTE_PORT=18097 "$runtime" --converge --environment "$id" >/dev/null
+  ln -s /missing "$worker_socket"
+  if FAKE_TESTER_ROUTE_PORT=18097 "$runtime" --converge --environment "$id" >"$tmp/observer-role.out" 2>&1; then fail 'converge accepted a worker observer socket'; fi
+  grep -Fq 'another ci-fleet host role is present' "$tmp/observer-role.out" || fail 'observer socket failed outside role admission'
+  mkdir -p "$worker_store/private"
   mkdir -p "$root/opt/ci-fleet-status"
   ln -s /missing "$root/opt/ci-fleet-status/current"
   : >"$tmp/docker.log"
@@ -306,6 +313,9 @@ for teardown in remove cleanup; do
   [[ ! -e $root/var/lib/ci-fleet-tester/environments/$id.state && -L $root/opt/ci-fleet-status/current ]] || fail 'teardown removed foreign role state or retained tester state'
   grep -Fq "ci-fleet-test-$id" "$tmp/docker.log" || fail 'teardown did not address its Compose project'
   if grep -Eq '(^| )prune( |$)|other-container' "$tmp/docker.log"; then fail 'teardown addressed unrelated Docker resources'; fi
+  [[ -L $worker_socket && -d $worker_store/private ]] || fail 'teardown removed worker observer state'
+  rm "$worker_socket"
+  rmdir "$worker_store/private" "$worker_store"
   rm "$root/opt/ci-fleet-status/current"; rmdir "$root/opt/ci-fleet-status"
 done
 validation_case tester.config-drift-teardown
@@ -429,10 +439,10 @@ grep -Fq 'cleanup state is not durable' "$tmp/sync-failure.out" || fail 'durabil
 if grep -Fq 'up -d' "$tmp/docker.log"; then fail 'Compose started before cleanup state was durable'; fi
 FAKE_TESTER_ROUTE_PORT=18090 "$runtime" --remove --environment nondurable >/dev/null
 validation_case tester.incumbent-model-health
-deployed_hash=$(sha256sum "$root/var/lib/ci-fleet-tester/environments/preview-a.compose.json")
+deployed_hash=$(sha256sum "$preview_model")
 if FAKE_TESTER_ROUTE_PORT=18080 FAKE_TESTER_POLICY=changed-model "$runtime" --converge --environment preview-a >"$tmp/changed-model.log" 2>&1; then fail 'converge replaced the incumbent Compose model without reset'; fi
 grep -Fq 'changing an installed Compose model requires reset' "$tmp/changed-model.log" || fail 'changed model was rejected before comparison'
-[[ $(sha256sum "$root/var/lib/ci-fleet-tester/environments/preview-a.compose.json") == "$deployed_hash" ]] || fail 'rejected model replacement changed incumbent state'
+[[ $(sha256sum "$preview_model") == "$deployed_hash" ]] || fail 'rejected model replacement changed incumbent state'
 if FAKE_TESTER_ROUTE_PORT=18080 FAKE_TESTER_POLICY=mutable "$runtime" --reset --environment preview-a >/dev/null 2>&1; then fail 'reset accepted invalid replacement'; fi
 [[ -f $state ]] || fail 'reset deleted the incumbent before validation'
 if FAKE_TESTER_ROUTE_PORT=18080 FAKE_TESTER_CONTAINER_STATE='exited unhealthy' "$runtime" --health >/dev/null 2>&1; then fail 'health accepted a stopped managed service'; fi
@@ -445,23 +455,22 @@ for live_policy in privileged bind broad-port unbounded unlimited-swap device-cg
   if FAKE_TESTER_ROUTE_PORT=18080 FAKE_TESTER_LIVE_POLICY=$live_policy "$runtime" --health >/dev/null 2>&1; then fail "health accepted unsafe live container settings: $live_policy"; fi
 done
 validation_case tester.legacy-policy-rejections
-legacy_model=$root/var/lib/ci-fleet-tester/environments/preview-a.compose.json
-cp "$legacy_model" "$tmp/legacy-model.json"
-python3 - "$legacy_model" <<'PY_LEGACY'
+cp "$preview_model" "$tmp/legacy-model.json"
+python3 - "$preview_model" <<'PY_LEGACY'
 import json,sys
 path=sys.argv[1]; model=json.load(open(path)); model['services']['web']['memswap_limit']=-1
 with open(path,'w') as output: json.dump(model,output)
 PY_LEGACY
 if FAKE_TESTER_ROUTE_PORT=18080 FAKE_TESTER_LIVE_POLICY=unlimited-swap "$runtime" --health >/dev/null 2>&1; then fail 'health accepted unlimited swap from an older protected model'; fi
-mv "$tmp/legacy-model.json" "$legacy_model"
-cp "$legacy_model" "$tmp/legacy-cpu-model.json"
-python3 - "$legacy_model" <<'PY_CPU'
+mv "$tmp/legacy-model.json" "$preview_model"
+cp "$preview_model" "$tmp/legacy-cpu-model.json"
+python3 - "$preview_model" <<'PY_CPU'
 import json,sys
 path=sys.argv[1]; model=json.load(open(path)); model['services']['web']['cpus']=0.0000000005
 with open(path,'w') as output: json.dump(model,output)
 PY_CPU
 if FAKE_TESTER_ROUTE_PORT=18080 FAKE_TESTER_LIVE_POLICY=sub-nano-cpu "$runtime" --health >/dev/null 2>&1; then fail 'health accepted an unlimited CPU quota from an older protected model'; fi
-mv "$tmp/legacy-cpu-model.json" "$legacy_model"
+mv "$tmp/legacy-cpu-model.json" "$preview_model"
 
 validation_case tester.health-probes
 if FAKE_TESTER_ROUTE_PORT=18080 FAKE_TESTER_DISK_USED_PERCENT=80 "$runtime" --health >/dev/null 2>&1; then fail 'scheduled health accepted Docker storage at the configured warning threshold'; fi
@@ -529,7 +538,7 @@ for remaining_kind in container volume network container-unlabelled volume-unlab
 done
 validation_case tester.activation-signals
 # Cancellation and forced timeout termination must leave scoped cleanup possible.
-incumbent_hash=$(sha256sum "$state" "$root/var/lib/ci-fleet-tester/environments/preview-a.compose.json")
+incumbent_hash=$(sha256sum "$state" "$preview_model")
 for signal in TERM KILL; do
   id="interrupted-${signal,,}"
   write_environment "$id" 18084
@@ -548,7 +557,7 @@ for signal in TERM KILL; do
   timeout 10 "$runtime" --cleanup >/dev/null || fail "$signal blocked subsequent expiration cleanup"
   grep -Fq -- "-p ci-fleet-test-$id -f $interrupted_compose down --timeout 10 --volumes --remove-orphans" "$tmp/docker.log" || fail "$signal cleanup did not target the interrupted project"
   [[ ! -e $interrupted_state && ! -e $interrupted_compose ]] || fail "$signal left expired state behind"
-  [[ $(sha256sum "$state" "$root/var/lib/ci-fleet-tester/environments/preview-a.compose.json") == "$incumbent_hash" ]] || fail "$signal cleanup changed the incumbent environment"
+  [[ $(sha256sum "$state" "$preview_model") == "$incumbent_hash" ]] || fail "$signal cleanup changed the incumbent environment"
   if grep -Fq -- '-p ci-fleet-test-preview-a' "$tmp/docker.log"; then fail "$signal cleanup touched the unexpired environment"; fi
 done
 validation_case tester.immutable-removal
@@ -557,9 +566,15 @@ FAKE_TESTER_ROUTE_PORT=18085 "$runtime" --converge --environment immutable-remov
 rm "$root/etc/ci-fleet-tester/definitions/immutable-remove.yaml"
 FAKE_TESTER_ROUTE_PORT=18085 "$runtime" --remove --environment immutable-remove >/dev/null
 reset_start=$(wc -l <"$tmp/docker.log")
-FAKE_TESTER_ROUTE_PORT=18080 "$runtime" --reset --environment preview-a >/dev/null
+FAKE_TESTER_ROUTE_PORT=18080 FAKE_TESTER_POLICY=changed-model "$runtime" --reset --environment preview-a >/dev/null
 tail -n "+$((reset_start + 1))" "$tmp/docker.log" >"$tmp/reset.log"
-grep -q 'down --timeout 10 --volumes --remove-orphans' "$tmp/reset.log" || fail 'reset did not use bounded scoped Compose teardown'
+grep -Fq -- "-p ci-fleet-test-preview-a -f $preview_model down --timeout 10 --volumes --remove-orphans" "$tmp/reset.log" || fail 'reset did not use bounded scoped Compose teardown'
+python3 - "$preview_model" <<'PY_RESET'
+import json, sys
+service = json.load(open(sys.argv[1]))["services"]["web"]
+assert service["pull_policy"] == "always"
+assert (service["cpus"], service["mem_limit"], service["pids_limit"]) == (0.5, 134217728, 128)
+PY_RESET
 if grep -Eq 'system prune|volume prune|network prune' "$tmp/docker.log"; then fail 'global Docker prune was used'; fi
 validation_case tester.expiration-cleanup
 observer_evidence=$root/var/lib/ci-fleet-tester/observation
@@ -586,11 +601,56 @@ if FAKE_TESTER_DOWN_FAIL=1 "$runtime" --cleanup >/dev/null 2>&1; then fail 'clea
 for id in preview-a expired-a expired-b; do
   grep -Fq "ci-fleet-test-$id" "$tmp/docker.log" || fail "cleanup stopped before attempting $id"
 done
+validation_case tester.cleanup-state-removal
+cat >"$fake_bin/rm" <<'EOF'
+#!/usr/bin/env bash
+for path do
+  if [[ $path == "${FAKE_TESTER_RETAIN_PATH:-}" ]]; then exit "$FAKE_TESTER_RM_STATUS"; fi
+  if [[ $path == "${FAKE_TESTER_INTERRUPT_AFTER:-}" ]]; then /bin/rm "$@" && kill -KILL "$PPID"; exit 1; fi
+done
+exec /bin/rm "$@"
+EOF
+chmod 0755 "$fake_bin/rm"
+expired_hash=$(sha256sum "$state" "$preview_model")
+for retained_path in "$state" "$preview_model"; do
+  for status in 1 0; do
+    if FAKE_TESTER_RETAIN_PATH=$retained_path FAKE_TESTER_RM_STATUS=$status "$runtime" --cleanup >"$tmp/cleanup.out" 2>&1; then fail "cleanup ignored retained $retained_path"; fi
+    if grep -Eq 'CLEANUP_OK|REMOVED environment=preview-a' "$tmp/cleanup.out"; then fail 'incomplete state removal reported success'; fi
+    [[ $(tail -n 2 "$observer_evidence/cleanup") == $'preview-a\nunknown' ]] || fail 'incomplete state removal recorded success'
+    [[ $(sha256sum "$state" "$preview_model") == "$expired_hash" ]] || fail 'failed cleanup lost retry state'
+  done
+done
+validation_case tester.interrupted-state-removal
+cp -p "$preview_model" "$tmp/recovery.compose.json"
+if FAKE_TESTER_INTERRUPT_AFTER=$preview_model "$runtime" --cleanup >"$tmp/cleanup.out" 2>&1; then fail 'interrupted file removal passed cleanup'; fi
+[[ -f $state && ! -e $preview_model ]] || fail 'interruption lost the state file before removing the model'
+rm "$fake_bin/rm"
+expect_incomplete_teardown() {
+  : >"$tmp/docker.log"
+  if "$runtime" --cleanup >"$tmp/cleanup.out" 2>&1; then fail 'cleanup passed with incomplete protected state'; fi
+  if "$runtime" --remove --environment preview-a >>"$tmp/cleanup.out" 2>&1; then fail 'removal passed with incomplete protected state'; fi
+  if grep -Eq 'CLEANUP_OK|REMOVED' "$tmp/cleanup.out"; then fail 'incomplete teardown reported success'; fi
+  if grep -Fq ' down ' "$tmp/docker.log"; then fail 'incomplete state triggered Compose teardown'; fi
+}
+expect_incomplete_teardown
+cp -p "$tmp/recovery.compose.json" "$preview_model"
+[[ $(sha256sum "$state" "$preview_model") == "$expired_hash" ]] || fail 'cleanup changed incomplete state'
 "$runtime" --cleanup >/dev/null
-[[ ! -e $state && ! -e $root/var/lib/ci-fleet-tester/environments/expired-a.state && ! -e $root/var/lib/ci-fleet-tester/environments/expired-b.state ]] || fail 'expired environment survived cleanup'
+for id in preview-a expired-a expired-b; do
+  expired=$root/var/lib/ci-fleet-tester/environments/$id
+  [[ ! -e $expired.state && ! -e $expired.compose.json ]] || fail "expired environment survived cleanup: $id"
+done
 [[ $(tail -n 2 "$observer_evidence/cleanup") == $'preview-a\nsucceeded' ]] || fail 'verified scoped cleanup was not recorded'
 [[ ! -e $observer_evidence/health.expired-a ]] || fail 'removed environment retained its health receipt'
 rm -r "$observer_evidence"
+mv "$tmp/recovery.compose.json" "$preview_model"
+expect_incomplete_teardown
+if "$runtime" --converge --environment preview-a >"$tmp/orphan-model.out" 2>&1; then fail 'converge replaced an untracked model'; fi
+grep -Fq 'deployed Compose model has no state file' "$tmp/orphan-model.out" || fail 'untracked model failed outside state validation'
+if "$installer" --uninstall >"$tmp/orphan-model.out" 2>&1; then fail 'uninstall ignored an untracked model'; fi
+grep -Fq 'remove every test environment' "$tmp/orphan-model.out" || fail 'uninstall failed outside state validation'
+[[ -f $preview_model && ! -e $state ]] || fail 'untracked model was removed or adopted'
+rm "$preview_model"
 if FAKE_TESTER_ORPHAN_PROJECT=ci-fleet-test-orphan "$runtime" --cleanup >/dev/null 2>&1; then fail 'scheduled cleanup ignored an orphaned Compose container project'; fi
 if FAKE_TESTER_ORPHAN_VOLUME_PROJECT=ci-fleet-test-orphan "$runtime" --cleanup >/dev/null 2>&1; then fail 'scheduled cleanup ignored an orphaned Compose volume project'; fi
 if FAKE_TESTER_ORPHAN_NETWORK_PROJECT=ci-fleet-test-orphan "$runtime" --cleanup >/dev/null 2>&1; then fail 'scheduled cleanup ignored an orphaned Compose network project'; fi
@@ -621,10 +681,19 @@ if "$symlink_repo/scripts/install-tester.sh" --install --config /etc/ci-fleet-te
 [[ $(stat -c %a "$host_target") == 640 ]] || fail 'release validation dereferenced an archive symlink'
 if FAKE_TESTER_EMPTY_ADDRESS_POOLS=1 "$installer" --install --config /etc/ci-fleet-tester/tester.env --ref "$ref" >/dev/null 2>&1; then fail 'install accepted absent explicit Docker address pools'; fi
 validation_case tester.first-install
-"$installer" --install --config /etc/ci-fleet-tester/tester.env --ref "$ref" | grep -Fq INSTALL_OK || fail 'activation failed'
+cat >"$fake_bin/bash" <<'EOF'
+#!/bin/bash
+if [[ $1 == -n ]]; then printf '%s\n' "$2" >>"$FAKE_TESTER_SYNTAX_LOG"; fi
+exec /bin/bash "$@"
+EOF
+chmod 0755 "$fake_bin/bash"
+: >"$tmp/systemctl.log"
+FAKE_TESTER_SYNTAX_LOG=$tmp/syntax.log "$installer" --install --config /etc/ci-fleet-tester/tester.env --ref "$ref" | grep -Fq INSTALL_OK || fail 'activation failed'
+rm "$fake_bin/bash"
+for script in tester-runtime.sh tester-launcher.sh; do
+  grep -Fxq "$root/opt/ci-fleet-tester/releases/.staging-$ref/scripts/$script" "$tmp/syntax.log" || fail "bash -n skipped $script"
+done
 grep -Fq 'start --no-block ci-fleet-tester-health.service ci-fleet-tester-cleanup.service' "$tmp/systemctl.log" || fail 'activation did not queue lock-blocked maintenance services'
-rm -rf "$root/run/lock/ci-fleet-tester"
-"$root/opt/ci-fleet-tester/tester-runtime" --health >/dev/null || fail 'stable launcher did not recreate the volatile lock directory'
 [[ $(readlink -f "$root/opt/ci-fleet-tester/current") == "$root/opt/ci-fleet-tester/releases/$ref" ]] || fail 'current release link is wrong'
 [[ -x $root/opt/ci-fleet-tester/tester-runtime ]] || fail 'stable tester launcher was not installed'
 for service in ci-fleet-tester-health.service ci-fleet-tester-cleanup.service; do grep -Fq 'ExecStart=/opt/ci-fleet-tester/tester-runtime' "$root/etc/systemd/system/$service" || fail "$service bypasses stable launcher"; done
@@ -634,8 +703,10 @@ if grep -Eq '^(enable|disable|start|daemon-reload)' "$tmp/systemctl.log"; then f
 validation_case tester.installed-policy
 check_output=$("$installer" --check --config /etc/ci-fleet-tester/tester.env)
 grep -Fq CHECK_OK <<<"$check_output" || fail 'installed check failed'
+: >"$tmp/docker.log"
 if DOCKER_HOST=tcp://example.invalid:2375 "$installer" --check --config /etc/ci-fleet-tester/tester.env >"$tmp/selector.log" 2>&1; then fail 'installer accepted a remote Docker selector'; fi
 grep -Fq 'Docker environment selectors are forbidden' "$tmp/selector.log" || fail 'installed check failed outside selector validation'
+[[ ! -s $tmp/docker.log ]] || fail 'installed check contacted Docker with a remote selector'
 if FAKE_TESTER_FRAGMENT_ROOT=$root/run/systemd/generator.early "$installer" --check >/dev/null 2>&1; then fail 'higher-priority systemd fragment passed check'; fi
 if FAKE_TESTER_UNIT_DROPINS=$root/etc/systemd/system.control/override.conf "$installer" --check >/dev/null 2>&1; then fail 'effective systemd control drop-in passed check'; fi
 : >"$tmp/systemctl.log"
@@ -662,9 +733,12 @@ validation_case tester.lock-recreation
 # recreates the volatile lock directory, so maintenance units survive a reboot.
 [[ -f $release/host/systemd/ci-fleet-tester-lock.conf ]] || fail 'tmpfiles.d lock drop-in is missing from the release'
 grep -Eq '^d /run/lock/ci-fleet-tester 0755' "$release/host/systemd/ci-fleet-tester-lock.conf" || fail 'tmpfiles.d drop-in does not recreate the tester lock directory'
-rm -rf "$root/run/lock/ci-fleet-tester"
-"$release/scripts/tester-runtime.sh" --health >/dev/null || fail 'release health failed while recreating the lock directory'
-[[ -d $root/run/lock/ci-fleet-tester && ! -L $root/run/lock/ci-fleet-tester && $(stat -c %a "$root/run/lock/ci-fleet-tester") == 755 ]] || fail 'stable launcher did not recreate the volatile lock directory'
+lock_dir=$root/run/lock/ci-fleet-tester
+for entry in "$stable_launcher" "$release/scripts/tester-runtime.sh"; do
+  rm -rf "$lock_dir"
+  "$entry" --health | grep -Fxq HEALTH_OK || fail "$entry failed health after the lock directory was removed"
+  [[ -d $lock_dir && ! -L $lock_dir && $(stat -c %a "$lock_dir") == 755 && -f $lock_dir/runtime.lock ]] || fail "$entry did not recreate the volatile runtime lock"
+done
 chmod u+w "$release/scripts/tester-runtime.sh"; printf '# tamper\n' >>"$release/scripts/tester-runtime.sh"; chmod 0555 "$release/scripts/tester-runtime.sh"
 if "$installer" --check --config /etc/ci-fleet-tester/tester.env >/dev/null 2>&1; then fail 'tampered installed release passed check'; fi
 "$installer" --install --config /etc/ci-fleet-tester/tester.env --ref "$ref" >/dev/null || fail 'same-ref install did not repair an incomplete release'
@@ -718,7 +792,7 @@ ln -s /missing "$root/var/lib/ci-fleet-deployer"
 if "$installer" --check >/dev/null 2>&1; then fail 'tester accepted a dangling deployer role marker'; fi
 rm "$root/var/lib/ci-fleet-deployer"
 validation_case tester.foreign-role-rejections
-for marker in /var/lib/ci-fleet-deployer-container-credentials /opt/ci-fleet/current /opt/ci-fleet/manager/current /opt/ci-fleet-deployer/current /opt/ci-fleet-status/current /var/lib/ci-fleet-status-installer; do
+for marker in /var/lib/ci-fleet-observer /var/lib/ci-fleet-deployer-container-credentials /opt/ci-fleet/current /opt/ci-fleet/manager/current /opt/ci-fleet-deployer/current /opt/ci-fleet-status/current /var/lib/ci-fleet-status-installer; do
   mkdir -p "$(dirname "$root$marker")"
   for kind in directory symlink; do
     if [[ $kind == directory ]]; then mkdir "$root$marker"; else ln -s /missing "$root$marker"; fi
@@ -728,30 +802,34 @@ for marker in /var/lib/ci-fleet-deployer-container-credentials /opt/ci-fleet/cur
       if "$installer" "--$mode" "${ref_args[@]}" >"$tmp/role-rejection.out" 2>&1; then fail "tester installer accepted another role: $marker $kind"; fi
       grep -Fq 'another ci-fleet host role is present' "$tmp/role-rejection.out" || fail 'role marker failed outside admission check'
     done
-    if "$runtime" --health >"$tmp/role-rejection.out" 2>&1; then fail "tester runtime accepted another role: $marker $kind"; fi
-    grep -Fq 'another ci-fleet host role is present' "$tmp/role-rejection.out" || fail 'runtime marker failed outside admission check'
+    for mode in check health; do
+      if "$stable_launcher" "--$mode" >"$tmp/role-rejection.out" 2>&1; then fail "runtime $mode accepted $marker $kind"; fi
+      grep -Fq 'another ci-fleet host role is present' "$tmp/role-rejection.out" || fail 'runtime marker failed outside admission check'
+    done
     if [[ $kind == directory ]]; then rmdir "$root$marker"; else rm "$root$marker"; fi
   done
   [[ $marker != */current ]] || rmdir "$(dirname "$root$marker")"
 done
-validation_case tester.capacity-role-rejections
-for unit in ci-fleet-capacity.service ci-fleet-capacity.timer; do
+validation_case tester.local-unit-rejections
+for unit in ci-fleet-capacity.service ci-fleet-capacity.timer ci-fleet-observer.socket ci-fleet-observer.service; do
   for kind in file symlink; do
     role_unit=$root/etc/systemd/system/$unit
     if [[ $kind == file ]]; then : >"$role_unit"; else ln -s /missing "$role_unit"; fi
     for mode in check install; do
       ref_args=(); [[ $mode != install ]] || ref_args=(--ref "$ref")
-      if "$installer" "--$mode" "${ref_args[@]}" >"$tmp/capacity-role.out" 2>&1; then fail 'installer accepted controller capacity unit state'; fi
-      grep -Fq 'another ci-fleet host role is present' "$tmp/capacity-role.out" || fail 'capacity unit failed outside admission'
+      if "$installer" "--$mode" "${ref_args[@]}" >"$tmp/role-rejection.out" 2>&1; then fail "installer accepted $kind for $unit"; fi
+      grep -Fq 'another ci-fleet host role is present' "$tmp/role-rejection.out" || fail "$unit failed outside admission"
     done
-    if "$runtime" --health >"$tmp/capacity-role.out" 2>&1; then fail 'runtime accepted controller capacity unit state'; fi
-    grep -Fq 'another ci-fleet host role is present' "$tmp/capacity-role.out" || fail 'runtime capacity unit failed outside admission'
+    for mode in check health; do
+      if "$stable_launcher" "--$mode" >"$tmp/role-rejection.out" 2>&1; then fail "runtime accepted $kind for $unit"; fi
+      grep -Fq 'another ci-fleet host role is present' "$tmp/role-rejection.out" || fail "runtime rejected $unit outside admission"
+    done
     rm "$role_unit"
   done
 done
 validation_case tester.foreign-unit-rejections
 for inventory_kind in list-unit-files list-units; do
-  for unit in ci-fleet-deployer.service ci-fleet-status-receiver.service ci-fleet-health.timer ci-fleet-capacity.service ci-fleet-capacity.timer actions.runner.example.service; do
+  for unit in ci-fleet-deployer.service ci-fleet-status-receiver.service ci-fleet-health.timer ci-fleet-capacity.service ci-fleet-capacity.timer ci-fleet-observer-publish.service ci-fleet-observer-publish.timer actions.runner.example.service; do
     for mode in check install; do
       ref_args=(); [[ $mode != install ]] || ref_args=(--ref "$ref")
       if FAKE_TESTER_FOREIGN_UNIT=$unit FAKE_TESTER_FOREIGN_UNIT_KIND=$inventory_kind "$installer" "--$mode" "${ref_args[@]}" >"$tmp/unit-rejection.out" 2>&1; then fail "installer accepted effective foreign unit: $unit"; fi
@@ -1040,7 +1118,14 @@ chmod 0600 "$observer_config/"*
 cat >"$fake_bin/getent" <<'EOF'
 #!/usr/bin/env bash
 if [[ $* == 'group ci-fleet-tester-observer' ]]; then printf 'ci-fleet-tester-observer:x:42421:\n'; exit 0; fi
-if [[ $1 == passwd ]]; then command -p getent "$@"; exit "$?"; fi
+if [[ $1 == passwd ]]; then
+  case ${FAKE_TESTER_PASSWD:-empty} in
+    unavailable) exit 7 ;;
+    member) printf 'example:x:123:42421::/nonexistent:/bin/false\n' ;;
+    empty) exit 0 ;;
+  esac
+  exit 0
+fi
 [[ $1 == ahosts ]]
 EOF
 printf '#!/usr/bin/env bash\ncat >/dev/null\n' >"$fake_bin/systemd-sysusers"
@@ -1054,10 +1139,15 @@ grep -Fq 'another ci-fleet host role is present' "$tmp/observer.out" || fail 'ob
   if "$installer" --enable-observer --ref "$ref" >"$tmp/observer.out" 2>&1; then fail 'observer bypassed the role admission lock'; fi
   grep -Fq 'another ci-fleet role installation is already running' "$tmp/observer.out" || fail 'observer failed outside the role lock'
 ) 7>"$root/run/ci-fleet-role-admission.lock"
+if FAKE_TESTER_PASSWD=unavailable "$installer" --enable-observer --ref "$ref" >"$tmp/observer.out" 2>&1; then fail 'observer ignored unavailable account inventory'; fi
+grep -Fq 'could not inspect tester observer group members' "$tmp/observer.out" || fail 'observer failed outside account enumeration'
+if FAKE_TESTER_PASSWD=member "$installer" --enable-observer --ref "$ref" >"$tmp/observer.out" 2>&1; then fail 'observer accepted an account with the observer primary group'; fi
+grep -Fq 'a local account uses the tester observer group' "$tmp/observer.out" || fail 'observer failed outside primary group validation'
+[[ ! -e $root/var/lib/ci-fleet-tester-observer && ! -L $root/etc/systemd/system/$observer_unit ]] || fail 'failed group validation installed observer exports or socket'
 if FAKE_TESTER_SYSTEMCTL_FAIL="start $observer_unit" "$installer" --enable-observer --ref "$ref" >"$tmp/observer.out" 2>&1; then fail 'observer ignored a refused management listener'; fi
 grep -Fq 'check the existing listener' "$tmp/observer.out" || fail 'observer did not report the refused management listener'
 if grep -Eq '^(stop|disable|restart|enable) ' "$tmp/systemctl.log"; then fail 'observer stopped a listener or enabled units after a port conflict'; fi
-"$installer" --enable-observer --ref "$ref" | grep -Fq OBSERVER_ENABLED || fail 'observer did not recover after the port was freed'
+FAKE_TESTER_PASSWD=empty "$installer" --enable-observer --ref "$ref" | grep -Fq OBSERVER_ENABLED || fail 'observer did not recover after the port was freed'
 grep -Fxq 'ListenStream=127.0.0.1:80' "$observer_package/host/systemd/$observer_unit" || fail 'observer did not bind the management endpoint'
 [[ -f $observer_rule && ! -L $observer_rule ]] || fail 'observer did not install an independent boot lock rule'
 for lock in lifecycle runtime; do

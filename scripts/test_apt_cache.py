@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Optional APT cache validation, rendering, and endpoint redaction tests."""
 
+from contextlib import redirect_stderr, redirect_stdout
+import io
 import json
 import os
 from pathlib import Path
@@ -8,16 +10,89 @@ import shlex
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 
 from local_validate import run
 
 from apt_cache import apt_config
 from desired_state import DesiredStateError, build_rendered_env, load_engine_capabilities, validate_host_values
 from test_desired_state import config, host_values, CONFIG_COMMIT, ROOT
-from test_apt_cache_e2e import fixture_failure_details
+import test_apt_cache_e2e as fixture
 
 
 class APTCacheTests(unittest.TestCase):
+    def test_cleanup_requires_successful_inventory_and_removal(self):
+        for failure in ("timeout", "inventory", "removal", "remaining", None):
+            with self.subTest(failure=failure):
+                containers, images, removed = set(), set(), []
+
+                def docker(args, **kwargs):
+                    self.assertEqual(args[0], "docker")
+                    action = args[1]
+                    code, output = 0, ""
+                    if action == "build":
+                        images.add(args[args.index("-t") + 1] + ":latest")
+                    elif action == "run":
+                        containers.add(args[args.index("--name") + 1])
+                    elif action == "inspect":
+                        code = 1  # Stop after the cache is created.
+                    elif args[1:3] == ("container", "ls"):
+                        if failure == "timeout":
+                            raise subprocess.TimeoutExpired(args, kwargs["timeout"])
+                        code = int(failure == "inventory")
+                        output = "\n".join(containers | {"unrelated"})
+                    elif args[1:3] == ("image", "ls"):
+                        output = "\n".join(images | {cache + "-unrelated:latest"})
+                    elif action == "rm":
+                        removed.append(args[-1])
+                        if failure == "removal":
+                            code = 1
+                        elif failure != "remaining":
+                            containers.discard(args[-1])
+                    elif args[1:3] == ("image", "rm"):
+                        removed.append(args[-1])
+                        images.discard(args[-1])
+                    if kwargs.get("text"):
+                        return subprocess.CompletedProcess(args, code, output, "")
+                    return subprocess.CompletedProcess(args, code, output.encode(), b"")
+
+                cache = "ci-fleet-apt-test-aaaaaaaaaaaa"
+                errors = io.StringIO()
+                with patch.object(fixture.uuid, "uuid4") as uuid, patch.object(fixture.signal, "signal"), \
+                     patch("sys.argv", ["test_apt_cache_e2e.py"]), patch.object(subprocess, "run", side_effect=docker), \
+                     redirect_stdout(io.StringIO()), redirect_stderr(errors), self.assertRaises(SystemExit) as caught:
+                    uuid.return_value.hex = "a" * 32
+                    fixture.main()
+                self.assertIn("disposable cache image", str(caught.exception))
+                self.assertEqual("cleanup incomplete" in errors.getvalue(), failure is not None)
+                self.assertFalse(images)
+                self.assertFalse(any("unrelated" in resource for resource in removed))
+
+    def test_managed_cleanup_uses_the_recorded_builder_and_staged_tags(self):
+        build_id = "11111111-1111-1111-1111-111111111111"
+        builder = "ci-fleet-managed-" + build_id
+        container = "buildx_buildkit_" + builder + "0"
+        tag = "runner-staged-" + build_id + ":latest"
+        removed = []
+
+        def docker(*args):
+            output = ""
+            if args[-1] == "/apt-build.log.builder":
+                output = builder
+            elif "ls" in args:
+                name = {"exec": builder, "container": container, "image": tag}[args[1]]
+                output = name.replace("1111", "2222")
+                if name not in removed:
+                    output += "\n" + name
+            elif "rm" in args:
+                removed.append(args[-1])
+            return subprocess.CompletedProcess(args, 0, output, "")
+
+        with patch.object(fixture, "cleanup", side_effect=docker):
+            failures = fixture.cleanup_resources("client", [], [], ["never-created"], ["runner", "controller"])
+        self.assertFalse(failures)
+        self.assertEqual(removed, [builder, container, tag])
+
     def test_timeout_unwinds_owned_fixture_resources_through_shell(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -26,12 +101,23 @@ class APTCacheTests(unittest.TestCase):
 import json, os, sys, time
 from pathlib import Path
 args = sys.argv[1:]
-with Path(os.environ["APT_COMMANDS"]).open("a") as log:
+commands = Path(os.environ["APT_COMMANDS"])
+with commands.open("a") as log:
     log.write(json.dumps(args) + "\\n")
+if args[0] == "build":
+    commands.with_suffix(".image").write_text(args[args.index("-t") + 1] + ":latest")
+if args[0] == "run":
+    commands.with_suffix(".container").write_text(args[args.index("--name") + 1])
 if args[:2] == ["inspect", "--format"]:
     time.sleep(60)
-if args[:2] == ["container", "inspect"]:
-    sys.exit(1)
+if args[:2] in (["container", "ls"], ["image", "ls"]):
+    state = commands.with_suffix("." + args[0])
+    if state.exists():
+        print(state.read_text())
+if args[0] == "rm":
+    commands.with_suffix(".container").unlink()
+if args[:2] == ["image", "rm"]:
+    commands.with_suffix(".image").unlink()
 ''')
             docker.chmod(0o755)
             commands = root / "commands.jsonl"
@@ -84,7 +170,8 @@ if args[:2] == ["container", "inspect"]:
                 'BASH_ENV': str(ROOT / 'scripts/fixtures/apt-cache/trace-builds.sh'),
                 'CI_FLEET_BUILD_TRACE': str(trace),
             }
-            for command, status in (('buildx build --no-cache', 0), ('buildx build --no-cache', 47), ('version', 0)):
+            for command, status in (('buildx build --no-cache', 0), ('buildx build --no-cache', 47),
+                                    ('version', 0), ('buildx create --name fixture', 124)):
                 trace.unlink(missing_ok=True)
                 result = subprocess.run(['bash', '-c', 'docker ' + command],
                                         env=environment | {'TRACE_EXIT': str(status)}, capture_output=True)
@@ -92,13 +179,15 @@ if args[:2] == ["container", "inspect"]:
                 self.assertIn(command.encode(), result.stdout)
                 self.assertIn(b'failed', result.stdout + result.stderr)
                 self.assertEqual(trace.exists(), command.startswith('buildx build'))
+                if command.startswith('buildx create'):
+                    self.assertEqual((root / 'build.log.builder').read_text().strip(), 'fixture')
                 if trace.exists():
                     self.assertEqual(trace.stat().st_mode & 0o777, 0o600)
-                    self.assertIn('failed', fixture_failure_details(trace.read_bytes(), max_lines=40))
-                    self.assertNotIn('192.0.2.1', fixture_failure_details(trace.read_bytes(), max_lines=40))
+                    self.assertIn('failed', fixture.fixture_failure_details(trace.read_bytes(), max_lines=40))
+                    self.assertNotIn('192.0.2.1', fixture.fixture_failure_details(trace.read_bytes(), max_lines=40))
 
     def test_fixture_failure_details_omit_endpoints_and_bound_output(self):
-        details = fixture_failure_details(
+        details = fixture.fixture_failure_details(
             b'Ignored earlier output\n' * 500 +
             b'Could not connect to 192.0.2.1:3142 or [2001:db8::1]:3142\n'
             b'Failed http://user:password@cache.example.invalid/path\nAPT exited 100\n')
@@ -106,7 +195,7 @@ if args[:2] == ["container", "inspect"]:
             self.assertNotIn(value, details)
         self.assertIn('APT exited 100', details)
         self.assertLessEqual(len(details.splitlines()), 10)
-        details = fixture_failure_details(
+        details = fixture.fixture_failure_details(
             b'#18 touch: read-only file system at http://192.0.2.1:3142\n'
             b'Dockerfile:24\n' + b'Long repeated Dockerfile instruction\n' * 200,
             max_lines=40)

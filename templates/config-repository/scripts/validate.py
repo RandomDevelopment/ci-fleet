@@ -883,6 +883,8 @@ def validate_transition(
                 f"$.controllers.{name}.status_reporting",
                 "requires reviewed rollout evidence for this controller and its already-active compatible engine_ref",
             )
+
+
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", type=Path, default=ROOT / "fleet.json", help="configuration file to validate")
@@ -900,31 +902,23 @@ def parse_args() -> argparse.Namespace:
 def main(*, retained_configuration: bool = False) -> int:
     args = parse_args()
     validation = Validation()
+
+    def load_evidence(path: Path | None, source: str) -> dict[str, dict[str, Any]]:
+        if path is None:
+            return {}
+        return validate_rollout_evidence(load_json(path.absolute(), validation), validation, source)
+
     config_path = args.config.absolute()
     config = load_json(config_path, validation)
-    evidence_path = args.rollout_evidence.absolute() if args.rollout_evidence else None
-    if evidence_path is None and config_path == ROOT / "fleet.json":
-        evidence_path = ROOT / "engine-rollout-evidence.json"
-    evidence = load_json(evidence_path, validation) if evidence_path is not None else None
-    current_compatible_engine_refs = (
-        validate_rollout_evidence(evidence, validation)
-        if evidence is not None
-        else {}
-    )
-    next_evidence_path = (
-        args.next_engine_rollout_evidence.absolute()
-        if args.next_engine_rollout_evidence
-        else None
-    )
-    default_next_evidence = ROOT / "next-engine-rollout-evidence.json"
-    if next_evidence_path is None and config_path == ROOT / "fleet.json" and default_next_evidence.is_file():
-        next_evidence_path = default_next_evidence
-    next_evidence = load_json(next_evidence_path, validation) if next_evidence_path is not None else None
-    current_next_engine_refs = (
-        validate_rollout_evidence(next_evidence, validation, "next-engine-rollout-evidence.json")
-        if next_evidence is not None
-        else {}
-    )
+    evidence_path = args.rollout_evidence
+    next_evidence_path = args.next_engine_rollout_evidence
+    if config_path == ROOT / "fleet.json":
+        evidence_path = evidence_path or ROOT / "engine-rollout-evidence.json"
+        default_next_evidence = ROOT / "next-engine-rollout-evidence.json"
+        if next_evidence_path is None and default_next_evidence.is_file():
+            next_evidence_path = default_next_evidence
+    current_compatible_engine_refs = load_evidence(evidence_path, "engine-rollout-evidence.json")
+    current_next_engine_refs = load_evidence(next_evidence_path, "next-engine-rollout-evidence.json")
     schema = load_json(ROOT / "fleet.schema.json", validation)
     if schema is not None:
         validation.require(schema.get("$schema") == "https://json-schema.org/draft/2020-12/schema", "fleet.schema.json.$schema", "must use JSON Schema draft 2020-12")
@@ -934,29 +928,11 @@ def main(*, retained_configuration: bool = False) -> int:
         scan_secret_material(config, validation)
         previous = load_json(args.previous_config.absolute(), validation) if args.previous_config else None
         current_controllers = config.get("controllers", {}) if isinstance(config, dict) else {}
-        previous_evidence = (
-            load_json(args.previous_rollout_evidence.absolute(), validation)
-            if args.previous_rollout_evidence
-            else None
+        previous_compatible_engine_refs = load_evidence(
+            args.previous_rollout_evidence, "previous engine-rollout-evidence.json"
         )
-        previous_compatible_engine_refs = (
-            validate_rollout_evidence(previous_evidence, validation)
-            if previous_evidence is not None
-            else {}
-        )
-        previous_next_evidence = (
-            load_json(args.previous_next_engine_rollout_evidence.absolute(), validation)
-            if args.previous_next_engine_rollout_evidence
-            else None
-        )
-        previous_next_engine_refs = (
-            validate_rollout_evidence(
-                previous_next_evidence,
-                validation,
-                "previous next-engine-rollout-evidence.json",
-            )
-            if previous_next_evidence is not None
-            else {}
+        previous_next_engine_refs = load_evidence(
+            args.previous_next_engine_rollout_evidence, "previous next-engine-rollout-evidence.json"
         )
         # Preparation changes evidence without selecting a manager or runtime.
         evidence_preparation = (

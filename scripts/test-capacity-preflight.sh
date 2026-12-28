@@ -57,6 +57,7 @@ case "${1:-}" in
   ps)
     args="$*"
     if [[ "$args" == *'--format'* ]]; then
+      if [[ -v FAKE_RUNNING_NAMES ]]; then printf '%s\n' "$FAKE_RUNNING_NAMES"; exit 0; fi
       printf '%s\n' "${CI_FLEET_CONTROLLER_CONTAINER:-ci-fleet-controller-1}"
       if ((FAKE_PROXIES)); then echo ci-fleet-docker-socket-proxy-1; fi
       [[ ${FAIL_RUNNING_LIST:-0} == 0 ]] || exit 17
@@ -202,6 +203,10 @@ FAKE_PROXIES=0 FAKE_DOCKER_HOST=tcp://example.invalid expect_failure "unsupporte
 FAKE_DOCKER_HOST=$'unix:///run/ci-fleet/locks/docker.sock\nDOCKER_HOST=unix:///var/run/docker.sock' expect_failure "DOCKER_HOST must occur exactly once" "${gate[@]}"
 FAKE_PROXY_HEALTH=unhealthy expect_failure 'proxy must be healthy' "${gate[@]}"
 FAIL_RUNNING_LIST=1 expect_failure 'running containers could not be inspected' "${gate[@]}"
+for names in '' ci-fleet-controller-1 ci-fleet-docker-socket-proxy-1 \
+  $'ci-fleet-controller-1\nci-fleet-controller-1\nci-fleet-docker-socket-proxy-1'; do
+  FAKE_RUNNING_NAMES=$names expect_failure 'running container inventory' "${gate[@]}"
+done
 
 FAKE_TOTAL_CPUS=10 expect_failure 'CPU capacity is insufficient' "$repo_root/scripts/capacity-preflight.sh" --phase pre-change --target-max 2
 FAKE_TOTAL_MEMORY_MIB=20000 FAKE_AVAILABLE_MEMORY_MIB=18000 expect_failure 'memory capacity is insufficient' "$repo_root/scripts/capacity-preflight.sh" --phase pre-change --target-max 2

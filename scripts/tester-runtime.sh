@@ -357,9 +357,9 @@ apply_converge() {
 
 
 remove_environment() {
-  local target compose id=$1 operation=${action#--}
+  local target compose model_fd id=$1 operation=${action#--}
   target=$(state_path "$id")
-  if [[ -f $target ]]; then
+  if [[ -e $target || -L $target ]]; then
     secure_file "$target" 600
     compose=$(awk -F= '$1=="COMPOSE_FILE"{print substr($0,index($0,"=")+1)}' "$target")
     [[ $compose == "$(deployed_compose_path "$id")" ]] || die 'stored compose path is unexpected'
@@ -368,8 +368,16 @@ remove_environment() {
     if observation_available; then rm -f -- "$observation_dir/health.$id" "$observation_dir/health.$id.new" || :; fi
     docker compose -p "$(project_name "$id")" -f "$compose" down --timeout 10 --volumes --remove-orphans || return 1
     project_resources_absent "$id" || return 1
-    rm -f -- "$target" "$(deployed_compose_path "$id")"
-    if [[ ! -e $target && ! -e $compose && $action != --reset ]]; then record_operation "$operation" "$id" succeeded; fi
+    # Remove state last. Keep the model open for retry if state removal fails.
+    exec {model_fd}<"$compose" || return 1
+    rm -f -- "$compose" || return 1
+    [[ ! -e $compose && ! -L $compose ]] || return 1
+    if ! rm -f -- "$target" || [[ -e $target || -L $target ]]; then
+      if [[ -f $target && ! -e $compose && ! -L $compose ]]; then install -m 0600 "/dev/fd/$model_fd" "$compose"; fi
+      return 1
+    fi
+    exec {model_fd}<&-
+    if [[ $action != --reset ]]; then record_operation "$operation" "$id" succeeded; fi
   else
     reject_orphaned_projects
   fi
@@ -396,9 +404,19 @@ for kind in ('container','volume','network'):
 PY
 }
 
+reject_untracked_models() {
+  local model state
+  for model in "$state_dir"/*.compose.json; do
+    [[ -e $model || -L $model ]] || continue
+    state=${model%.compose.json}.state
+    [[ -f $state && ! -L $state ]] || die "deployed Compose model has no state file: $model"
+  done
+}
+
 reject_orphaned_projects() {
   local kind inventory resource project format
   local -a inspect_command
+  reject_untracked_models
   for kind in container volume network; do
     case $kind in
       container) inventory=$(docker ps -aq --filter label=com.docker.compose.project) || die "Docker Compose $kind inventory could not be inspected"; inspect_command=(docker inspect); format='{{index .Config.Labels "com.docker.compose.project"}}' ;;
@@ -516,13 +534,15 @@ secure_directory "$(dirname "$state_dir")" 700
 secure_directory "$state_dir" 700
 if [[ $action != --remove && $action != --cleanup ]]; then
   load_global
-  for role_path in /etc/ci-fleet /var/lib/ci-fleet /opt/ci-fleet/current /opt/ci-fleet/manager/current \
+  for role_path in /etc/ci-fleet /var/lib/ci-fleet /var/lib/ci-fleet-observer /opt/ci-fleet/current /opt/ci-fleet/manager/current \
     /etc/ci-fleet-deployer /var/lib/ci-fleet-deployer /var/lib/ci-fleet-deployer-container-credentials /opt/ci-fleet-deployer \
     /etc/ci-fleet-status /var/lib/ci-fleet-status /opt/ci-fleet-status /var/lib/ci-fleet-status-installer; do
     [[ ! -e "$root_prefix$role_path" && ! -L "$root_prefix$role_path" ]] || die 'another ci-fleet host role is present'
   done
   systemd_dir=$root_prefix/etc/systemd/system
-  for role_unit in "$systemd_dir"/ci-fleet-deployer* "$systemd_dir"/ci-fleet-health* "$systemd_dir"/ci-fleet-cleanup* "$systemd_dir"/ci-fleet-reconcile* "$systemd_dir"/ci-fleet-drift* "$systemd_dir"/ci-fleet-capacity* "$systemd_dir"/ci-fleet-status-receiver* "$systemd_dir"/actions.runner*; do
+  for role_unit in "$systemd_dir"/ci-fleet-deployer* "$systemd_dir"/ci-fleet-health* "$systemd_dir"/ci-fleet-cleanup* \
+    "$systemd_dir"/ci-fleet-reconcile* "$systemd_dir"/ci-fleet-drift* "$systemd_dir"/ci-fleet-capacity* \
+    "$systemd_dir"/ci-fleet-status-receiver* "$systemd_dir"/ci-fleet-observer* "$systemd_dir"/actions.runner*; do
     [[ ! -e $role_unit && ! -L $role_unit ]] || die 'another ci-fleet host role is present'
   done
   for inventory_kind in list-unit-files list-units; do
@@ -534,7 +554,7 @@ if [[ $action != --remove && $action != --cleanup ]]; then
     fi
     while read -r unit _; do
       case $unit in
-        ci-fleet-deployer*|ci-fleet-health*|ci-fleet-cleanup*|ci-fleet-reconcile*|ci-fleet-drift*|ci-fleet-capacity*|ci-fleet-status-receiver*|actions.runner*) die 'another ci-fleet host role is present' ;;
+        ci-fleet-deployer*|ci-fleet-health*|ci-fleet-cleanup*|ci-fleet-reconcile*|ci-fleet-drift*|ci-fleet-capacity*|ci-fleet-status-receiver*|ci-fleet-observer*|actions.runner*) die 'another ci-fleet host role is present' ;;
       esac
     done <<<"$inventory"
   done
@@ -586,6 +606,7 @@ if [[ -e $activation_pending || -L $activation_pending ]]; then
   [[ $activation_allowed == true ]] || { printf 'ERROR: interrupted tester activation requires installer recovery\n' >&2; exit 1; }
 fi
 if [[ $action != --remove && $action != --cleanup ]]; then
+  reject_untracked_models
   for kind in container network volume; do
     case $kind in
       container) inventory=$(docker ps -a --format '{{.ID}}|{{.Label "com.docker.compose.project"}}') ;;
@@ -613,9 +634,10 @@ case $action in
   --cleanup)
     now=$(date +%s); failed=0
     for target in "$state_dir"/*.state; do
-      [[ -e $target ]] || continue
+      [[ -e $target || -L $target ]] || continue
       if ! (
         secure_file "$target" 600
+        secure_file "${target%.state}.compose.json" 600
         expires=$(awk -F= '$1=="EXPIRES_AT"{print $2}' "$target")
         [[ $expires =~ ^[0-9]+$ ]] || die "invalid expiration in $target"
         ((expires > now)) || remove_environment "$(basename "$target" .state)"

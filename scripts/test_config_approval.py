@@ -162,21 +162,44 @@ class ApprovalTests(unittest.TestCase):
             verify(FixtureAPI(data), POLICY, REPOSITORY, COMMIT, TREE)
 
     def test_base_history_pagination_and_api_errors_fail_closed(self):
+        self.assertIsNone(FixtureAPI(evidence()).latest_base_change(REPOSITORY, 8))
         first = evidence()["/graphql"]
         timeline = first["data"]["repository"]["pullRequest"]["timelineItems"]
+        timeline["nodes"] = [{"createdAt": "2026-01-01T00:02:00Z"}]
         timeline["pageInfo"].update(hasNextPage=True, endCursor="fixture-cursor")
         last = evidence()["/graphql"]
         last["data"]["repository"]["pullRequest"]["timelineItems"]["nodes"] = [{"createdAt": "2026-01-01T00:01:00Z"}]
         api = GitHub("fixture-authentication")
         with patch.object(api, "get", side_effect=[first, last]) as getter:
-            self.assertEqual(api.latest_base_change(REPOSITORY, 8).isoformat(), "2026-01-01T00:01:00+00:00")
+            self.assertEqual(api.latest_base_change(REPOSITORY, 8).isoformat(), "2026-01-01T00:02:00+00:00")
+            self.assertIn("itemTypes: [BASE_REF_CHANGED_EVENT]", getter.call_args.args[1])
             self.assertIn('after: "fixture-cursor"', getter.call_args.args[1])
-        with patch.object(api, "get", return_value=first):
-            with self.assertRaises(Rejected):
+        for response in ({"errors": [{"message": "unavailable"}]}, {}, {"data": None}):
+            with self.subTest(response=response), patch.object(api, "get", return_value=response), \
+                    self.assertRaisesRegex(Rejected, "PR base history"):
                 api.latest_base_change(REPOSITORY, 8)
-        with patch.object(api, "get", return_value={"errors": [{"message": "unavailable"}]}):
-            with self.assertRaises(Rejected):
+        for event in ({}, {"createdAt": "invalid"}, {"createdAt": None}):
+            timeline["nodes"] = [event]
+            with self.subTest(event=event), patch.object(api, "get", side_effect=[first, last]), \
+                    self.assertRaisesRegex(Rejected, "PR base history"):
                 api.latest_base_change(REPOSITORY, 8)
+
+    def test_base_history_rejects_repeated_cursors_and_truncation(self):
+        def page(cursor):
+            data = evidence()["/graphql"]
+            timeline = data["data"]["repository"]["pullRequest"]["timelineItems"]
+            timeline["pageInfo"].update(hasNextPage=True, endCursor=cursor)
+            return data
+
+        api = GitHub("fixture-authentication")
+        for cursors in (("a", "a"), ("a", "b", "a")):
+            with self.subTest(cursors=cursors), patch.object(api, "get", side_effect=map(page, cursors)), \
+                    self.assertRaisesRegex(Rejected, "invalid PR base history cursor"):
+                api.latest_base_change(REPOSITORY, 8)
+        with patch.object(api, "get", side_effect=(page(str(i)) for i in range(20))) as getter:
+            with self.assertRaisesRegex(Rejected, "PR base history pagination limit"):
+                api.latest_base_change(REPOSITORY, 8)
+            self.assertEqual(getter.call_count, 20)
 
     def test_squash_tree_equivalence_and_exact_applied_commit_checks(self):
         api = FixtureAPI(evidence())

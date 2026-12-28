@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Isolated exact-ref recovery command fixtures; no host or network access."""
 import importlib.util
+import itertools
 import json
 import os
 from pathlib import Path
@@ -86,6 +87,13 @@ exec {shlex.quote(real_git)} "$@"
         self.assertIn(self.candidate, calls[-1]["args"])
         self.assertNotIn("HEAD", (self.td / "fetch-log").read_text().splitlines())
 
+    def test_drained_fetches_keep_token_out_of_git_arguments(self):
+        audit = self._audit_fetches()
+        self.env["FAKE_HEALTH_STATUS"] = "unhealthy"
+        result = self.run_ref("--ref", self.candidate)
+        self.assertIn("ROLLBACK_OK", result.stdout, result.stdout + result.stderr)
+        self.assertEqual(audit.read_text().splitlines(), [self.candidate, self.baseline, self.baseline])
+        self.assertNotIn("fixture-token", result.stdout + result.stderr + json.dumps(self._reconcile_state()))
 
     def test_same_ref_requires_health_and_durable_lkg(self):
         self.env["FAKE_HEALTH_STATUS"] = "unhealthy"
@@ -257,8 +265,7 @@ raise SystemExit(report["exit_code"])
         self.assertEqual((self.lkg_dir / "metadata.json").read_text(), self.old_lkg)
 
     def test_lkg_failure_rollback(self):
-        for failure, health in (("write", "maintenance"), ("missing_write", "maintenance"),
-                                ("write", "warning"), ("missing_write", "warning"), ("readback", "warning")):
+        for failure, health in itertools.product(("write", "missing_write", "readback"), ("maintenance", "warning")):
             with self.subTest(failure=failure, health=health):
                 self.setUp()
                 if health == "warning":
@@ -281,6 +288,8 @@ exec {shlex.quote(real_python)} "$@"
                 state = self._reconcile_state()
                 self.assertEqual(state["status"], "rolled_back", result.stdout + result.stderr)
                 self.assertEqual(state["applied_commit"], self.baseline)
+                self.assertEqual(json.loads(self.state_file.read_text())["config_ref"], self.baseline)
+                self.assertEqual(state["health"], health)
                 self.assertNotIn("RECONCILE_OK", result.stdout)
                 self.assertEqual((self.lkg_dir / "metadata.json").read_text(), self.old_lkg)
                 if health == "maintenance":

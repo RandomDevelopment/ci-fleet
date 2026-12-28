@@ -404,6 +404,8 @@ class CliTests(unittest.TestCase):
                 [middle_sha, head_sha],
             )
             self.assertEqual(vc.git_revision_list(None, head_sha, workspace=directory), [head_sha])
+            self.assertEqual(vc.git_revision_list(None, base_sha, workspace=directory), [base_sha])
+            self.assertEqual(vc.git_revision_list(None, "missing", workspace=directory), [])
             with self.assertRaisesRegex(RuntimeError, "unable to evaluate commit range"):
                 vc.git_revision_list("missing", head_sha, workspace=directory)
 
@@ -459,6 +461,7 @@ class CliTests(unittest.TestCase):
                 stdout=subprocess.PIPE, text=True,
             ).stdout.strip()
             self.assertTrue(vc.is_true_merge_commit(merge_sha, directory))
+            self.assertEqual(vc.git_revision_list(None, "HEAD", workspace=directory), [merge_sha])
             self.assertEqual(
                 vc.validate_message("Merge branch 'feature'", sha=merge_sha, workspace=directory),
                 [],

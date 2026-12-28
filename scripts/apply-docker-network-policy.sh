@@ -26,13 +26,15 @@ original_args=("$@")
 
 env_file=
 checkpoint_dir=
+cleanup_only=false
 
 usage() {
   cat >&2 <<'EOF'
-usage: apply-docker-network-policy.sh --env PATH --checkpoint PATH
+usage: apply-docker-network-policy.sh --env PATH --checkpoint PATH [--cleanup-only]
 
 --env PATH          path to the rendered ci-fleet env file (required)
 --checkpoint PATH   directory for durable network-policy state (required)
+--cleanup-only      retire completed recovery data without applying a policy
 EOF
 }
 
@@ -136,6 +138,10 @@ while (($#)); do
       [[ $# -ge 2 ]] || die '--checkpoint requires a value'
       checkpoint_dir=$2
       shift 2
+      ;;
+    --cleanup-only)
+      cleanup_only=true
+      shift
       ;;
     -h|--help)
       usage
@@ -299,10 +305,10 @@ if [[ "$removing" == true && ! -e "$checkpoint_dir" ]]; then
   printf 'NETWORK_POLICY_NOOP\n'
   exit 0
 fi
-if [[ -n "$adapter_command" ]]; then
+if [[ "$cleanup_only" != true && -n "$adapter_command" ]]; then
   validate_command CI_FLEET_DOCKER_NETWORK_POLICY_ADAPTER "$adapter_command"
   [[ -z "$controller_checkpoint" ]] || validate_trusted_path CI_FLEET_POLICY_CHECKPOINT "$controller_checkpoint" checkpoint
-else
+elif [[ "$cleanup_only" != true ]]; then
   validate_command CI_FLEET_DOCKER_DRAIN_COMMAND "$drain_command"
   validate_command CI_FLEET_DOCKER_RESTART_COMMAND "$restart_command"
   validate_command CI_FLEET_CONTROLLER_RESUME_COMMAND "$resume_command"
@@ -337,7 +343,7 @@ fi
 # holding its lock. Rollback must not validate against the rejected candidate.
 prior_env=$work_dir/prior-ci-fleet.env
 installed_env=${CI_FLEET_ROOT_PREFIX:-}/etc/ci-fleet/ci-fleet.env
-if [[ -e "$installed_env" || -z "$adapter_command" ]]; then
+if [[ "$cleanup_only" != true && ( -e "$installed_env" || -z "$adapter_command" ) ]]; then
   validate_trusted_path 'installed rendered env' "$installed_env" regular
   [[ -r "$installed_env" ]] || die "installed rendered env must be readable: $installed_env"
   install -m 0600 -- "$installed_env" "$prior_env"
@@ -370,7 +376,8 @@ resume_after_failed_drain() {
     complete_first_apply_rollback || resume_failed=1
   fi
   if ((resume_failed == 0 && health_failed == 0)) && [[ "$removal_checkpoint_started" == true ]]; then
-    restored_generation=$(file_generation "$daemon_config") || resume_failed=1
+    restored_generation=$(daemon_policy_matches "$managed_daemon" "$bip_managed_before") || resume_failed=1
+    [[ -n "$restored_generation" ]] || resume_failed=1
     ((resume_failed != 0)) || set_verified_generation "$restored_generation" || resume_failed=1
   fi
   if ((resume_failed == 0 && health_failed == 0)) && [[ "$apply_checkpoint_started" == true ]]; then
@@ -501,10 +508,14 @@ PY
 }
 
 file_generation() {
-  python3 - "$1" <<'PY'
-import hashlib, sys
+  python3 - "$1" "$2" 2>/dev/null <<'PY'
+import hashlib, json, sys
 with open(sys.argv[1], "rb") as handle:
-    print(hashlib.file_digest(handle, "sha256").hexdigest())
+    data = handle.read()
+with open(sys.argv[2], encoding="utf-8") as staged:
+    if json.loads(data) != json.load(staged):
+        raise SystemExit(1)
+print(hashlib.sha256(data).hexdigest())
 PY
 }
 
@@ -546,8 +557,9 @@ PY
 daemon_policy_matches() {
   local expected=$1 verify_bip=${2:-false}
   python3 - "$daemon_config" "$expected" "$verify_bip" 2>/dev/null <<'PY'
-import json, os, sys
-current = json.load(open(sys.argv[1], encoding="utf-8")) if os.path.exists(sys.argv[1]) else {}
+import hashlib, json, os, sys
+data = open(sys.argv[1], "rb").read() if os.path.exists(sys.argv[1]) else None
+current = json.loads(data) if data is not None else {}
 expected = json.load(open(sys.argv[2], encoding="utf-8")) if os.path.exists(sys.argv[2]) else {}
 missing = object()
 keys = ["default-address-pools"]
@@ -557,6 +569,8 @@ if not isinstance(current, dict) or not isinstance(expected, dict) or any(
     current.get(key, missing) != expected.get(key, missing) for key in keys
 ):
     raise SystemExit(1)
+if data is not None:
+    print(hashlib.sha256(data).hexdigest())
 PY
 }
 
@@ -719,7 +733,8 @@ try:
     finally:
         os.close(directory_fd)
 finally:
-    if os.path.exists(backup):
+    # Removal retires its backup with the snapshots after disarming rollback.
+    if (not expected_path or os.path.exists(path)) and os.path.exists(backup):
         os.unlink(backup)
 PY
 }
@@ -812,7 +827,14 @@ import os, shutil, stat, sys
 
 parent, owner = sys.argv[1], int(sys.argv[2])
 recoveries = []
+backups = []
 for entry in os.scandir(parent):
+    if entry.name.startswith(".docker-network-policy.clear."):
+        metadata = entry.stat(follow_symlinks=False)
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_uid != owner or stat.S_IMODE(metadata.st_mode) != 0o600:
+            raise SystemExit(1)
+        backups.append(entry.path)
+        continue
     if not entry.name.startswith(("recovery.", ".recovery.")):
         continue
     recoveries.append(entry.path)
@@ -828,6 +850,8 @@ for entry in os.scandir(parent):
             raise SystemExit(1)
 for recovery in recoveries:
     shutil.rmtree(recovery)
+for backup in backups:
+    os.unlink(backup)
 parent_fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY)
 try:
     os.fsync(parent_fd)
@@ -863,6 +887,34 @@ for entry in entries.values():
         raise SystemExit(1)
 print(f"{recovery.path}|{'true' if 'daemon.json.before' in entries else 'false'}")
 PY
+}
+
+transaction_recovery_is_current() {
+  local recovery
+  checkpoint_path_is_pinned && recovery=$(authoritative_recovery) &&
+    [[ "${recovery%|*}" == "$transaction_recovery" ]]
+}
+
+report_failed_rollback() {
+  local failure=$1 status=$2
+  rm -rf "$work_dir"
+  if transaction_recovery_is_current; then
+    printf 'ERROR: %s; rollback verification failed; recovery data retained at %s\n' "$failure" "$transaction_recovery" >&2
+  else
+    printf 'ERROR: %s; rollback verification failed; no valid recovery directory found\n' "$failure" >&2
+  fi
+  write_transaction_result rollback_unverified
+  if transaction_result_enabled; then exit 21; fi
+  exit "$status"
+}
+
+finish_interrupted_first_apply() {
+  # Runtime rollback already passed. A cleanup failure must not repeat it.
+  trap '' INT TERM
+  trap 'rm -rf "$work_dir"' EXIT
+  complete_first_apply_rollback || die 'failed to complete interrupted first-apply rollback'
+  printf 'NETWORK_POLICY_REMOVED\n'
+  exit 0
 }
 
 # Retire states whose recovery can no longer be consumed before any fast path.
@@ -908,12 +960,21 @@ else:
 PY
   ) || die 'network-policy checkpoint state is invalid'
 fi
+if [[ "$cleanup_only" == true ]]; then
+  if [[ "$removing" == true ]]; then
+    [[ "$checkpoint_phase" == absent || "$checkpoint_phase" == rollback-complete ]] ||
+      die 'cleanup requires an absent or completed network-policy marker'
+  else
+    [[ "$checkpoint_phase" == verified ]] || die 'cleanup requires a verified network-policy marker'
+  fi
+fi
 if [[ "$checkpoint_phase" == absent || "$checkpoint_phase" == rollback-complete ]]; then
   clear_recovery_artifacts || die 'failed to clear obsolete network-policy recovery data'
 fi
 if [[ "$checkpoint_phase" == rollback-complete ]]; then
   clear_managed_marker || die 'failed to clear completed network-policy marker'
 fi
+if [[ "$cleanup_only" == true && "$removing" == true ]]; then exit 0; fi
 if [[ "$removing" == true && ! -e "$state_file" ]]; then
   printf 'NETWORK_POLICY_NOOP\n'
   exit 0
@@ -1034,11 +1095,7 @@ PY
     controller_resumed=true
     run_primitive resume --env "$env_file" || die 'controller resume command failed while recovering interrupted network-policy apply'
     run_health "$env_file" || die 'health check failed while recovering interrupted network-policy apply'
-    complete_first_apply_rollback || die 'failed to complete interrupted network-policy rollback'
-    trap - EXIT INT TERM
-    rm -rf "$work_dir"
-    printf 'NETWORK_POLICY_REMOVED\n'
-    exit 0
+    finish_interrupted_first_apply
   fi
   if [[ "$prior_present" == false && -z "$prior_verified_generation" && "$has_verified_generation" == true && ! -e "$daemon_config" && ! -L "$daemon_config" && "$removal_pending" == true ]]; then
     absent_removal_recovery=true
@@ -1141,8 +1198,6 @@ PY
     }
   fi
 
-  prior_verified_generation=$(file_generation "$managed_daemon") || { rm -rf "$work_dir"; die 'failed to identify managed daemon.json generation'; }
-
   if [[ "$bip_managed_before" == true ]] && python3 - "$managed_daemon" <<'PY'
 import json, sys
 raise SystemExit("fixed-cidr" not in json.load(open(sys.argv[1], encoding="utf-8")))
@@ -1169,7 +1224,7 @@ PY
   removal_failure='network-policy removal interrupted'
   # shellcheck disable=SC2317,SC2329 # invoked indirectly by the EXIT trap below
   rollback_removal() {
-    local failed=0 rollback_daemon=$work_dir/daemon.json.rollback rollback_expected=$work_dir/daemon.json.rollback-expected
+    local failed=0 restored_generation rollback_daemon=$work_dir/daemon.json.rollback rollback_expected=$work_dir/daemon.json.rollback-expected
     if [[ "$controller_resumed" == true ]]; then
       run_primitive rollback-drain || failed=1
     fi
@@ -1221,10 +1276,11 @@ PY
       run_health "$prior_env" || failed=1
     fi
     if ((failed == 0)); then
-      daemon_policy_matches "$managed_daemon" "$bip_managed_before" || failed=1
+      restored_generation=$(daemon_policy_matches "$managed_daemon" "$bip_managed_before") || failed=1
     fi
     if ((failed == 0)) && [[ "$cancelling_first_apply" != true ]]; then
-      set_verified_generation "$prior_verified_generation" || failed=1
+      [[ -n "$restored_generation" ]] || return 1
+      set_verified_generation "$restored_generation" || failed=1
     fi
     return "$failed"
   }
@@ -1241,20 +1297,7 @@ PY
       write_transaction_result rollback_verified
       if transaction_result_enabled; then result=20; fi
     else
-      if [[ -n "$transaction_recovery" ]]; then
-        recovery_path=$transaction_recovery
-      else
-        recovery_path=$(persist_recovery "$managed_snapshot" "$prior_env") || {
-          printf 'ERROR: %s; rollback verification failed; failed to persist recovery data\n' "$removal_failure" >&2
-          write_transaction_result rollback_unverified
-          if transaction_result_enabled; then exit 21; fi
-          exit "$status"
-        }
-      fi
-      rm -rf "$work_dir"
-      printf 'ERROR: %s; rollback verification failed; recovery data retained at %s\n' "$removal_failure" "$recovery_path" >&2
-      write_transaction_result rollback_unverified
-      if transaction_result_enabled; then result=21; fi
+      report_failed_rollback "$removal_failure" "$status"
     fi
     exit "$result"
   }
@@ -1295,17 +1338,14 @@ PY
   # unlink so failure still rolls back and success cannot leave a stale marker.
   trap '' INT TERM
   checkpoint_path_is_pinned || { removal_failure='checkpoint directory changed during network-policy removal'; exit 2; }
-  daemon_policy_matches "$removal_daemon" "$bip_managed_before" || { removal_failure='daemon.json changed after network-policy removal verification'; exit 2; }
+  daemon_policy_matches "$removal_daemon" "$bip_managed_before" >/dev/null || { removal_failure='daemon.json changed after network-policy removal verification'; exit 2; }
   if [[ "$cancelling_first_apply" == true ]]; then
-    trap - EXIT
-    complete_first_apply_rollback || { removal_failure='failed to complete interrupted first-apply rollback'; exit 2; }
-  else
-    set_verified_generation "" rollback-complete || { removal_failure='failed to commit network-policy removal'; exit 2; }
-    clear_recovery_artifacts || { removal_failure='failed to clear obsolete network-policy recovery data'; exit 2; }
-    clear_managed_marker "$removal_daemon" "$bip_managed_before" || { removal_failure='failed to clear network-policy managed marker'; exit 2; }
+    finish_interrupted_first_apply
   fi
-  trap - EXIT INT TERM
-  rm -rf "$work_dir"
+  transaction_recovery_is_current || { removal_failure='failed to clear obsolete network-policy recovery data'; exit 2; }
+  clear_managed_marker "$removal_daemon" "$bip_managed_before" || { removal_failure='failed to clear network-policy managed marker'; exit 2; }
+  trap 'rm -rf "$work_dir"' EXIT
+  clear_recovery_artifacts || die 'failed to clear obsolete network-policy recovery data'
   printf 'NETWORK_POLICY_REMOVED\n'
   exit 0
 fi
@@ -1458,18 +1498,24 @@ PY
   ) || { rm -rf "$work_dir"; die 'network-policy checkpoint state is invalid'; }
   IFS='|' read -r prior_verified_generation checkpoint_prior_present checkpoint_prior_mode apply_phase bip_managed_before bip_adoption_pending_before <<<"$apply_checkpoint_state"
   managed_before=true
-  [[ "$checkpoint_phase" != verified ]] || clear_recovery_artifacts || { rm -rf "$work_dir"; die 'failed to clear obsolete network-policy recovery data'; }
 fi
 
+current_generation=
+if [[ -f "$daemon_config" ]]; then
+  current_generation=$(file_generation "$daemon_config" "$staging_daemon") || current_generation=
+fi
+if [[ "$cleanup_only" == true ]]; then
+  [[ -n "$current_generation" && "$current_generation" == "$prior_verified_generation" &&
+     "$bip_managed_before" == "$desired_bip_configured" ]] || die 'cleanup requires a matching verified network policy'
+fi
+if [[ "$checkpoint_phase" == verified ]]; then
+  clear_recovery_artifacts || die 'failed to clear obsolete network-policy recovery data'
+fi
+if [[ "$cleanup_only" == true ]]; then exit 0; fi
+
 daemon_matches=false
-if [[ -f "$daemon_config" ]] && python3 - "$daemon_config" "$staging_daemon" 2>/dev/null <<'PY'
-import json, sys
-with open(sys.argv[1], encoding="utf-8") as current, open(sys.argv[2], encoding="utf-8") as staged:
-    raise SystemExit(json.load(current) != json.load(staged))
-PY
-then
+if [[ -n "$current_generation" ]]; then
   daemon_matches=true
-  current_generation=$(file_generation "$daemon_config") || { rm -rf "$work_dir"; die 'failed to identify daemon.json generation'; }
   if [[ -n "$prior_verified_generation" && "$current_generation" == "$prior_verified_generation" ]] &&
     python3 - "$env_file" "$prior_env" "$repo_root/scripts" <<'PY'
 import sys
@@ -1490,7 +1536,6 @@ fields = {
 raise SystemExit(any(candidate.get(name) != installed.get(name) for name in fields))
 PY
   then
-    clear_recovery_artifacts || { rm -rf "$work_dir"; die 'failed to clear obsolete network-policy recovery data'; }
     rm -rf "$work_dir"
     printf 'NETWORK_POLICY_NO_CHANGE\n'
     exit 0
@@ -1674,7 +1719,7 @@ PY
 fi
 
 rollback_daemon() {
-  local failed=0
+  local failed=0 restored_generation
   if [[ "$controller_resumed" == true ]]; then
     run_primitive rollback-drain || failed=1
   fi
@@ -1694,11 +1739,11 @@ rollback_daemon() {
     run_health "$prior_env" || failed=1
   fi
   if ((failed == 0)); then
-    daemon_policy_matches "$rollback_source" "$touch_bip" || failed=1
+    restored_generation=$(daemon_policy_matches "$rollback_source" "$touch_bip") || failed=1
   fi
   if [[ "$managed_before" == true && "$apply_phase" != first-apply-pending && "$failed" == 0 ]]; then
-    restored_generation=$(file_generation "$daemon_config") || failed=1
-    ((failed != 0)) || set_verified_generation "$restored_generation" rollback-reapply || failed=1
+    [[ -n "$restored_generation" ]] || return 1
+    set_verified_generation "$restored_generation" rollback-reapply || failed=1
   fi
   return "$failed"
 }
@@ -1722,22 +1767,7 @@ rollback_on_exit() {
     write_transaction_result rollback_verified
     if transaction_result_enabled; then result=20; fi
   else
-    if [[ -n "$transaction_recovery" ]]; then
-      recovery_path=$transaction_recovery
-    else
-      recovery_daemon=
-      [[ "$snapshot_present" != true ]] || recovery_daemon=$backup_dir/$backup_name
-      recovery_path=$(persist_recovery "$recovery_daemon" "$prior_env") || {
-        printf 'ERROR: %s; rollback verification failed; failed to persist recovery data\n' "$transaction_failure" >&2
-        write_transaction_result rollback_unverified
-        if transaction_result_enabled; then exit 21; fi
-        exit "$status"
-      }
-    fi
-    rm -rf "$work_dir"
-    printf 'ERROR: %s; rollback verification failed; recovery data retained at %s\n' "$transaction_failure" "$recovery_path" >&2
-    write_transaction_result rollback_unverified
-    if transaction_result_enabled; then result=21; fi
+    report_failed_rollback "$transaction_failure" "$status"
   fi
   exit "$result"
 }
@@ -1793,8 +1823,8 @@ if ! run_health "$env_file"; then
   fail_after_apply "health check failed after network-policy restart"
 fi
 
-daemon_policy_matches "$staging_daemon" "$touch_bip" || fail_after_apply "daemon.json changed after network-policy verification"
-verified_generation=$(file_generation "$daemon_config") || fail_after_apply "failed to identify verified daemon.json generation"
+verified_generation=$(daemon_policy_matches "$staging_daemon" "$touch_bip") || fail_after_apply "daemon.json changed after network-policy verification"
+[[ -n "$verified_generation" ]] || fail_after_apply "failed to identify verified daemon.json generation"
 verified_action=
 if [[ "$bip_managed_before" == true && "$desired_bip_configured" != true ]]; then
   verified_action=release-bip

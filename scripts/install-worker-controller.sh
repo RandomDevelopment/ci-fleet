@@ -177,15 +177,29 @@ optional_unit_names=(
   ci-fleet-reconcile.service ci-fleet-reconcile.timer
 )
 
-prepared_image_tags=()
+declare -A prepared_image_tags=() pending_image_manifests=()
 temporary=$(mktemp -d)
 cleanup_temporary() {
-  local path image
-  for image in "${prepared_image_tags[@]}"; do docker image rm "$image" >/dev/null 2>&1 || true; done
-  rm -rf "$temporary"
-  for path in "${staging_paths[@]}"; do
-    [[ -z "$path" ]] || rm -rf -- "$path"
+  local path image manifest remaining failed=false
+  local -a image_command=(timeout --kill-after=5 60 docker image)
+  for manifest in "${!pending_image_manifests[@]}"; do
+    [[ ! -s $manifest ]] || record_prepared_image_tags "$manifest" || failed=true
   done
+  for image in "${!prepared_image_tags[@]}"; do
+    if ! remaining=$("${image_command[@]}" ls --quiet --no-trunc "$image" 2>/dev/null); then
+      failed=true
+    elif [[ -n $remaining && $remaining != "${prepared_image_tags[$image]}" ]]; then
+      failed=true
+    elif [[ -n $remaining ]]; then
+      "${image_command[@]}" rm "$image" >/dev/null 2>&1 || failed=true
+      if ! remaining=$("${image_command[@]}" ls --quiet "$image" 2>/dev/null) || [[ -n $remaining ]]; then failed=true; fi
+    fi
+  done
+  rm -rf "$temporary" || failed=true
+  for path in "${staging_paths[@]}"; do
+    [[ -z "$path" ]] || rm -rf -- "$path" || failed=true
+  done
+  if $failed; then printf 'WARNING: installer cleanup incomplete\n' >&2; fi
 }
 trap cleanup_temporary EXIT
 
@@ -608,17 +622,33 @@ sync_observer() {
   observer_action enable "$1" "$2" || note 'OBSERVER_RECONCILIATION_PENDING'
 }
 
+record_prepared_image_tags() {
+  local manifest=$1 environment=${pending_image_manifests[$1]} field=IMAGE_DIGEST
+  local runner runner_image_id controller controller_image_id build_id
+  local -a tags=() mappings=()
+  [[ -f $manifest && ! -L $manifest ]] || return 1
+  mapfile -t tags <"$manifest" || return 1
+  if grep -Eq '^CI_FLEET_(RUNNER|CONTROLLER)_RUNTIME_IMAGE_ID=' "$environment"; then field=RUNTIME_IMAGE_ID; fi
+  mapfile -t mappings < <(managed_image_mappings "$environment" "$field")
+  [[ ${#tags[@]} == 2 && ${#mappings[@]} == 2 ]] || return 1
+  read -r controller controller_image_id <<<"${mappings[0]}"
+  read -r runner runner_image_id <<<"${mappings[1]}"
+  build_id=${tags[0]##*-staged-}
+  [[ $build_id =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ &&
+     ${tags[0]} == "$runner-staged-$build_id" && ${tags[1]} == "$controller-staged-$build_id" &&
+     $runner_image_id =~ ^sha256:[0-9a-f]{64}$ && $controller_image_id =~ ^sha256:[0-9a-f]{64}$ ]] || return 1
+  prepared_image_tags["${tags[0]}"]=$runner_image_id
+  prepared_image_tags["${tags[1]}"]=$controller_image_id
+  unset 'pending_image_manifests[$manifest]'
+}
+
 build_managed_images() {
-  local release=$1 environment=$2 manifest runner controller
-  local -a tags=()
-  manifest=$(mktemp "$temporary/prepared-image-tags.XXXXXX")
+  local release=$1 environment=$2 manifest
+  manifest=$(mktemp "$temporary/prepared-image-tags.XXXXXX") || return 1
+  # TERM can run after the helper publishes the pair but before Bash resumes here.
+  pending_image_manifests["$manifest"]=$environment
   bash "$release/scripts/build-managed-images.sh" "$release" "$environment" "$manifest" "$(image_metadata_path "$environment")" || return 1
-  mapfile -t tags <"$manifest"
-  runner=$(awk -F= '$1 == "CI_FLEET_RUNNER_IMAGE" {print $2}' "$environment")
-  controller=$(awk -F= '$1 == "CI_FLEET_CONTROLLER_IMAGE" {print $2}' "$environment")
-  [[ ${#tags[@]} == 2 && ${tags[0]} == "$runner"-staged-* && ${tags[1]} == "$controller"-staged-* ]] || return 1
-  prepared_image_tags+=("${tags[@]}")
-  return 0
+  record_prepared_image_tags "$manifest"
 }
 
 controller_status() {
@@ -1167,33 +1197,43 @@ except (OSError, ValueError, TypeError, json.JSONDecodeError):
 PY
 }
 
+network_policy_cleanup_pending() {
+  local entry
+  for entry in "$network_policy_checkpoint"/{recovery.,.recovery.,.docker-network-policy.clear.}*; do
+    if [[ -e "$entry" || -L "$entry" ]]; then return 0; fi
+  done
+  # A completed first-apply rollback may have retired its snapshots already.
+  [[ -f "$network_policy_checkpoint/docker-network-policy.json" ]] &&
+    ! grep -q '^CI_FLEET_DOCKER_DEFAULT_ADDRESS_POOL_COUNT=' "$candidate_env"
+}
+
 docker_network_policy_matches() {
   local expected_owner=0
   [[ "$testing" != 1 ]] || expected_owner=$(id -u)
+  if [[ "$mode" == check ]] && network_policy_cleanup_pending; then return 1; fi
   if [[ ! -e "$network_policy_checkpoint/docker-network-policy.json" && ! -L "$network_policy_checkpoint/docker-network-policy.json" ]] \
     && ! grep -q '^CI_FLEET_DOCKER_DEFAULT_ADDRESS_POOL_COUNT=' "$candidate_env"; then
     return 0
   fi
   docker_daemon_config_trusted || return 1
-  python3 - "$candidate_env" "$docker_daemon_config" "$network_policy_checkpoint/docker-network-policy.json" "$repo_root/scripts" "$expected_owner" "$network_policy_checkpoint" "$root_prefix" <<'PY'
+  python3 - "$candidate_env" "$docker_daemon_config" "$network_policy_checkpoint/docker-network-policy.json" "$repo_root/scripts" "$expected_owner" "$network_policy_checkpoint" "$root_prefix" "${1:-match}" <<'PY'
 import hashlib
 import json
 import os
-import re
 import stat
 import sys
 from pathlib import Path
 
-environment, daemon_path, marker_path, scripts_path, expected_owner, checkpoint_dir, root_prefix = sys.argv[1:]
+environment, daemon_path, marker_path, scripts_path, expected_owner, checkpoint_dir, root_prefix, purpose = sys.argv[1:]
 sys.path.insert(0, scripts_path)
-from desired_state import parse_env, render_docker_daemon_config, validate_ipv4_interface_cidr, validate_docker_address_pools
+from desired_state import parse_env, render_docker_daemon_config, validate_completed_network_checkpoint
 
 values = parse_env(Path(environment), allow_unknown=True)
 managed = "CI_FLEET_DOCKER_DEFAULT_ADDRESS_POOL_COUNT" in values
 marker_exists = os.path.lexists(marker_path)
-if not managed:
+if not managed and purpose != "cleanup":
     raise SystemExit(1 if marker_exists else 0)
-if not marker_exists or not os.path.exists(daemon_path):
+if not marker_exists or (managed and not os.path.exists(daemon_path)):
     raise SystemExit(1)
 try:
     anchor = os.path.realpath(root_prefix) if root_prefix else "/"
@@ -1224,67 +1264,30 @@ try:
             break
         current = os.path.dirname(current)
     marker_meta = os.lstat(marker_path)
-    daemon_meta = os.lstat(daemon_path)
     if (
         not stat.S_ISREG(marker_meta.st_mode)
         or stat.S_ISLNK(marker_meta.st_mode)
         or marker_meta.st_uid != int(expected_owner)
         or stat.S_IMODE(marker_meta.st_mode) != 0o600
-        or not stat.S_ISREG(daemon_meta.st_mode)
-        or stat.S_ISLNK(daemon_meta.st_mode)
     ):
         raise ValueError
     marker = json.load(open(marker_path, encoding="utf-8"))
+    validate_completed_network_checkpoint(marker)
+    if not managed:
+        raise SystemExit(0 if marker.get("phase") == "rollback-complete" else 1)
+    daemon_meta = os.lstat(daemon_path)
+    if not stat.S_ISREG(daemon_meta.st_mode) or stat.S_ISLNK(daemon_meta.st_mode):
+        raise ValueError
     daemon_bytes = Path(daemon_path).read_bytes()
     daemon = json.loads(daemon_bytes)
     desired = render_docker_daemon_config(values)
-    required = {
-        "managed",
-        "prior_default_address_pools",
-        "prior_default_address_pools_present",
-        "prior_mode",
-        "prior_present",
-        "verified_generation",
-    }
-    bip = {"bip_managed", "prior_bip", "prior_bip_present"}
     desired_bip = "bip" in desired
-    marker_bip = bip <= set(marker) if isinstance(marker, dict) else False
     if (
-        not isinstance(marker, dict)
-        or set(marker) != required | (bip if marker_bip else set())
-        or marker["managed"] is not True
-        or marker_bip != desired_bip
-    ):
-        raise ValueError
-    if marker_bip:
-        if marker["bip_managed"] is not True or not isinstance(marker["prior_bip_present"], bool):
-            raise ValueError
-        if marker["prior_bip_present"]:
-            validate_ipv4_interface_cidr(marker["prior_bip"], path="checkpoint prior bip")
-        elif marker["prior_bip"] is not None:
-            raise ValueError
-    if not isinstance(marker["prior_present"], bool) or not isinstance(marker["prior_default_address_pools_present"], bool):
-        raise ValueError
-    if marker["prior_default_address_pools_present"]:
-        if not marker["prior_present"]:
-            raise ValueError
-        validate_docker_address_pools(marker["prior_default_address_pools"], path="checkpoint prior default address pools")
-    elif marker["prior_default_address_pools"] is not None:
-        raise ValueError
-    mode = marker["prior_mode"]
-    if marker["prior_present"]:
-        if not isinstance(mode, str) or not re.fullmatch(r"[0-7]{3,4}", mode):
-            raise ValueError
-    elif mode is not None:
-        raise ValueError
-    generation = marker["verified_generation"]
-    if (
-        not isinstance(generation, str)
-        or not re.fullmatch(r"[0-9a-f]{64}", generation)
+        desired_bip != ("bip_managed" in marker)
         or not isinstance(daemon, dict)
         or daemon.get("default-address-pools") != desired.get("default-address-pools")
         or (desired_bip and daemon.get("bip") != desired["bip"])
-        or hashlib.sha256(daemon_bytes).hexdigest() != generation
+        or hashlib.sha256(daemon_bytes).hexdigest() != marker.get("verified_generation")
     ):
         raise ValueError
 except (OSError, ValueError, TypeError, json.JSONDecodeError):
@@ -1649,22 +1652,24 @@ repair_pending_checkpoint_authority() {
 }
 
 pending_policy_checkpoint() {
-  local expected_owner=0
+  local expected_owner=0 status=0
   [[ "$testing" != 1 ]] || expected_owner=$(id -u)
-  python3 - "$network_policy_checkpoint" "$checkpoints_dir" "$expected_owner" <<'PY'
+  python3 - "$network_policy_checkpoint" "$checkpoints_dir" "$expected_owner" "$repo_root/scripts" <<'PY' || status=$?
 import json
 import os
 import stat
 import sys
 
+sys.path.insert(0, sys.argv[4])
+from desired_state import validate_completed_network_checkpoint
+
 policy_dir, checkpoints_dir, expected_owner = sys.argv[1], sys.argv[2], int(sys.argv[3])
 marker_path = os.path.join(policy_dir, "docker-network-policy.json")
-if not os.path.lexists(marker_path):
-    raise SystemExit(1)
 try:
     marker_meta = os.lstat(marker_path)
-    marker = json.load(open(marker_path, encoding="utf-8"))
-except (OSError, ValueError, TypeError, json.JSONDecodeError):
+except FileNotFoundError:
+    raise SystemExit(3)
+except OSError:
     raise SystemExit(2)
 if (
     not stat.S_ISREG(marker_meta.st_mode)
@@ -1673,8 +1678,21 @@ if (
     or stat.S_IMODE(marker_meta.st_mode) != 0o600
 ):
     raise SystemExit(2)
-if marker.get("phase") not in {"first-apply-pending", "reapply-pending", "removal-pending"}:
-    raise SystemExit(1)
+try:
+    with open(marker_path, encoding="utf-8") as handle:
+        marker = json.load(handle)
+except (OSError, ValueError, RecursionError):
+    raise SystemExit(2)
+if not isinstance(marker, dict):
+    raise SystemExit(2)
+if "phase" not in marker or marker["phase"] == "rollback-complete":
+    try:
+        validate_completed_network_checkpoint(marker)
+    except (TypeError, ValueError):
+        raise SystemExit(2)
+    raise SystemExit(3)
+if marker["phase"] not in ("first-apply-pending", "reapply-pending", "removal-pending"):
+    raise SystemExit(2)
 try:
     recoveries = [entry for entry in os.scandir(policy_dir) if entry.name.startswith("recovery.")]
     if len(recoveries) != 1:
@@ -1726,6 +1744,21 @@ except (OSError, ValueError):
     raise SystemExit(2)
 print(target)
 PY
+  # Only a known absent or completed checkpoint permits a new build.
+  case $status in
+    0) return 0 ;;
+    3) return 1 ;;
+    *) return 2 ;;
+  esac
+}
+
+timer_activation_state() {
+  local enabled active
+  enabled=$(systemctl show --property=UnitFileState --value "$1") || return 1
+  active=$(systemctl show --property=ActiveState --value "$1") || return 1
+  [[ "$enabled" == enabled || "$enabled" == disabled ]] || return 1
+  [[ "$active" == active || "$active" == inactive ]] || return 1
+  printf '%s:%s\n' "$enabled" "$active"
 }
 
 make_checkpoint() {
@@ -1838,10 +1871,12 @@ make_checkpoint() {
   done
   : >"$checkpoint_dir/enabled-timers"
   : >"$checkpoint_dir/active-timers"
+  local timer_state
   for timer in "${timer_names[@]}" ci-fleet-capacity.timer "${optional_unit_names[@]}"; do
-    [[ "$timer" == *.timer ]] || continue
-    if systemctl is-enabled --quiet "$timer" 2>/dev/null; then printf '%s\n' "$timer" >>"$checkpoint_dir/enabled-timers"; fi
-    if systemctl is-active --quiet "$timer" 2>/dev/null; then printf '%s\n' "$timer" >>"$checkpoint_dir/active-timers"; fi
+    [[ "$timer" == *.timer && -f "$checkpoint_dir/systemd/$timer" ]] || continue
+    timer_state=$(timer_activation_state "$timer") || die "could not capture timer state for $timer"
+    if [[ "$timer_state" == enabled:* ]]; then printf '%s\n' "$timer" >>"$checkpoint_dir/enabled-timers"; fi
+    if [[ "$timer_state" == *:active ]]; then printf '%s\n' "$timer" >>"$checkpoint_dir/active-timers"; fi
   done
   chmod 0600 "$checkpoint_dir/enabled-timers" "$checkpoint_dir/active-timers"
   : >"$checkpoint_dir/.complete"
@@ -2142,6 +2177,8 @@ PY
 
 restore_systemd_snapshot() {
   local unit timer staged_units reconcile_state restore_unit executing=false failed=0
+  local enabled active observed
+  [[ -f "$checkpoint_dir/enabled-timers" && -f "$checkpoint_dir/active-timers" ]] || return 1
   install -d -m 0755 "$systemd_dir" || return 1
   staged_units=$(mktemp -d "$systemd_dir/.ci-fleet-restore.XXXXXX") || return 1
   staging_paths+=("$staged_units")
@@ -2177,21 +2214,44 @@ restore_systemd_snapshot() {
     elif [[ -f "$staged_units/$unit" ]]; then
       mv -Tf "$staged_units/$unit" "$systemd_dir/$unit" || return 1
     else
+      if [[ "$unit" == *.timer && "$unit" != ci-fleet-capacity.timer && -f "$systemd_dir/$unit" ]]; then
+        systemctl disable --no-reload "$unit" >/dev/null || return 1
+        systemctl stop "$unit" || return 1
+      fi
       rm -f "$systemd_dir/$unit" || return 1
     fi
   done
   # Reload only the complete restored set, with the executing service still present.
   systemctl daemon-reload || return 1
-  for timer in "${timer_names[@]}" ci-fleet-capacity.timer; do
-    if grep -Fxq "$timer" "$checkpoint_dir/enabled-timers"; then systemctl enable "$timer" >/dev/null || failed=1; else systemctl disable "$timer" >/dev/null 2>&1 || true; fi
-    if grep -Fxq "$timer" "$checkpoint_dir/active-timers"; then systemctl start "$timer" || failed=1; else systemctl stop "$timer" >/dev/null 2>&1 || true; fi
-  done
-  local opt_name
-  for opt_name in "${optional_unit_names[@]}"; do
-    case "$opt_name" in *.timer)
-      if grep -Fxq "$opt_name" "$checkpoint_dir/enabled-timers"; then systemctl enable "$opt_name" >/dev/null || failed=1; else systemctl disable "$opt_name" >/dev/null 2>&1 || true; fi
-      if grep -Fxq "$opt_name" "$checkpoint_dir/active-timers"; then systemctl start "$opt_name" || failed=1; else systemctl stop "$opt_name" >/dev/null 2>&1 || true; fi
-    ;; esac
+  for timer in "${timer_names[@]}" ci-fleet-capacity.timer "${optional_unit_names[@]}"; do
+    [[ "$timer" == *.timer ]] || continue
+    enabled=disabled active=inactive
+    if grep -Fxq "$timer" "$checkpoint_dir/enabled-timers"; then
+      enabled=enabled
+    elif [[ $? != 1 ]]; then return 1; fi
+    if grep -Fxq "$timer" "$checkpoint_dir/active-timers"; then
+      active=active
+    elif [[ $? != 1 ]]; then return 1; fi
+    if [[ ! -f "$checkpoint_dir/systemd/$timer" ]]; then
+      [[ "$enabled" == disabled && "$active" == inactive ]] || failed=1
+      observed=$(systemctl show --property=LoadState --value "$timer") || failed=1
+      [[ "$observed" == not-found ]] || failed=1
+      observed=$(systemctl show --property=ActiveState --value "$timer") || failed=1
+      [[ "$observed" == inactive ]] || failed=1
+    else
+      if [[ "$enabled" == enabled ]]; then
+        systemctl enable "$timer" >/dev/null || failed=1
+      else
+        systemctl disable "$timer" >/dev/null || failed=1
+      fi
+      if [[ "$active" == active ]]; then
+        systemctl start "$timer" || failed=1
+      else
+        systemctl stop "$timer" || failed=1
+      fi
+      observed=$(timer_activation_state "$timer") || failed=1
+      [[ "$observed" == "$enabled:$active" ]] || failed=1
+    fi
   done
   return "$failed"
 }
@@ -2966,6 +3026,15 @@ perform_converge() {
       && ! grep -Fxq "CI_FLEET_ENGINE_REF=$engine_ref" "$rendered_env"; then
     observer_action check "$candidate_env" "$release_dir" || die 'apply observer disablement before changing the engine'
   fi
+  if [[ -d "${network_policy_checkpoint:-}" ]] && network_policy_cleanup_pending && docker_network_policy_matches cleanup; then
+    # Retire completed transactions before counting drift so other changes still reach activation.
+    policy_env=$(mktemp "$state_root/.policy-candidate-env.XXXXXX")
+    staging_paths+=("$policy_env")
+    install -m 0600 "$candidate_env" "$policy_env"
+    CI_FLEET_DOCKER_DAEMON_CONFIG=$docker_daemon_config CI_FLEET_INSTALLER_LOCK=$lock_file \
+      "$repo_root/scripts/apply-docker-network-policy.sh" --cleanup-only --env "$policy_env" \
+        --checkpoint "$network_policy_checkpoint" || die 'failed to clean up completed network-policy transaction'
+  fi
   drift_count
   count=$DRIFT_COUNT
   if ((count == 0)); then
@@ -3053,6 +3122,7 @@ perform_converge() {
       note "ROLLBACK_RESTORED checkpoint=$checkpoint_dir"
       return 20
     fi
+    if ((policy_status == 21)); then return 21; fi
     if docker_network_policy_matches; then
       write_transaction_result applied
       return "$policy_status"
