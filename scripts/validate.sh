@@ -27,13 +27,20 @@ validation_command python-compile python3 -m py_compile \
   scripts/test_validation_tasks.py \
   scripts/fixture_manifest.py \
   scripts/test_fixture_manifest.py \
+  scripts/check_artifact_export.py \
   scripts/test_validation_images.py \
   scripts/test_configuration_bundle.py \
   scripts/configuration_bundle.py \
   .github/actions/plan/plan.py \
   .github/actions/plan/compare.py \
   .github/actions/plan/test_plan.py \
+  scripts/test_project_workflow.py \
+  scripts/check_project_workflow.py \
   scripts/desired_state.py \
+  scripts/test_engine_contract.py \
+  scripts/engine_contract.py \
+  scripts/test_discover_managed_images.py \
+  scripts/discover_managed_images.py \
   scripts/managed_image_identity.py \
   tests/test_managed_image_identity.py \
   scripts/apt_cache.py \
@@ -45,6 +52,8 @@ validation_command python-compile python3 -m py_compile \
   scripts/fixtures/fake-bootstrap-curl.py \
   scripts/verify_config_approval.py \
   scripts/test_config_approval.py \
+  scripts/test_delivery_policy.py \
+  scripts/validate_delivery_policy.py \
   scripts/local_validation_executor.py \
   scripts/test_local_validation_executor.py \
   scripts/cleanup_networks.py \
@@ -186,6 +195,13 @@ case ${CI_FLEET_IMAGE_COMPARISON:-required} in
   *) printf 'invalid image comparison selection\n' >&2; exit 2 ;;
 esac
 validation_command apt-cache-e2e python3 scripts/test_apt_cache_e2e.py "${cache_args[@]}"
+if [[ -n ${CI_FLEET_VALIDATION_CONTEXT:-} && -f scripts/discover_managed_images.py ]]; then
+  # Reserve two extra native builds for proposed changes to discovery itself.
+  discovery_change=$(git diff --name-only --no-renames refs/remotes/origin/main...HEAD -- scripts/discover_managed_images.py)
+  if [[ -n $discovery_change ]]; then
+    validation_command native-image-discovery python3 -I -B scripts/test_discover_managed_images.py --native
+  fi
+fi
 validation_command deployer-ingress unshare --mount --propagation private python3 scripts/test_deployer_ingress.py
 validation_command cleanup-e2e bash scripts/test-cleanup-e2e.sh
 CI_FLEET_INSTANCE=${CI_FLEET_VALIDATION_ID:-validation} validation_command runner-cleanup scripts/cleanup.sh

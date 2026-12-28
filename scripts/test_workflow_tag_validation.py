@@ -425,6 +425,25 @@ class WorkflowExecutionTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(".env", result.stdout + result.stderr)
 
+    def test_extracted_scanner_ignores_git_overrides_replacements_and_grafts(self) -> None:
+        self.write("temporary.keystore", "fictional\n")
+        intermediate = self.commit("test: add forbidden path")
+        (self.repo / "temporary.keystore").unlink()
+        head = self.commit("test: remove forbidden path")
+        self.git("replace", intermediate, self.head)
+        (self.repo / ".git/info/grafts").write_text(f"{head} {self.head}\n")
+        scanner = self.runtime / "scanner.py"
+        scanner.write_text(self.git("show", self.main + ":scripts/scan_committed_secrets.py"))
+        result = subprocess.run(
+            ["python3", "-I", str(scanner), "--repository", str(self.repo),
+             "--commit-range", f"{self.head}..{head}"],
+            capture_output=True, text=True,
+            env={**self.env, "GIT_DIR": str(self.runtime / "missing"), "GIT_NO_REPLACE_OBJECTS": "0",
+                 "GIT_GRAFT_FILE": str(self.repo / ".git/info/grafts"), "GIT_CONFIG_COUNT": "99"},
+        )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(f"{intermediate}:temporary.keystore: forbidden secret-bearing path", result.stderr)
+
     def test_manual_branch_uses_integrated_base_and_checks_all_proposed_messages(self) -> None:
         self.main = self.stable_history_with_removed_environment()
         self.git("checkout", "-b", "manual-branch")

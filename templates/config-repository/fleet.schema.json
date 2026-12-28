@@ -21,7 +21,7 @@
     },
     "runner_pools": {
       "type": "object",
-      "description": "Logical CI pools. Each runner_group value must be unique across pools; scripts/validate.py enforces this cross-object rule.",
+      "description": "Each runner group and routing label belongs to one logical pool. Repository names must be unique within a pool regardless of case. scripts/validate.py checks these rules.",
       "minProperties": 1,
       "propertyNames": {"$ref": "#/$defs/slug"},
       "additionalProperties": {"$ref": "#/$defs/runner_pool"}
@@ -46,6 +46,7 @@
     },
     "environments": {
       "type": "object",
+      "description": "The names development, staging and production must match the host group class. Production by name or class requires manual deployment and approval.",
       "minProperties": 1,
       "propertyNames": {"$ref": "#/$defs/slug"},
       "additionalProperties": {"$ref": "#/$defs/environment"}
@@ -85,7 +86,7 @@
       "additionalProperties": false,
       "required": ["runner_group", "routing_labels", "allowed_repositories", "public_repositories", "capacity_budget", "job_submission_policy"],
       "properties": {
-        "runner_group": {"$ref": "#/$defs/slug"},
+        "runner_group": {"$ref": "#/$defs/slug", "not": {"const": "default"}},
         "routing_labels": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/slug"}},
         "allowed_repositories": {"type": "array", "minItems": 1, "uniqueItems": true, "items": {"$ref": "#/$defs/repository"}},
         "public_repositories": {"const": false},
@@ -155,7 +156,9 @@
             "config_file": {"const": "/etc/ci-fleet/monitoring.env"}
           }
         }
-      }
+      },
+      "if": {"required": ["docker_storage_retention"]},
+      "then": {"properties": {"state": {"enum": ["active", "drained"]}}}
     },
     "runner_resources": {
       "type": "object",

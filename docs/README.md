@@ -95,6 +95,8 @@ These pages are normative for compatible projects and hosts:
 
 The schema-v3 worker-controller installer is implemented as `scripts/install-worker-controller.sh`. Its accepted scope is isolated ordinary-CI fleet hosts under reviewed desired state; use the [desired-state guide](DESIRED-STATE.md), pin both configuration and engine commits, and retain the manual pilot runbook for each host's isolated first-job proof.
 
+- [Markdown and offline artifact checks](VALIDATION-FIXTURES.md)
+
 ## Project integration examples
 
 - [Read-only experimental workflow](../examples/workflows/experimental-smoke.yml.example)

@@ -32,6 +32,32 @@ The pool determines how many run at once. Document any independent limit,
 such as a vendor quota or a single-writer fixture. Workflow concurrency can
 cancel obsolete runs.
 
+## Check ordinary workflows and task plans
+
+From the project root, use an independently reviewed ci-fleet checkout
+with Python 3 and PyYAML. Replace `/trusted/ci-fleet` with its path.
+Pass each ordinary workflow to the [job checker](../scripts/check_project_workflow.py),
+including any local reusable workflows it calls. Run the
+[plan parser](../.github/actions/plan/plan.py) separately for each group.
+
+```bash
+python3 -I /trusted/ci-fleet/scripts/check_project_workflow.py .github/workflows/ci.yml
+python3 -I /trusted/ci-fleet/.github/actions/plan/plan.py --plan scripts/ci/plan.json --group fast
+python3 -I /trusted/ci-fleet/.github/actions/plan/plan.py --plan scripts/ci/plan.json --group full
+```
+
+The job checker enforces a literal timeout of 1 to 5 minutes on jobs that
+run steps. Keep the full five minutes on task-matrix jobs. Use literal ASCII
+names for workflow fields, job IDs, job fields and strategy fields. The
+checker rejects duplicate names even when their case differs. It also
+rejects `strategy.max-parallel`. A matrix value can still come from the planner.
+
+Job-level `uses` accepts a local path such as `./.github/workflows/test.yml`
+or an external workflow pinned to a full, nonzero lowercase commit SHA.
+The checker reads only the supplied files. Review called workflows, step
+action pins, permissions, runner selection and project-specific task budgets
+separately. Keep hosted exceptions and privileged jobs under separate policy.
+
 ## Host independence
 
 Use the same pinned project containers and scripts locally and in CI.
