@@ -4,8 +4,6 @@ Use this index to find ci-fleet concepts, requirements, examples, and step-by-st
 
 ## Start here
 
-Operators can start with the task below. Agents use the [task-routing checklist](../AGENTS.md#route-the-task) to check scope and authority before following the same guides.
-
 | I want to… | Read |
 | --- | --- |
 | Run my first CI job | [First fleet job quickstart](QUICKSTART.md) |
@@ -97,6 +95,8 @@ These pages are normative for compatible projects and hosts:
 
 The schema-v3 worker-controller installer is implemented as `scripts/install-worker-controller.sh`. Its accepted scope is isolated ordinary-CI fleet hosts under reviewed desired state; use the [desired-state guide](DESIRED-STATE.md), pin both configuration and engine commits, and retain the manual pilot runbook for each host's isolated first-job proof.
 
+- [Markdown and offline artifact checks](VALIDATION-FIXTURES.md)
+
 ## Project integration examples
 
 - [Read-only experimental workflow](../examples/workflows/experimental-smoke.yml.example)
@@ -106,13 +106,9 @@ The schema-v3 worker-controller installer is implemented as `scripts/install-wor
 - [Standard project CI entrypoint](../examples/project/scripts/ci/run.sh)
 - [Project test Dockerfile](../examples/project/Dockerfile.test)
 - [Isolated Docker Compose configuration](../examples/project/compose.ci.yaml)
+- [Isolated configuration check](../examples/configuration-ci/README.md)
 
 Examples use fictional values and are starting points. Pin reviewed actions and images before production use.
 
-## Documentation rules
-
-- Mandatory instructions live in this repository.
-- Implementation changes update affected documentation in the same pull request.
-- Real secrets, hostnames, internal addresses, and private repository inventories never appear in public examples.
-- The GitHub Wiki is not an independent source of operational truth.
-- A future generated documentation site may improve browsing, but repository Markdown remains its source.
+Update the guides with the implementation. Keep private inventories and
+credentials out of examples. This repository is the source for published guides.

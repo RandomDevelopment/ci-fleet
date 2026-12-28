@@ -136,41 +136,18 @@ Stable tags must be reachable from the explicitly supplied main commit;
 prereleases must be branch-local. The tag validator also enforces the version
 bump. Keep release review and production approval separate from these tests.
 
-The runner creates independent source and policy seeds, excludes working-tree
-edits, resets the main reference to the supplied identity, and uses a unique
-private temporary directory under the operator's protected home for engine
-runs, or under root-owned `/var/lib/ci-validation-work` for unprivileged
-configuration stages. `/run` is often mounted noexec, so candidate executables
-do not live there. The latter
-receive their own writable source and scratch copies; trusted policy copies
-are read-only mounts inside the job. Only its source, home and scratch paths
-are writable. Seeds, completion receipts and reports remain root-owned. Permission
-fixtures use a separate uniquely named directory under `/tmp` with read and traversal
-permission for their deliberate UID changes. Each fixture controls access to its
-own child directory. Both temporary roots are removed on exit. It strips inherited credentials and Git/Python
-configuration from check environments. Each stage gets fresh source and policy
-checkouts from the verified seeds. In-memory manifests compare filesystem bytes,
-types, modes, symlink targets and Git metadata before recording success, including
-the index and config. Changing either checkout or a seed fails the stage, even
-if a Git index flag would hide the edit from `git status`. Generated regular
-Python caches are allowed within a stage and discarded before the next one.
-The commit validator, secret scanner and check plan come from the pinned policy.
+Use committed inputs. The [launcher](../scripts/local_validate.py) creates
+fresh checkouts for each stage and checks them against the verified source
+and policy. See [validation tests](../scripts/test_local_validation.py) for
+ancestry, release tags, mutation detection and environment isolation.
+The [pinned scanner](../scripts/scan_committed_secrets.py) checks the entire
+proposed history, including material removed before the final commit.
 The scanner checks every path in each proposed tree and always includes the
-selected head, even for an empty range. It reads Git blobs through one batch
-process per range and reuses matching line numbers for identical blob IDs.
-It discards those results after each invocation.
-Failure diagnostics identify up to three changed relative paths and whether their
-type, mode or contents changed. They never include file contents or symlink targets.
-
-Checkouts start from empty Git repositories. Source fetches include only the
-declared source, reviewed head, nonzero base and main commits with their complete
-ancestry. Policy fetches include only the pinned policy commit and its ancestors.
-Neither checkout imports unrelated branches or tags. Release runs select the
-highest valid prior stable tag reachable from source and the highest reachable
-from declared main, excluding the candidate tag. The report freezes each selected
-tag's name, object ID and peeled commit in `release_tags`. Fresh source stages
-fetch those exact objects and refs, preserving annotated tags and release-bump
-policy. Policy stages receive no tags.
+selected head, even for an empty range. It uses one Git batch reader per
+range and caches matching line numbers for up to 1,024 blob IDs per invocation.
+The scanner works as a single file extracted from the trusted revision. It
+discards inherited Git settings and ignores replacement refs, grafts and global
+or system configuration even when run directly.
 
 These checks prevent persistent substitution between stages. They do not
 sandbox candidate code with root or Docker access, detect a file changed and
@@ -189,20 +166,10 @@ incomplete execution. Never infer success from the last visible test line.
 
 ### Timeout diagnostics
 
-The engine command plan emits UTC `VALIDATION ... BEGIN <id>` and
-`VALIDATION ... END <id> exit=<status>` records to stderr around each validation
-command. These remain in the stage log even when that command's stdout is
-suppressed. IDs are fixed labels, not command arguments or environment dumps.
-The tester fixture additionally emits `VALIDATION ... CASE tester.<id>` before
-its case groups and readiness/completion waits. A CASE identifies the next group;
-it does not assert completion or identify every operation inside that group.
-
-The local-validation, network-policy, remote-reconcile and explicit-recovery
-Python suites emit flushed `VALIDATION_TEST` JSON records with the test ID,
-UTC timestamp and `begin`/`end` event. End records include monotonic
-`elapsed_seconds`, including setup, teardown and test cleanup. Subtest parameters
-are not added to these records. Standard unittest failures, skips, expected
-failures and exit codes remain authoritative; timing is not an acceptance check.
+Use the stage log to pair command `BEGIN` and `END` records or the
+`VALIDATION_TEST` start and finish events. A tester `CASE` identifies
+the next group. See the [diagnostics tests](../scripts/test_validation_diagnostics.py)
+for the event format and exit handling.
 
 After interruption, an unmatched BEGIN or test begin identifies unfinished work.
 A process-group kill may prevent an END record entirely; do not invent a status
@@ -225,29 +192,11 @@ and live console receive bounded diagnostic records. Ordinary output stays in
 the complete task log. Thirty-second running records distinguish a quiet active
 stage from a completed result; they do not prove that a test will finish.
 
-Independent groups can overlap within the current execution machine's limits.
-The scheduler reads CPU affinity, inherited cgroup CPU quotas, available memory,
-inherited memory headroom and process headroom for each invocation. Its initial
-budget uses at most 75 percent of memory headroom at an estimated 512 MiB per
-group and reserves 128 processes per group plus launcher headroom. It checks
-limits again before admitting more groups. Reductions take effect immediately
-for new admissions; increases take effect on the next invocation. Unknown limits
-fall back to one group. These estimates are conservative admission bounds, not
-measured peak resource guarantees. No VM resource size is assumed forever.
-
-The early task-execution checks verify registry wiring for network policy,
-numeric comparisons, bootstrap syntax and deployer units before slower fixtures
-run. Register each shell or Python test in `scripts/` as a task, or call it
-with a direct command from `scripts/validate.sh` or a shell test the suite
-already runs. The wiring check counts direct invocations of literal script
-paths. It skips comments, heredoc contents and Python compilation entries.
-
-Installer, executor and GitHub bootstrap groups run alone. Their own assertions,
-rollback paths, transaction ordering and systemd ownership stay intact. The
-capacity-stop regression runs once through the controller-installer group,
-which already includes it. Fake-host immutability checks use exact content,
-type, mode, link and ownership manifests instead of making comparison-only
-copies. Copies needed for restoration remain.
+The [scheduler](../scripts/validation_tasks.py) limits concurrency using
+the worker's [available resources](../scripts/validation_resources.py).
+Keep host-changing fixtures exclusive. The [registry checks](../scripts/test_validation_tasks.py)
+reject unreachable tests. Register a new test directly or call it from
+an existing suite.
 
 After investigating a failure and verifying task cleanup, a caller can repeat
 the same complete command with a new `--output` and
@@ -267,7 +216,12 @@ This selects a fixture group only and is incomplete acceptance evidence.
 
 The container stage builds one direct runner/controller pair with the pinned
 managed BuildKit backend and controlled arguments. It reuses that pair for the
-APT cache comparison. Only known documentation-only changes can omit the
+APT cache comparison. When a branch changes `scripts/discover_managed_images.py`
+relative to its merge base with `origin/main`, the full suite also runs the
+native discovery comparison on its pinned main revision. It builds both roles
+twice, checks the retained archives and removes the temporary evidence. The
+offline tests cover the public origin and approval checks separately.
+Only known documentation-only changes can omit the
 expensive managed-pair comparison; all other inputs, unknown paths and initial
 history include it. The report records this selection; `apt-cache-commands.log` retains the package
 and image command output and timings without command arguments. Container builds,
@@ -291,21 +245,11 @@ Cancellation before service startup may prevent the completion hook from running
 It still reports cancellation after the empty-cgroup check and never accepts a
 result; successful validation always requires the completion receipt.
 
-The launcher loads the protected installed executor and requires its exact
-revision to match `--policy`, or an independently selected `--executor-revision`
-when configuration policy intentionally retains an older baseline. The report
-records that executor revision. An unrelated sibling helper cannot execute
-stages, and a mismatched installation fails before launching any service.
-The executor reads a root-protected `ExecStopPost` receipt and verifies the
-service cgroup is empty before recording success or starting another stage.
-The completion hook uses `/bin/sh -p` and shell builtins only, so it does not start
-Python or external commands within the same cleanup allowance. It writes the same
-three manager fields as JSON, rejects unexpected field bytes or lengths, and refuses
-to overwrite an existing receipt. The stop deadline and forced-cleanup checks are unchanged.
-Missing receipts, unsuccessful service results, forced termination and incomplete
-cleanup fail validation. There is no `/proc` walk, pidfd table or child-subreaper
-in the executor. Ordinary configuration stages cannot write the trusted policy,
-completion receipt or report, and do not receive a manager bus or Docker socket.
+Use the installed executor matching `--policy`. Set `--executor-revision`
+only for an independently selected configuration baseline. The
+[executor tests](../scripts/test_local_validation_executor.py) cover revision
+checks, completion receipts and service cleanup. Missing receipts, forced
+termination and incomplete cleanup invalidate a run.
 
 If the launcher is killed, PID 1 still enforces the stage deadline, but the run
 has no accepted completion report. A lost worker invalidates an unfinished run;
@@ -368,6 +312,12 @@ blobs, not from mutable temporary files belonging to another run. Initialized ad
 must pass strict policy; public fictional fixtures remain non-strict in the
 engine's embedded-template tests.
 
+The configuration stage parses each shell script under `scripts/` separately
+with Bash, runs ShellCheck and compiles all Python scripts there. These checks
+include subdirectories. Script discovery errors fail the stage. Every nonzero
+base must contain a committed `fleet.json`. A missing file fails validation
+even if the current configuration passes its static checks.
+
 A merged or squash commit must obtain its own full configuration result with
 its first parent as base and `--reviewed-head` naming the original reviewed head.
 The trees must match. Commit policy and secret scanning cover both histories,
@@ -385,15 +335,9 @@ and the existing signed-evidence checks.
 
 ## Coverage and hosted adapter
 
-| Previously workflow-only check | Complete local implementation |
-| --- | --- |
-| PR title and proposed conventional messages | Pinned `validate_commits.py` |
-| Tag immutability, SemVer, main ancestry, release range and bump | Explicit tag metadata and pinned validator |
-| Secret scan of every proposed committed blob | Pinned `scan_committed_secrets.py`, including removed intermediate secrets |
-| ShellCheck and documentation links | Local stages against the source checkout |
-| Python, task-plan, installer, systemd, recovery and security tests | Pinned `validate.sh --quick`, with named tests in its log |
-| Compose validation, image builds, APT cache reuse/image-ID parity, deployer HTTP ingress and rollback, inert runner and cleanup outcomes | Pinned `validate.sh --containers` |
-| Embedded schema, policy, multi-host and initializer checks | Pinned `validate-template.sh` |
+For the checks in each profile, see the [stage plan](../scripts/local_validate.py),
+[engine checks](../scripts/validate.sh) and [template checks](../scripts/validate-template.sh)
+at the pinned policy revision.
 
 The `ci-fleet tests, image builds and cleanup` workflow at
 `.github/workflows/build.yml` calls the full local entry point and reports
@@ -420,13 +364,9 @@ Run only reviewed source on that worker. Use one-job runners, remove their
 registrations afterward, and keep validation paused if no approved worker is
 available. The worker still needs the tools, systemd and isolation described
 above. This selection does not change required check names.
-The complete infrastructure job has a 240-minute ceiling and 10,800-second stage
-budgets. A full fixture attempt reached its 7,200-second limit after the Python,
-tester and controller-installer groups passed. The remaining deployer-installer
-section took 24 minutes when measured separately on the four-CPU disposable
-worker. The larger bounds cover the complete fixture corpus and subsequent image
-builds; they do not establish a passing run or reliability. The convention job
-and ordinary task jobs keep their five-minute limits.
+The [hosted workflow](../.github/workflows/build.yml) sets the job and
+stage deadlines. See the [measurements behind the budget](DESIGN-DECISIONS.md#engine-integration-validation-budget).
+
 The APT acceptance build client stays alive until fixture cleanup; it has no
 separate 30-minute expiry that can interrupt the managed image builds.
 

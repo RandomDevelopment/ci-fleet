@@ -208,6 +208,43 @@ class WorkerObserverTests(unittest.TestCase):
         self.assertEqual(self.request(headers={})[0], 401)
         self.assertEqual(self.json("/api/v1/endpoint"), (503, {"error": "observer_busy"}))
 
+    def test_access_requires_the_exact_backend_credential_and_gateway_policy(self):
+        access = {
+            "backend_credential_file": "/etc/ci-fleet/observer/backend-bearer",
+            "gateway_evidence_file": "/etc/ci-fleet/observer/gateway.json",
+        }
+        gateway = {
+            "operator_access": "authenticated-authorized-https",
+            "upstream": "loopback-backend-bearer",
+            "client_authentication_headers": "stripped",
+        }
+        files = {"access.json": json.dumps(access).encode(), "gateway.json": json.dumps(gateway).encode(),
+                 "backend-bearer": BEARER.encode()}
+        with patch.object(installation, "access_file", side_effect=lambda path: files[path.name]):
+            installation.check_access(self.base)
+            for invalid in (BEARER + "\n", BEARER[:-1], BEARER + "=", "+" * 43):
+                with patch.dict(files, {"backend-bearer": invalid.encode()}), self.assertRaisesRegex(
+                        ValueError, "invalid_observer_credential"):
+                    installation.check_access(self.base)
+            for name, values, field in (("access.json", access, "backend_credential_file"),
+                                        ("gateway.json", gateway, "client_authentication_headers")):
+                invalid_file = {name: json.dumps({**values, field: "untrusted"}).encode()}
+                with patch.dict(files, invalid_file), self.assertRaisesRegex(ValueError, "invalid_observer_"):
+                    installation.check_access(self.base)
+
+    def test_read_version_and_freshness_are_independent_of_stored_evidence(self):
+        stored = self.endpoint()
+        self.assertNotIn("read_schema_version", stored)
+        for age, state in ((120, "current"), (121, "stale")):
+            self.now = stored["sources"]["controller"]["observed_at"] + age
+            status, read = self.json("/api/v1/endpoint")
+            self.assertEqual(status, 200)
+            self.assertEqual(read["schema_version"], stored["schema_version"])
+            self.assertEqual(read["read_schema_version"], 1)
+            self.assertEqual(read["sources"]["controller"]["freshness"], state)
+            self.assertEqual(read["sources"]["installation"]["freshness"], "recorded")
+        self.assertEqual(json.loads((self.exports / "endpoint.json").read_bytes()), stored)
+
     def test_diagnostics_export_shares_only_the_preview_field_list(self):
         docs = documents()
         private = "fixture-secret-local.example"
@@ -294,6 +331,16 @@ class WorkerObserverTests(unittest.TestCase):
         self.assertIsNone(record["evidence"]["transaction"]["outcome"])
 
     def test_request_and_response_bounds(self):
+        self.assertLessEqual(http.MAX_HEADERS, 16 * 1024)
+        self.assertLessEqual(http.MAX_RESPONSE, 1024 * 1024)
+        self.assertLessEqual(http.HEADER_SECONDS, 5)
+        self.assertLessEqual(http.IO_SECONDS, 30)
+        self.assertLessEqual(ui.PAGE_SIZE, 100)
+        self.assertLessEqual(store.MAX_ENDPOINT_BYTES, 64 * 1024)
+        self.assertLessEqual(store.MAX_JOB_BYTES, 4 * 1024 * 1024)
+        self.assertLessEqual(store.MAX_EXPORT_BYTES, 16 * 1024 * 1024)
+        self.assertGreaterEqual(jobs.MIN_INTERVAL_NS, 60 * 10**9)
+        self.assertLessEqual(jobs.AGE, 7 * 86400)
         with socket.create_connection(self.server.server_address, timeout=5) as connection:
             connection.sendall(b"GET / HTTP/1.1\r\nHost: observer\r\nX-Long: " + b"x" * http.MAX_HEADERS)
             response = connection.makefile("rb")

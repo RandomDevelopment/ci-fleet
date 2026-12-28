@@ -36,6 +36,11 @@ def network(name="job", subnet="198.51.100.0/29", *, labels=None, containers=Non
 
 
 class CleanupNetworksTests(unittest.TestCase):
+    def test_maintenance_budgets_leave_time_for_cleanup_and_diagnostics(self):
+        self.assertEqual(cleanup.IDLE_WAIT_SECONDS, 600)
+        self.assertEqual(cleanup.IDLE_POLL_SECONDS, 1)
+        self.assertEqual(cleanup.COMMAND_TIMEOUT_SECONDS, 30)
+
     def test_inventory_defers_before_dispatch_at_service_deadline(self):
         with patch.object(cleanup, "SERVICE_DEADLINE", 840), \
              patch.object(cleanup.time, "monotonic", return_value=810), \

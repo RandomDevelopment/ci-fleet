@@ -1,0 +1,64 @@
+{
+  "schema_version": 2,
+  "deployment_boundary": {
+    "version": 1,
+    "execution": "unsupported",
+    "approval_evidence": "unsupported"
+  },
+  "manifest_model": "immutable-digest-set-v1",
+  "controller_engines": {
+    "source_repository": "RandomDevelopment/ci-fleet",
+    "source_branch": "main",
+    "approved_refs": ["254b98a10ea200e39f19bbe75ab9a822de2d5966"]
+  },
+  "roles": {
+    "example-build": {
+      "kind": "image-builder",
+      "allowed_repository": "example-org/example-app",
+      "runner_group": "example-builders",
+      "routing_label": "build-image",
+      "github_environment": null,
+      "requires_approval": false,
+      "required_secret_names": [],
+      "permissions": {"contents": "read", "packages": "write", "id-token": "write", "attestations": "write"}
+    },
+    "example-dev": {
+      "kind": "development-deployment",
+      "allowed_repository": "example-org/example-app",
+      "runner_group": "example-development",
+      "routing_label": "deploy-dev",
+      "github_environment": null,
+      "repository_visibility": "private",
+      "github_plan": "free",
+      "environment_capability": "unavailable-free-private",
+      "activation_status": "hard-disabled",
+      "requires_approval": false,
+      "required_secret_names": ["DEPLOY_AUTH"],
+      "permissions": {"contents": "read", "packages": "read", "id-token": "none", "attestations": "none"}
+    },
+    "example-prod": {
+      "kind": "production-deployment",
+      "allowed_repository": "example-org/example-app",
+      "runner_group": "example-production",
+      "routing_label": "deploy-production",
+      "github_environment": null,
+      "repository_visibility": "private",
+      "github_plan": "free",
+      "environment_capability": "unavailable-free-private",
+      "activation_status": "hard-disabled",
+      "requires_approval": true,
+      "required_secret_names": ["DEPLOY_AUTH"],
+      "permissions": {"contents": "read", "packages": "read", "id-token": "none", "attestations": "none"}
+    }
+  },
+  "projects": {
+    "example-app": {
+      "repository": "example-org/example-app",
+      "builder_role": "example-build",
+      "development_role": "example-dev",
+      "production_role": "example-prod",
+      "release_images": {"app": "ghcr.io/example-org/example-app"},
+      "manifest": {"schema_version": 1, "identity": "source-commit", "artifacts": "image-digests", "promotion": "build-once"}
+    }
+  }
+}

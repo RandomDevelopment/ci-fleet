@@ -8,6 +8,7 @@ copy, so a branch-local commit cannot weaken its own tag policy.
 
 from __future__ import annotations
 
+import json
 from itertools import takewhile
 import os
 import re
@@ -23,23 +24,94 @@ WORKFLOW = ROOT / ".github" / "workflows" / "build.yml"
 
 
 class WorkflowActionTests(unittest.TestCase):
+    def test_experimental_first_shard(self) -> None:
+        import yaml
+
+        path = ROOT / "examples/workflows/experimental-smoke.yml.example"
+        workflow = yaml.safe_load(path.read_text())
+        self.assertEqual(workflow.get("on", workflow.get(True)), {"workflow_dispatch": None})
+        self.assertEqual(len(workflow["jobs"]), 1)
+        job, = workflow["jobs"].values()
+        environment = (ROOT / "deploy/ci-fleet.env.example").read_text().splitlines()
+        label, = (line.split("=", 1)[1] for line in environment if line.startswith("CI_FLEET_LABELS="))
+        plan = json.loads((ROOT / "examples/project/scripts/ci/plan.json").read_text())
+        with self.subTest("routing"):
+            self.assertEqual(job["runs-on"], label)
+        with self.subTest("budget"):
+            self.assertEqual(job["timeout-minutes"], plan["max_job_minutes"])
+        self.assertLessEqual(set(job), {"name", "if", "runs-on", "timeout-minutes", "steps", "permissions"})
+        self.assertEqual(len(job["steps"]), 2)
+        _, run = job["steps"]
+        self.assertLessEqual(set(run), {"name", "run"})
+        with self.subTest("one fast shard"):
+            self.assertIn(run["run"].strip(), {
+                f"./scripts/ci/run.sh {task['id']} --shard {index}/{task['shards']}"
+                for task in plan["tasks"] if "fast" in task["groups"]
+                for index in range(1, task["shards"] + 1)
+            })
+
+    def test_project_workflows_are_read_only(self) -> None:
+        import yaml
+
+        examples = ROOT / "examples/workflows"
+        for path in [WORKFLOW, ROOT / "templates/config-repository/.github/workflows/validate.yml",
+                     *examples.glob("*.y*ml.example")]:
+            workflow = yaml.safe_load(path.read_text())
+            triggers = workflow.get("on", workflow.get(True))
+            self.assertLessEqual(set(triggers), {"pull_request", "push", "workflow_dispatch"}, path.name)
+            self.assertEqual(workflow["permissions"], {"contents": "read"})
+            self.assertNotRegex(json.dumps(workflow), r"(?i)\$\{\{[^}]*\b(?:secrets|github\.token)\b", path.name)
+            for name, job in workflow["jobs"].items():
+                with self.subTest(workflow=path.name, job=name):
+                    self.assertEqual(job.get("permissions", workflow.get("permissions")), {"contents": "read"})
+                    self.assertNotIn("secrets", job)
+                    self.assertNotIn("environment", job)
+                    self.assertNotIn("continue-on-error", job)
+                    checkouts = [step for step in job["steps"] if step.get("uses", "").lower().startswith("actions/checkout@")]
+                    self.assertTrue(checkouts)
+                    for step in checkouts:
+                        self.assertIs(step["with"]["persist-credentials"], False)
+                    if path.parent != examples:
+                        continue
+                    self.assertNotIn("if", job)
+                    for step in job["steps"]:
+                        self.assertNotIn("if", step)
+                        self.assertNotIn("continue-on-error", step)
+                    checkout = job["steps"][0]
+                    self.assertLessEqual(set(checkout), {"name", "uses", "with"})
+                    self.assertTrue(checkout["uses"].startswith("actions/checkout@"))
+                    self.assertEqual(checkout["with"], {"persist-credentials": False})
+
+    def test_live_pilot_cannot_run_automatically_or_on_a_privileged_group(self) -> None:
+        import yaml
+
+        workflow = yaml.safe_load((ROOT / "examples/workflows/live-pilot.yml.example").read_text())
+        self.assertEqual(workflow.get("on", workflow.get(True)), {"workflow_dispatch": None})
+        job, = workflow["jobs"].values()
+        self.assertEqual(job["runs-on"], "docker-ci-experimental")
+        self.assertNotIn("strategy", job)
+        self.assertIs(workflow["concurrency"]["cancel-in-progress"], False)
+
     def test_parallel_ci_example(self) -> None:
         import yaml
 
         path = ROOT / "examples/workflows/parallel-ci.yml.example"
         workflow = yaml.safe_load(path.read_text(encoding="utf-8"))
         jobs = workflow["jobs"]
-        for name, job in jobs.items():
-            with self.subTest(job=name):
-                permissions = job.get("permissions", workflow.get("permissions"))
-                self.assertEqual(permissions, {"contents": "read"})
-
+        self.assertEqual(set(jobs), {"plan", "test"})
         plan = jobs["plan"]
-        planner = next(step for step in plan["steps"] if step.get("id") == "plan")
-        self.assertEqual(planner["with"]["group"], "full")
+        self.assertEqual(plan["runs-on"], "ubuntu-latest")
+        self.assertEqual(plan["timeout-minutes"], 5)
+        _, planner = plan["steps"]
+        self.assertEqual(planner["id"], "plan")
+        self.assertRegex(planner["uses"],
+                         r"^RandomDevelopment/ci-fleet/\.github/actions/plan@(?:CI_FLEET_COMMIT_SHA|[0-9a-f]{40})$")
+        self.assertEqual(planner["with"], {"group": "full"})
         self.assertEqual(plan["outputs"]["matrix"], "${{ steps.plan.outputs.matrix }}")
 
         job = jobs["test"]
+        self.assertEqual(plan.get("name", "plan"), "plan")
+        self.assertEqual(job["name"], "${{ matrix.task }} ${{ matrix.shard }}/${{ matrix.shards }}")
         self.assertEqual(job["needs"], "plan")
         self.assertIsInstance(job["runs-on"], list)
         self.assertCountEqual(job["runs-on"], ["self-hosted", "linux", "x64", "docker-ci"])
@@ -48,30 +120,34 @@ class WorkflowActionTests(unittest.TestCase):
         self.assertEqual(strategy["matrix"], "${{ fromJSON(needs.plan.outputs.matrix) }}")
         self.assertNotIn("max-parallel", strategy)
         self.assertIs(strategy.get("fail-fast"), False)
-        commands = [step["run"].strip() for step in job["steps"] if "run" in step]
-        self.assertIn(
-            ["./scripts/ci/run.sh", "${{ matrix.task }}", "--shard", "${{ matrix.shard }}/${{ matrix.shards }}"],
-            [shlex.split(command) for command in commands if "\n" not in command],
-        )
+        _, run = job["steps"]
+        self.assertLessEqual(set(run), {"name", "run"})
+        self.assertEqual(run["run"].strip(),
+                         './scripts/ci/run.sh "${{ matrix.task }}" --shard "${{ matrix.shard }}/${{ matrix.shards }}"')
 
     def test_one_sha_per_action_across_tracked_workflows(self) -> None:
         import yaml
 
         paths = subprocess.check_output(
-            ["git", "ls-files", "-z", "--", ":(glob)**/.github/workflows/*.yml"], cwd=ROOT, text=True
+            ["git", "ls-files", "-z", "--", ":(glob)**/.github/workflows/*.y*ml", "examples/workflows/*.y*ml.example"],
+            cwd=ROOT, text=True
         )
         pins: dict[str, set[str]] = {}
         for path in paths.rstrip("\0").split("\0"):
             workflow = yaml.safe_load((ROOT / path).read_text(encoding="utf-8"))
             for job in workflow["jobs"].values():
-                for step in job.get("steps", []):
+                for step in [job, *job.get("steps", [])]:
                     action, _, sha = step.get("uses", "").lower().partition("@")
-                    if action.startswith("actions/"):
-                        self.assertRegex(sha, r"\A[0-9a-f]{40}\Z", f"{path} must pin {action} to a full SHA")
-                        repository = action.split("/")[1]
-                        pins.setdefault(repository, set()).add(sha)
+                    if not action or action.startswith("./"):
+                        continue
+                    if (path == "examples/workflows/parallel-ci.yml.example" and
+                            action == "randomdevelopment/ci-fleet/.github/actions/plan" and sha == "ci_fleet_commit_sha"):
+                        continue
+                    self.assertRegex(sha, r"\A[0-9a-f]{40}\Z", f"{path} must pin {action} to a full SHA")
+                    repository = "/".join(action.split("/")[:2])
+                    pins.setdefault(repository, set()).add(sha)
         for name, shas in pins.items():
-            self.assertEqual(len(shas), 1, f"actions/{name} has conflicting pins: {sorted(shas)}")
+            self.assertEqual(len(shas), 1, f"{name} has conflicting pins: {sorted(shas)}")
 
 
 class TrustedTagValidatorTests(unittest.TestCase):
@@ -149,7 +225,6 @@ class WorkflowEventTests(unittest.TestCase):
 
     def test_runner_override_routes_both_required_jobs_with_bounded_budgets(self) -> None:
         import yaml
-        from check_doc_links import prose_lines
         from verify_dependabot_patch import BUILD_CHECK
 
         workflow = yaml.safe_load(self.text)
@@ -186,21 +261,8 @@ class WorkflowEventTests(unittest.TestCase):
         self.assertEqual(args.count("--timeout"), 1, "Set one --timeout for scripts/local_validate.py")
         seconds = args[args.index("--timeout") + 1]
         self.assertRegex(seconds, r"\A[1-9][0-9]*\Z")
-        for filename, pattern, expected in (
-            ("CONTRIBUTING.md", r"^The engine integration job has a (\d+)-minute ceiling", [str(minutes)]),
-            ("LOCAL-VALIDATION.md",
-             r"^The complete infrastructure job has a (\d+)-minute ceiling and (\d+)-second stage",
-             [(str(minutes), seconds)]),
-            ("DESIGN-DECISIONS.md",
-             r"^(?:PR #\d+ )?extends the complete infrastructure job to (\d+) minutes with (\d+)-second",
-             [(str(minutes), seconds)]),
-        ):
-            with self.subTest(doc=filename):
-                doc = (ROOT / "docs" / filename).read_text()
-                prose = "\n".join(line for _, line in prose_lines(doc))
-                normalized = re.sub(r"(?<=\d),(?=\d)", "", prose)
-                self.assertEqual(re.findall(pattern.replace(" ", r"\s+"), normalized, re.MULTILINE), expected,
-                                 f"{filename} budget must match the validate job")
+        self.assertEqual(minutes, 240)
+        self.assertEqual(int(seconds), 10_800)
 
     def assert_jobs_enabled(self, expected: bool, *, event: str = "pull_request",
                             state: str = "open", deleted: bool = False,
@@ -362,6 +424,25 @@ class WorkflowExecutionTests(unittest.TestCase):
                                EVENT_NAME="push", BASE_SHA="0" * 40, HEAD_SHA=head)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(".env", result.stdout + result.stderr)
+
+    def test_extracted_scanner_ignores_git_overrides_replacements_and_grafts(self) -> None:
+        self.write("temporary.keystore", "fictional\n")
+        intermediate = self.commit("test: add forbidden path")
+        (self.repo / "temporary.keystore").unlink()
+        head = self.commit("test: remove forbidden path")
+        self.git("replace", intermediate, self.head)
+        (self.repo / ".git/info/grafts").write_text(f"{head} {self.head}\n")
+        scanner = self.runtime / "scanner.py"
+        scanner.write_text(self.git("show", self.main + ":scripts/scan_committed_secrets.py"))
+        result = subprocess.run(
+            ["python3", "-I", str(scanner), "--repository", str(self.repo),
+             "--commit-range", f"{self.head}..{head}"],
+            capture_output=True, text=True,
+            env={**self.env, "GIT_DIR": str(self.runtime / "missing"), "GIT_NO_REPLACE_OBJECTS": "0",
+                 "GIT_GRAFT_FILE": str(self.repo / ".git/info/grafts"), "GIT_CONFIG_COUNT": "99"},
+        )
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertIn(f"{intermediate}:temporary.keystore: forbidden secret-bearing path", result.stderr)
 
     def test_manual_branch_uses_integrated_base_and_checks_all_proposed_messages(self) -> None:
         self.main = self.stable_history_with_removed_environment()

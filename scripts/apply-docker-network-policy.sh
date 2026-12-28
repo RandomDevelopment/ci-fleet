@@ -196,37 +196,31 @@ trap 'rm -rf "$work_dir"' EXIT
 install -m 0600 -- "$env_file" "$work_dir/ci-fleet.env"
 env_file=$work_dir/ci-fleet.env
 
-python3 - "$env_file" "$repo_root/scripts" 2>/dev/null <<'PY' ||
-import sys
+# Parse and render the same locked snapshot before mutation.
+policy=$(python3 - "$env_file" "$repo_root/scripts" 2>/dev/null <<'PY'
+import json, sys
 from pathlib import Path
 
 sys.path.insert(0, sys.argv[2])
-from desired_state import parse_env
-
-if parse_env(Path(sys.argv[1]), allow_unknown=True).get("CI_FLEET_DESIRED_STATE_SCHEMA") != "3":
-    raise SystemExit(1)
-PY
-  die 'rendered env must declare desired-state schema 3'
-
-# Validate the locked candidate snapshot before mutation.
-desired_policy_json=$(python3 - "$env_file" "$repo_root/scripts" 2>/dev/null <<'PY'
-import json, sys
-env_path, scripts_dir = sys.argv[1], sys.argv[2]
-sys.path.insert(0, scripts_dir)
-from pathlib import Path
 from desired_state import parse_env, render_docker_daemon_config
-values = parse_env(Path(env_path), allow_unknown=True)
-print(json.dumps(render_docker_daemon_config(values)))
-PY
-) || die "daemon policy rendering failed"
 
-removing=false
-desired_bip_configured=false
+values = parse_env(Path(sys.argv[1]), allow_unknown=True)
+if values.get("CI_FLEET_DESIRED_STATE_SCHEMA") != "3":
+    raise SystemExit(1)
+try:
+    policy = render_docker_daemon_config(values)
+    print("true" if "bip" in policy else "false", json.dumps(policy))
+except Exception:
+    raise SystemExit(3)
+PY
+) || {
+  [[ $? != 3 ]] || die 'daemon policy rendering failed'
+  die 'rendered env must declare desired-state schema 3'
+}
+read -r desired_bip_configured desired_policy_json <<<"$policy"
 [[ -n "$checkpoint_dir" ]] || die '--checkpoint is required'
+removing=false
 [[ "$desired_policy_json" != '{}' ]] || removing=true
-if [[ "$removing" != true ]]; then
-  desired_bip_configured=$(python3 -c 'import json,sys; print("true" if "bip" in json.loads(sys.argv[1]) else "false")' "$desired_policy_json")
-fi
 
 daemon_config=${CI_FLEET_DOCKER_DAEMON_CONFIG:-}
 drain_command=${CI_FLEET_DOCKER_DRAIN_COMMAND:-}

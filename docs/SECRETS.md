@@ -52,40 +52,13 @@ The gateway strips browser-supplied authentication headers and injects the backe
 
 Rotation revokes the old observer value before activating the new gateway copy. A temporary observation outage is acceptable. Committed disablement, uninstall or unsupported downgrade removes observer-owned metadata but retains operator-owned access policy and provisioning files for explicit disposition. Removing the service does not by itself revoke the bearer. Retire or revoke both provisioning copies through the authorized credential process before retiring their operator policy.
 
-## Docker Compose pattern
-
-The controller service receives its host-local private key as a mounted file:
-
-```yaml
-services:
-  controller:
-    secrets:
-      - github_app_private_key
-
-secrets:
-  github_app_private_key:
-    file: /etc/ci-fleet/secrets/github-app.pem
-```
-
-The runner service must not receive this secret.
+The [controller service](../deploy/compose.yaml) and
+[secret isolation test](../scripts/test_validation_images.py) define the
+Compose secret mount.
 
 ## Public examples
 
-Committed examples may document:
-
-- variable names;
-- expected file locations;
-- obviously nonfunctional organization names;
-- safe default capacity;
-- permission requirements.
-
-Committed examples must not include:
-
-- real tokens or keys;
-- real environment files;
-- internal addresses;
-- production endpoints;
-- private host inventories;
-- encoded secrets.
-
-Base64 is encoding, not encryption.
+Use fictional identities and safe defaults. Review addresses, endpoints and
+inventory details before publishing. The [scanner](../scripts/scan_committed_secrets.py)
+can detect common key formats and secret-bearing paths, but cannot tell
+whether a plausible example belongs to a real installation.

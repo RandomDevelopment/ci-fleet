@@ -330,6 +330,17 @@ class Containment(unittest.TestCase):
                                         input=b'caller-input\n', capture_output=True)
                 self.assertEqual(result.returncode, 0, result.stderr.decode())
 
+    def test_installer_operation_deadlines(self):
+        source = Path(adapter.__file__).with_name("install-deployer.sh").read_text()
+        deadline = "adapter_deadline() {" + source.split("adapter_deadline() {", 1)[1].split("\n}", 1)[0] + "\n}"
+        for operation, seconds in (("validate", 120), ("health", 120), ("rollback", 2700)):
+            with self.subTest(operation=operation):
+                value = subprocess.check_output(["bash", "-eu", "-c", deadline + '\ntesting=0; adapter_deadline "$1"',
+                                                 "fixture", operation], text=True)
+                self.assertEqual(int(value), seconds)
+        for command in ("stop_cmd", "rec_cmd"):
+            self.assertIn('timeout --kill-after=5s 2850s "${' + command + '[@]}"', source)
+
     def test_sandbox_properties(self):
         command = adapter.sandbox_command('ci-fleet-deployer-adapter-1-2.service', 120, Path('/run/broker.sock'),
                                          Path('/policy'), Path('/adapter'), Path('/credential'), Path('/helper'),

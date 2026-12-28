@@ -81,29 +81,41 @@ class DesiredStateError(ValueError):
     """A safe operator-facing desired-state error."""
 
 
-def load_engine_capabilities(path: Path) -> set[str]:
+def parse_unique_json(raw: bytes) -> Any:
     def reject_duplicates(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
         value: dict[str, Any] = {}
         for name, item in pairs:
             if name in value:
-                raise ValueError("duplicate capability key")
+                raise ValueError("duplicate JSON key")
             value[name] = item
         return value
 
+    def reject_constant(_: str) -> None:
+        raise ValueError("invalid JSON constant")
+
+    return json.loads(raw.decode("utf-8"), object_pairs_hook=reject_duplicates, parse_constant=reject_constant)
+
+
+def parse_engine_capabilities(raw: bytes) -> dict[str, bool]:
     try:
-        metadata = path.lstat()
-        if not stat.S_ISREG(metadata.st_mode):
+        value = parse_unique_json(raw)
+    except (ValueError, RecursionError) as exc:
+        raise DesiredStateError("engine capability declaration is malformed") from exc
+    if (not isinstance(value, dict) or set(value) != {"schema_version", "capabilities"}
+            or type(value["schema_version"]) is not int or value["schema_version"] != 1
+            or not isinstance(value["capabilities"], dict)
+            or any(type(supported) is not bool for supported in value["capabilities"].values())):
+        raise DesiredStateError("engine capability declaration is malformed")
+    return value["capabilities"]
+
+
+def load_engine_capabilities(path: Path) -> set[str]:
+    try:
+        if not stat.S_ISREG(path.lstat().st_mode):
             raise DesiredStateError("engine capability declaration must be a regular file")
-        value = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=reject_duplicates)
+        capabilities = parse_engine_capabilities(path.read_bytes())
     except FileNotFoundError as exc:
         raise DesiredStateError("engine capability declaration is missing") from exc
-    except (json.JSONDecodeError, ValueError) as exc:
-        raise DesiredStateError("engine capability declaration is malformed") from exc
-    if not isinstance(value, dict) or set(value) != {"schema_version", "capabilities"} or value.get("schema_version") != 1:
-        raise DesiredStateError("engine capability declaration is malformed")
-    capabilities = value.get("capabilities")
-    if not isinstance(capabilities, dict) or any(type(supported) is not bool for supported in capabilities.values()):
-        raise DesiredStateError("engine capability declaration is malformed")
     return {name for name, supported in capabilities.items() if supported}
 
 

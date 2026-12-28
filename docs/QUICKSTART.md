@@ -107,10 +107,10 @@ jobs through the Docker socket.
    # sources require original config digests, as described in MANAGED-IMAGES.md.
    ```
 
-   For this new controller, remove generated `docker_network_policy` from
-   `fleet.json`, including any bridge field. Keep `managed_images` present and
-   `engine-rollout-evidence.json`'s active map empty. Omit optional status
-   reporting and storage retention. A reviewed source manifest alone cannot
+   Leave the printed `docker_network_policy` fragment out of the initial
+   `fleet.json`. Keep `managed_images` present and the active map in
+   `engine-rollout-evidence.json` empty. Omit optional status reporting,
+   observer and storage policies. A reviewed source manifest alone cannot
    establish active runtime evidence before the controller exists. Follow the
    [first-install stages](../templates/config-repository/README.md#first-install-capability-evidence);
    validate against the actual prior integrated state. Existing installations

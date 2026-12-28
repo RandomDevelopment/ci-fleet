@@ -119,6 +119,9 @@ func TestJobHistoryRecoversTerminalAndUnknownAssociation(t *testing.T) {
 }
 
 func TestJobHistoryBoundsAndIdleSweep(t *testing.T) {
+	if jobSlots != 5000 || jobSlotBytes != 4096 || jobStateSize != 8192 || jobMaxAge != 604800 {
+		t.Fatal("history limits differ from the worker observer's record format or retention policy")
+	}
 	path := jobFixture(t)
 	now := int64(1_800_000_000)
 	history := fixtureHistory(t, path)

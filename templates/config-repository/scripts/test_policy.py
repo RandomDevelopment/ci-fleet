@@ -360,10 +360,11 @@ class PolicyTests(unittest.TestCase):
             ], capture_output=True, text=True)
             self.assertEqual(result.returncode, 0, result.stderr)
             initial = json.loads(output.read_text())
-        self.assertIn("remove generated docker_network_policy", result.stdout)
+        self.assertIn("Review-only docker_network_policy", result.stdout)
         self.assertIn("CHECK_OK", result.stdout)
         self.assertIn("evidence-only commit", result.stdout)
-        initial["controllers"][name].pop("docker_network_policy")
+        self.assertNotIn("docker_network_policy", initial["controllers"][name])
+        self.assertNotIn("endpoint_ui", initial["controllers"][name])
         self.assertIn("managed_images", initial)
         self.assertNotIn("status_reporting", initial["controllers"][name])
         self.assertNotIn("docker_storage_retention", initial["controllers"][name])
@@ -584,6 +585,37 @@ class PolicyTests(unittest.TestCase):
                 first_controller(config)["docker_storage_retention"] = policy
                 self.assert_rejected(config, "docker_storage_retention")
 
+    def test_disabled_controller_cannot_admit_storage_retention(self):
+        config = reference_config()
+        first_controller(config).update(state="disabled", docker_storage_retention={"exclusive_fleet_daemon": True})
+        self.assert_rejected(config, "requires an active or drained controller")
+
+    def test_initializer_protects_edited_examples_and_custom_outputs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            shutil.copytree(ROOT / "scripts", root / "scripts")
+            shutil.copy2(ROOT / "fleet.schema.json", root)
+            command = [sys.executable, str(root / "scripts/init.py"),
+                       "--organization", "sample-org", "--project", "sample-app", "--engine-ref", "1" * 40,
+                       "--architecture", "amd64", "--controller-image-digest", "sha256:" + "3" * 64,
+                       "--runner-image-digest", "sha256:" + "4" * 64]
+            output = root / "fleet.json"
+            pristine = (ROOT / "fleet.json").read_bytes()
+            for path, data in ((output, pristine + b"\n"), (root / "custom.json", pristine)):
+                path.write_bytes(data)
+                result = subprocess.run([*command, "--output", str(path)], capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("--force", result.stderr)
+                self.assertEqual(path.read_bytes(), data)
+            bad = subprocess.run([*command, "--force", "--runner-group", "default"], capture_output=True)
+            self.assertNotEqual(bad.returncode, 0)
+            self.assertIn(b"runner_group", bad.stderr)
+            self.assertNotIn(b"Traceback", bad.stderr)
+            self.assertEqual(output.read_bytes(), pristine + b"\n")
+            output.write_bytes(pristine)
+            subprocess.run(command, check=True, capture_output=True)
+            self.assertEqual(json.loads(output.read_bytes())["organization"]["slug"], "sample-org")
+
     def run_initializer(self, *options, check=True):
         with tempfile.TemporaryDirectory() as directory:
             output = Path(directory) / "fleet.json"
@@ -602,6 +634,23 @@ class PolicyTests(unittest.TestCase):
         self.assertEqual(errors_for(config), [])
         self.assertNotIn("docker_storage_retention", first_controller(config))
         self.assertIn("Storage retention remains disabled", result.stdout)
+
+    def test_initializer_requires_force_to_replace_configured_state(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "fleet.json"
+            command = [sys.executable, str(ROOT / "scripts/init.py"),
+                       "--organization", "sample-org", "--project", "sample-app", "--architecture", "amd64",
+                       "--controller-image-digest", "sha256:" + "3" * 64,
+                       "--runner-image-digest", "sha256:" + "4" * 64,
+                       "--engine-ref", "1" * 40, "--output", str(output)]
+            original = '{"organization":{"slug":"incumbent"}}'
+            output.write_text(original)
+            result = subprocess.run(command, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("--force", result.stderr)
+            self.assertEqual(output.read_text(), original)
+            subprocess.run([*command, "--force"], check=True, capture_output=True)
+            self.assertEqual(json.loads(output.read_text())["organization"]["slug"], "sample-org")
 
     def test_schema_defines_docker_network_policy_contract(self) -> None:
         controller_schema = contract_schema()["$defs"]["controller"]
@@ -751,26 +800,34 @@ class PolicyTests(unittest.TestCase):
             "runner": "sha256:" + "2" * 64,
         }
         self.assert_rejected(config, "architecture")
+
+    def review_network_fragment(self, *options):
+        result, config = self.run_initializer(*options)
+        self.assertEqual(errors_for(config), [])
+        self.assertNotIn("docker_network_policy", first_controller(config))
+        return json.loads(result.stdout[result.stdout.index("{"):])["docker_network_policy"]
+
+    def test_initializer_validates_bridge_before_writing(self):
+        result, _ = self.run_initializer("--default-bridge-cidr", "198.51.100.1/24", check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("must not overlap", result.stderr)
+
     def test_initializer_includes_default_bridge_cidr_when_requested(self) -> None:
-        _, config = self.run_initializer("--default-bridge-cidr", "192.0.2.1/24")
-        policy = first_controller(config)["docker_network_policy"]
+        policy = self.review_network_fragment("--default-bridge-cidr", "192.0.2.1/24")
         self.assertEqual(policy["default_bridge_cidr"], "192.0.2.1/24")
 
     def test_initializer_sizes_policy_for_sixteen_runners(self) -> None:
-        _, config = self.run_initializer("--max-runners", "16", "--capacity-budget", "16")
-        self.assertEqual(errors_for(config), [])
-        policy = first_controller(config)["docker_network_policy"]
+        policy = self.review_network_fragment("--max-runners", "16", "--capacity-budget", "16")
         self.assertGreaterEqual(1 << (policy["default_address_pools"][0]["size"] - 24), 18)
 
     def test_initializer_sizes_policy_for_networks_per_runner(self) -> None:
-        _, config = self.run_initializer("--max-runners", "2", "--capacity-budget", "2", "--networks-per-runner", "2")
-        policy = first_controller(config)["docker_network_policy"]
+        policy = self.review_network_fragment("--max-runners", "2", "--capacity-budget", "2", "--networks-per-runner", "2")
         self.assertEqual(policy["networks_per_runner"], 2)
         self.assertGreaterEqual(1 << (policy["default_address_pools"][0]["size"] - 24), 6)
 
     def test_initializer_accepts_largest_practical_network_allocation(self) -> None:
-        _, config = self.run_initializer("--max-runners", "30", "--capacity-budget", "30")
-        self.assertEqual(first_controller(config)["docker_network_policy"]["default_address_pools"][0]["size"], 29)
+        policy = self.review_network_fragment("--max-runners", "30", "--capacity-budget", "30")
+        self.assertEqual(policy["default_address_pools"][0]["size"], 29)
 
     def test_initializer_rejects_impractically_small_network_allocations(self) -> None:
         result, _ = self.run_initializer("--max-runners", "31", "--capacity-budget", "31", check=False)
@@ -820,6 +877,40 @@ class PolicyTests(unittest.TestCase):
             },
         }, validation, {})
         self.assertTrue(any("capability evidence" in error for error in validation.errors), validation.errors)
+
+    def test_observer_requires_fixed_access_path_and_image_policy(self):
+        config = reference_config()
+        policy = {"enabled": True, "access_file": "/etc/ci-fleet/observer/access.json"}
+        controller = first_controller(config)
+        controller["endpoint_ui"] = policy
+        self.assertEqual(errors_for(config), [])
+        for change in ({"enabled": False}, {"enabled": 1}, {"access_file": "/tmp/access.json"},
+                       {"token_file": "/tmp/token"}):
+            with self.subTest(change=change):
+                controller["endpoint_ui"] = policy | change
+                self.assert_rejected(config, "endpoint_ui")
+        controller["endpoint_ui"] = policy
+        del config["managed_images"]
+        self.assert_rejected(config, "requires image-enforced desired state")
+
+    def test_observer_requires_prior_and_current_capability(self):
+        old, name, active, pending = self.pending_rollout()
+        supported = {name: {**active[name], "endpoint_observation_ui": True}}
+        new = copy.deepcopy(old)
+        first_controller(new)["endpoint_ui"] = {"enabled": True, "access_file": "/etc/ci-fleet/observer/access.json"}
+        result = self.rollout_cli(old, new, supported, supported)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        for before, after in ((active, supported), (supported, active)):
+            result = self.rollout_cli(old, new, before, after)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("endpoint_ui", result.stderr)
+        validation = Validation()
+        validate_transition({"controllers": {}}, new, supported, validation)
+        self.assertTrue(any("endpoint_ui" in error and "new controller" in error for error in validation.errors))
+        first_controller(old)["engine_ref"] = pending[name]["engine_ref"]
+        validation = Validation()
+        validate_transition(new, old, pending, validation, supported, pending)
+        self.assertTrue(any("endpoint_ui" in error and "earlier commit" in error for error in validation.errors))
 
     def test_docker_network_policy_requires_a_separate_engine_rollout(self) -> None:
         previous = reference_config()
@@ -1218,6 +1309,55 @@ class PolicyTests(unittest.TestCase):
         config["runner_pools"]["trusted-ci"]["public_repositories"] = True
         self.assert_rejected(config, "trusted private repositories")
 
+    def test_pool_admission_requires_distinct_labels_and_repositories(self):
+        config = reference_config()
+        pool = config["runner_pools"]["trusted-ci"]
+        other = copy.deepcopy(pool)
+        other["runner_group"] = "other-ci"
+        config["runner_pools"]["other-ci"] = other
+        self.assert_rejected(config, "must be unique across pools")
+        other["routing_labels"] = ["other-ci"]
+        self.assertEqual(errors_for(config), [])
+        other["runner_group"] = "default"
+        self.assert_rejected(config, "non-default")
+        other["runner_group"] = "other-ci"
+        other["allowed_repositories"].append(other["allowed_repositories"][0].upper())
+        self.assert_rejected(config, "must contain unique repositories")
+
+    def test_named_environments_cannot_change_class_or_hide_production(self):
+        config = reference_config()
+        production = config["environments"]["production"]
+        config["environments"]["release"] = dict(production, requires_approval=False)
+        production.update(host_group=config["environments"]["development"]["host_group"],
+                          automatic=True, requires_approval=False)
+        self.assert_rejected(config, "production.host_group: must match the named environment class")
+        self.assert_rejected(config, "production.automatic: production deployment must not be automatic")
+        for name in ("release", "production"):
+            self.assert_rejected(config, f"{name}.requires_approval: production deployment must require approval")
+
+    def test_schema_versions_must_be_integers(self):
+        config = reference_config()
+        config["schema_version"] = 3.0
+        self.assert_rejected(config, "$.schema_version")
+        for version in (1.0, True):
+            validation = Validation()
+            validate_rollout_evidence({"schema_version": version, "status_reporting_engine_capabilities": {}}, validation)
+            self.assertTrue(any("schema_version" in error for error in validation.errors))
+
+    def test_malformed_inventory_values_report_the_field(self):
+        config = reference_config()
+        pool = config["runner_pools"]["trusted-ci"]
+        pool["routing_labels"].append({})
+        pool["allowed_repositories"].append([])
+        env = config["environments"]["production"]
+        env.update(host_group=[], required_secret_names=[{}])
+        first_project(config)["deployments"] = [{}]
+        for key in ("routing_labels[", "allowed_repositories[", "production.host_group:",
+                    "required_secret_names[", "deployments["):
+            self.assert_rejected(config, key)
+        config["runner_pools"]["trusted-ci"] = []
+        self.assert_rejected(config, "trusted-ci: must be an object")
+
     def test_duplicate_runner_group_is_rejected(self) -> None:
         config = copy.deepcopy(reference_config())
         duplicate = copy.deepcopy(config["runner_pools"]["trusted-ci"])
@@ -1350,6 +1490,30 @@ class PolicyTests(unittest.TestCase):
         config["environments"]["development"]["token"] = "not-a-real-token"
         self.assert_rejected(config, "secret values are forbidden")
 
+    def test_policy_lists_require_unique_strings(self) -> None:
+        config = reference_config()
+        pool = config["runner_pools"]["trusted-ci"]
+        for section, field in ((pool, "allowed_repositories"), (pool, "routing_labels"),
+                               (config["environments"]["production"], "required_secret_names"),
+                               (first_project(config), "deployments")):
+            original = section[field]
+            for bad in ([], {}, None, 1, original[0]):
+                with self.subTest(field=field, value=bad):
+                    section[field] = [*original, bad]
+                    self.assert_rejected(config, field)
+            section[field] = original
+
+    def test_workflow_policy_and_deployment_groups_are_fixed(self) -> None:
+        config = reference_config()
+        config["organization"]["workflow_ref_policy"] = "latest"
+        self.assert_rejected(config, "must equal immutable-commit")
+        config = reference_config()
+        config["host_groups"]["production-apps"]["role"] = "worker"
+        self.assert_rejected(config, "CI workers and deployment hosts are separate")
+        config = reference_config()
+        config["environments"]["production"]["required_secret_names"] = ["NAME=value"]
+        self.assert_rejected(config, "must be an uppercase secret name")
+
     def test_secret_bearing_tree_paths_are_rejected(self) -> None:
         validation = Validation()
         with tempfile.TemporaryDirectory() as directory:
@@ -1386,6 +1550,14 @@ class PolicyTests(unittest.TestCase):
         self.assertIn("scripts/scan_committed_secrets.py:1", result.stderr)
         self.assertIn("scripts/validate.sh:1", result.stderr)
 
+    def traced_git(self, repository: Path) -> dict:
+        # The scanner discards inherited Git settings. Trace inside the Git process.
+        wrapper = repository / "git"
+        wrapper.write_text('#!/bin/sh\nexport GIT_TRACE="$0.trace"\nexec "$REAL_GIT" "$@"\n')
+        wrapper.chmod(0o755)
+        return {**os.environ, "PATH": str(repository) + os.pathsep + os.environ["PATH"],
+                "REAL_GIT": shutil.which("git"), "GIT_INDEX_FILE": str(repository / "ignored-index")}
+
     def test_scanner_batches_blob_reads_without_losing_paths(self) -> None:
         scanner = ROOT / "scripts" / "scan_committed_secrets.py"
         with tempfile.TemporaryDirectory() as directory:
@@ -1397,9 +1569,9 @@ class PolicyTests(unittest.TestCase):
             subprocess.run(["git", "-C", str(repository), "add", "."], check=True)
             for name in names:
                 (repository / name).unlink()
-            trace = repository / "trace"
+            trace = repository / "git.trace"
             result = subprocess.run([sys.executable, str(scanner), "--repository", str(repository)],
-                                    capture_output=True, text=True, env={**os.environ, "GIT_TRACE": str(trace)})
+                                    capture_output=True, text=True, env=self.traced_git(repository))
             self.assertEqual(result.returncode, 1, result.stderr)
             for name in names:
                 self.assertIn(f"{name}:2", result.stderr)
@@ -1446,7 +1618,7 @@ class PolicyTests(unittest.TestCase):
             subprocess.run(["git", "-C", str(repository), "add", "-u"], check=True)
             subprocess.run(["git", "-C", str(repository), "commit", "-qm", "remove leak"], check=True)
             head = subprocess.check_output(["git", "-C", str(repository), "rev-parse", "HEAD"], text=True).strip()
-            for revision in (f"{base}..{head}", head, f"{head}..{leaked}"):
+            for revision in (f"{base}..{head}", head, f"{head}..{leaked}", f"{leaked}..{leaked}"):
                 with self.subTest(revision=revision):
                     result = subprocess.run(
                         [sys.executable, str(scanner), "--repository", str(repository), "--commit-range", revision],
@@ -1549,16 +1721,15 @@ class PolicyTests(unittest.TestCase):
         first_controller(config)["docker_network_policy"]["default_address_pools"][0]["base"] = "10.64.0.0/24"
         self.assertEqual(errors_for(config, strict=True), [])
 
-    def test_private_address_pool_exception_is_narrow_and_documented(self) -> None:
-        for path in (ROOT / "AGENTS.md", ROOT / "README.md"):
-            with self.subTest(path=path):
-                text = path.read_text(encoding="utf-8")
-                self.assertIn("default_address_pools[].base", text)
-                self.assertIn("host addresses", text.lower())
-
-        config = copy.deepcopy(reference_config())
-        config["host_address"] = "10.0.0.1"
-        self.assert_rejected(config, "host-local infrastructure details are forbidden", strict=True)
+    def test_capacity_policy_does_not_allow_host_inventory(self) -> None:
+        for key in ("host_address", "ssh_host", "vm_id", "disk_storage", "backup_id"):
+            for location in ("root", "network"):
+                with self.subTest(key=key, location=location):
+                    config = reference_config()
+                    policy = first_controller(config)["docker_network_policy"]
+                    target = config if location == "root" else policy
+                    target[key] = "192.0.2.2"
+                    self.assert_rejected(config, f"{key}: host-local infrastructure details are forbidden", strict=True)
 
     def test_nonstandard_ci_entrypoint_is_rejected(self) -> None:
         config = copy.deepcopy(reference_config())
