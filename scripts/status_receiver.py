@@ -17,7 +17,7 @@ from contextlib import closing
 from pathlib import Path
 from typing import Any, Mapping
 
-from status_auth import verify_headers
+from status_auth import read_status_key, verify_headers
 
 CONTROLLER_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}")
 NONCE = re.compile(r"[0-9a-f]{32}")
@@ -424,14 +424,14 @@ def create_server(bind: str, port: int, receiver: StatusReceiver) -> BoundedHTTP
 
 
 def read_secret(path: Path, *, textual: bool = False) -> bytes:
+    if not textual:
+        return read_status_key(path, os.getuid())
     info = path.stat()
     if info.st_uid != os.getuid() or info.st_mode & 0o077:
         raise ValueError(f"secret must be owned by the service user with mode 0600: {path}")
-    value = path.read_bytes()
-    if textual:
-        value = value.strip()
-        if any(byte < 0x21 or byte > 0x7e for byte in value):
-            raise ValueError(f"textual secret must contain visible ASCII only: {path}")
+    value = path.read_bytes().strip()
+    if any(byte < 0x21 or byte > 0x7e for byte in value):
+        raise ValueError(f"textual secret must contain visible ASCII only: {path}")
     if not 32 <= len(value) <= 128:
         raise ValueError(f"secret must contain 32-128 bytes: {path}")
     return value

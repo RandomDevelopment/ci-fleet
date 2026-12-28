@@ -45,6 +45,48 @@ A private application repository may use the restricted runner group directly. A
 
 Each organization generates its own private installation configuration from the public [configuration template](../templates/config-repository/README.md). The resulting private repository is an implementation detail of that organization and is not required to be accessible to users of the public project.
 
+## Optional delivery inventory check
+
+The [example companion](../examples/delivery-policy.json) pairs with the
+[fictional fleet](../templates/config-repository/fleet.json). From a reviewed
+engine checkout, check the pair offline.
+
+```bash
+python3 -I scripts/validate_delivery_policy.py \
+  --fleet templates/config-repository/fleet.json \
+  --policy examples/delivery-policy.json
+```
+
+This optional profile accepts fleet schema 3 and companion schema 2 with
+deployment boundary 1. The companion records intent only. Execution and
+approval evidence stay unsupported. The checker uses the embedded fleet
+validator in example mode so the fictional pair can run unchanged.
+
+- Each fleet repository has one delivery project, one builder and one
+  production role. Set `development_role` to `null` for production-only
+  inventory. Other deployment targets fall outside this profile.
+- The app image matches the fleet. Every release image is a tag-free path
+  under the fleet registry namespace. The manifest declares a single build
+  per source commit and promotion by image digest.
+- CI, builders and the two deployment role kinds use separate groups and
+  labels. Deployment roles stay disabled. Their secret names and approval
+  settings match the corresponding fleet environments. Production requires
+  approval and forbids automatic deployment.
+
+Run the checker from an independently pinned tool checkout before executing
+candidate code. Keep strict validation, transition checks and private policy
+checks. Review every approved engine revision against the public engine's
+main branch history separately. This command checks controller membership
+in the declared list only. It cannot verify live permissions, plan support,
+artifact provenance or approval.
+
+The CLI rejects deploy-ref writers. A trusted private adapter can call
+`validate(fleet, policy, trusted_writers=...)` with independently reviewed
+role names mapped to complete disabled writer records. The check requires
+an exact match, including nested JSON types. Never derive expected records
+from candidate files. Keep workflow identities, plan-specific restrictions
+and authorization decisions in private policy.
+
 ## Engine and template rollouts
 
 The [standalone configuration template](https://github.com/RandomDevelopment/ci-fleet-config-template)

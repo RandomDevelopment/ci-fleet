@@ -77,6 +77,11 @@ func (body *blockedBuildContext) Read([]byte) (int, error) {
 }
 
 func TestDockerSocketProxyBoundsConcurrentUploads(t *testing.T) {
+	if dockerBuildContextLimit != 1<<30 || dockerMetadataBodyLimit != 1<<20 {
+		t.Fatal("expected a 1 GiB upload and 1 MiB metadata limit")
+	}
+	spools := t.TempDir()
+	t.Setenv("TMPDIR", spools)
 	handler, transport := newDockerSocketProxy("/missing-daemon.sock", filepath.Join(t.TempDir(), "maintenance.lock"), proxyTestBoot)
 	defer transport.CloseIdleConnections()
 	finished := make(chan struct{}, 2)
@@ -99,6 +104,9 @@ func TestDockerSocketProxyBoundsConcurrentUploads(t *testing.T) {
 		}()
 		select {
 		case <-body.started:
+			if files, err := os.ReadDir(spools); err != nil || len(files) != 0 {
+				t.Fatalf("spool must be unlinked before reading the body: %v, %v", files, err)
+			}
 		case <-time.After(2 * time.Second):
 			t.Fatal("build upload did not start")
 		}

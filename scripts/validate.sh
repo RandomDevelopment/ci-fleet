@@ -27,10 +27,18 @@ validation_command python-compile python3 -m py_compile \
   scripts/test_validation_tasks.py \
   scripts/fixture_manifest.py \
   scripts/test_fixture_manifest.py \
+  scripts/check_artifact_export.py \
   scripts/test_validation_images.py \
   .github/actions/plan/plan.py \
+  .github/actions/plan/compare.py \
   .github/actions/plan/test_plan.py \
+  scripts/test_project_workflow.py \
+  scripts/check_project_workflow.py \
   scripts/desired_state.py \
+  scripts/test_engine_contract.py \
+  scripts/engine_contract.py \
+  scripts/test_discover_managed_images.py \
+  scripts/discover_managed_images.py \
   scripts/managed_image_identity.py \
   tests/test_managed_image_identity.py \
   scripts/apt_cache.py \
@@ -42,6 +50,8 @@ validation_command python-compile python3 -m py_compile \
   scripts/fixtures/fake-bootstrap-curl.py \
   scripts/verify_config_approval.py \
   scripts/test_config_approval.py \
+  scripts/test_delivery_policy.py \
+  scripts/validate_delivery_policy.py \
   scripts/local_validation_executor.py \
   scripts/test_local_validation_executor.py \
   scripts/cleanup_networks.py \
@@ -149,6 +159,8 @@ for required in CI_FLEET_RUNNER_IMAGE_DIGEST CI_FLEET_CONTROLLER_IMAGE_DIGEST CI
   fi
 done
 validation_command compose-config docker compose -f deploy/compose.yaml config --quiet
+validation_command project-compose env COMPOSE_PROJECT_NAME=ci-example \
+  docker compose -f examples/project/compose.ci.yaml config --quiet
 validation_command compose-json docker compose -f deploy/compose.yaml config --format json | validation_command compose-image-check python3 -I -c '
 import json, os, sys
 services = json.load(sys.stdin)["services"]
@@ -161,7 +173,18 @@ export CI_FLEET_COMMIT
 CI_FLEET_COMMIT=$(git rev-parse HEAD)
 export CI_FLEET_VERSION=${CI_FLEET_COMMIT:0:12}
 validation_command reference-images bash "$(dirname "${BASH_SOURCE[0]}")/build-validation-images.sh"
-validation_command runner-inspect docker run --name "${CI_FLEET_VALIDATION_ID:-ci-fleet-validation}-runner-inspect" --rm --entrypoint /bin/bash "$CI_FLEET_RUNNER_IMAGE" -c './bin/Runner.Listener --version && docker --version && docker compose version && git --version'
+validation_command runner-inspect docker run --name "${CI_FLEET_VALIDATION_ID:-ci-fleet-validation}-runner-inspect" --rm -i --entrypoint /bin/bash "$CI_FLEET_RUNNER_IMAGE" -es <<'RUNNER_CHECK'
+  ./bin/Runner.Listener --version
+  docker --version
+  docker compose version
+  git --version
+  for runtime in node npm php composer python3 java javac mysql psql; do
+    if command -v "$runtime" >/dev/null; then
+      echo "Unexpected project runtime on runner PATH: $runtime" >&2
+      exit 1
+    fi
+  done
+RUNNER_CHECK
 validation_command proxy-memory python3 scripts/test_proxy_memory.py --image "$CI_FLEET_CONTROLLER_IMAGE"
 cache_args=(--reference-runner "$CI_FLEET_RUNNER_IMAGE" --reference-controller "$CI_FLEET_CONTROLLER_IMAGE")
 case ${CI_FLEET_IMAGE_COMPARISON:-required} in
@@ -170,6 +193,13 @@ case ${CI_FLEET_IMAGE_COMPARISON:-required} in
   *) printf 'invalid image comparison selection\n' >&2; exit 2 ;;
 esac
 validation_command apt-cache-e2e python3 scripts/test_apt_cache_e2e.py "${cache_args[@]}"
+if [[ -n ${CI_FLEET_VALIDATION_CONTEXT:-} && -f scripts/discover_managed_images.py ]]; then
+  # Reserve two extra native builds for proposed changes to discovery itself.
+  discovery_change=$(git diff --name-only --no-renames refs/remotes/origin/main...HEAD -- scripts/discover_managed_images.py)
+  if [[ -n $discovery_change ]]; then
+    validation_command native-image-discovery python3 -I -B scripts/test_discover_managed_images.py --native
+  fi
+fi
 validation_command deployer-ingress unshare --mount --propagation private python3 scripts/test_deployer_ingress.py
 validation_command cleanup-e2e bash scripts/test-cleanup-e2e.sh
 CI_FLEET_INSTANCE=${CI_FLEET_VALIDATION_ID:-validation} validation_command runner-cleanup scripts/cleanup.sh

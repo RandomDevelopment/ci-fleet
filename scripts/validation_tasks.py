@@ -29,13 +29,17 @@ TASKS = [
     ('fixture-manifest', ['python3', 'scripts/test_fixture_manifest.py'], False),
     ('validation-images', ['python3', 'scripts/test_validation_images.py'], False),
     ('task-plan', ['python3', '.github/actions/plan/test_plan.py'], False),
+    ('project-workflow', ['python3', 'scripts/test_project_workflow.py'], False),
     ('runner-update', ['python3', 'scripts/test_update_actions_runner.py'], False),
     ('dependabot-patch', ['python3', 'scripts/test_verify_dependabot_patch.py'], False),
     ('desired-state', ['python3', 'scripts/test_desired_state.py'], False),
+    ('engine-contract', ['python3', 'scripts/test_engine_contract.py'], False),
+    ('image-discovery', ['python3', 'scripts/test_discover_managed_images.py'], False),
     ('image-identity', ['python3', 'tests/test_managed_image_identity.py'], False),
     ('image-lifecycle', ['python3', 'scripts/test_portable_image_lifecycle.py'], False),
     ('apt-cache', ['python3', 'scripts/test_apt_cache.py'], False),
     ('config-approval', ['python3', 'scripts/test_config_approval.py'], False),
+    ('delivery-policy', ['python3', 'scripts/test_delivery_policy.py'], False),
     ('local-validation', ['python3', 'scripts/test_local_validation.py'], True),
     ('validation-executor', ['python3', 'scripts/test_local_validation_executor.py'], True),
     ('cleanup-networks', ['python3', 'scripts/test_cleanup_networks.py'], False),
@@ -96,7 +100,8 @@ TEST_COMMAND = re.compile(
     r'(?:unshare --mount --propagation private[ \t]+)?'
     r'(?:(?:bash|python3(?:[ \t]+-[IB])*)[ \t]+)?'
     r'''(?P<quote>["']?)(?:(?:\$repo_root|\$\{repo_root\})/|\./)?'''
-    r'(?P<path>scripts/test[-_][\w.-]*\.(?:py|sh))(?P=quote)(?=[ \t;]|$)',
+    r'(?P<path>(?:scripts|tests|\.github/actions/[\w-]+|templates/config-repository/scripts)'
+    r'/test[-_][\w.-]*\.(?:py|sh))(?P=quote)(?=[ \t;]|$)',
     re.MULTILINE,
 )
 SHELL_HEREDOC = re.compile(
@@ -131,10 +136,11 @@ def shell_code_lines(source):
 
 def unreachable_test_scripts(root, registry=TASKS):
     root = Path(root)
-    scripts = root / 'scripts'
-    candidates = {f'scripts/{path.name}' for path in scripts.iterdir()
-                  if path.is_file() and re.fullmatch(r'test[-_].*\.(py|sh)', path.name)}
-    pending = ['scripts/validate.sh']
+    candidates = {str(path.relative_to(root))
+                  for directory in ('scripts', 'tests', '.github/actions/*', 'templates/config-repository/scripts')
+                  for path in root.glob(f'{directory}/test[-_]*')
+                  if path.is_file() and path.suffix in {'.py', '.sh'}}
+    pending = ['scripts/validate.sh', 'scripts/validate-template.sh']
     for _, command, _ in registry:
         match = TEST_COMMAND.match(shlex.join(command))
         if match:
@@ -153,7 +159,7 @@ def unreachable_test_scripts(root, registry=TASKS):
     if missing:
         raise ValueError(
             'validation never runs ' + ', '.join(missing)
-            + ': add each script to validation_tasks.TASKS or invoke it from a registered test or from scripts/validate.sh')
+            + ': add each script to validation_tasks.TASKS or invoke it from a registered test or validation script')
 
 
 def record(event, **fields):

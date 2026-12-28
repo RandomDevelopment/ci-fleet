@@ -20,7 +20,7 @@ controller property in a separate reviewed change, only for controllers whose
 entire daemon holds disposable ordinary-CI images and default-builder cache:
 
 ```json
-"docker_storage_retention": {"exclusive_fleet_daemon": true}
+{"docker_storage_retention": {"exclusive_fleet_daemon": true}}
 ```
 
 For the multi-host example, assess each controller separately. A shared daemon
@@ -79,9 +79,9 @@ flowchart LR
    ```
 
 3. Edit `fleet.json` to add the organization's real logical mappings. For a new
-   controller, remove the generated `docker_network_policy` block, including any
-   bridge field. Keep `managed_images` present, optional status/storage blocks
-   absent, and the active evidence map empty. Follow the
+   controller, leave the printed Docker network fragment out of `fleet.json`.
+   Keep `managed_images` present, optional policies absent and the active
+   evidence map empty. Follow the
    [first-install stages](#first-install-capability-evidence) below.
 4. Run the strict policy check:
 
@@ -91,15 +91,21 @@ flowchart LR
 
 5. Configure secret **values** in GitHub Environments, root-owned host files, or an external secret manager. The repository stores only names such as `DEPLOY_AUTH`.
 
-The initializer refuses to replace a configured file unless `--force` is explicit. The product of `--max-runners` and `--networks-per-runner` cannot exceed 30, so its fictional `/24` pool never produces networks smaller than `/29` after reserving the controller and operator headroom. It runs non-strict validation because the generated documentation network values are intentionally not deployable. Run `./scripts/init.sh --help` for repository, registry, runner-group, controller, location, capacity, network, bridge, resource, and output options.
+The initializer replaces only the unmodified root example without `--force`.
+It validates the new configuration in strict mode before writing it. It prints
+a separate `docker_network_policy` fragment for review. Replace documentation
+addresses with reviewed operational ranges before proposing that fragment.
+The product of `--max-runners` and `--networks-per-runner` cannot exceed 30.
+That leaves room for the controller and operator reserve in the fictional
+`/24` pool while keeping each network at `/29` or larger. Run
+`./scripts/init.sh --help` for all options.
 
 ### First-install capability evidence
 
 1. Initialize with an actual reviewed merged engine and its reviewed image
-   scalars for the host architecture. Before the first configuration commit,
-   remove generated `docker_network_policy`, including `default_bridge_cidr`.
-   Omit `status_reporting` and `docker_storage_retention`. Keep `managed_images`
-   and an empty `status_reporting_engine_capabilities` map in
+   scalars for the host architecture. The initializer omits network, status,
+   observer and storage policies. Keep `managed_images` and an empty
+   `status_reporting_engine_capabilities` map in
    `engine-rollout-evidence.json`. There is no incumbent for a new controller;
    do not invent active or pending evidence. Validate against the actual prior
    integrated state, then review and merge.
@@ -283,37 +289,23 @@ Host retirement is an explicit reviewed transition:
 
 Deleting one generic controller must not require application workflow changes. Legacy project-specific hosts should remain only until CI, promotion, and deployment no longer reference them.
 
-## Hard rules
+## Review a change
 
-- Public repositories never receive direct access to the trusted self-hosted runner pool.
-- Every project publishes `scripts/ci/plan.json` and implements `./scripts/ci/run.sh <task> --shard INDEX/TOTAL` in its own Docker-defined test environment.
-- `./scripts/ci/run.sh fast` and `full` remain aggregate developer commands; fleet scheduling expands their named tasks across available workers.
-- Every matrix job has a five-minute hard timeout, while expected test payload targets four minutes or less to reserve startup and reporting time.
-- Application workflows submit all independent jobs; infrastructure configuration alone controls worker capacity.
-- A GitHub runner group is assigned to exactly one runner pool.
-- CI runner pools and deployment host groups are separate trust roles.
-- Production deployment is manual and requires GitHub Environment approval.
-- Controller engine revisions, reusable workflows, and third-party actions are pinned to immutable commits.
-- Configuration contains logical identifiers only. Secret values, private host details, and credentials never enter Git.
-- Promoted artifacts are container image digests; production does not rebuild a different image.
+Use the [schema](fleet.schema.json) for field names and the
+[validator](scripts/validate.py) for relationships between pools, controllers
+and projects. The [policy tests](scripts/test_policy.py) include rejection cases.
 
-`fleet.schema.json` provides editor completion and structural documentation. `scripts/validate.py` is the authoritative dependency-free policy check, including cross-object relationships JSON Schema cannot express clearly.
+- Each pool needs a distinct non-default GitHub runner group. Controllers in one pool share its routing labels. A routing label can belong to only one pool.
+- Each repository may appear only once in a pool's allowlist, regardless of case.
+- The names `development`, `staging` and `production` must match the host group class. Production deployment is manual and requires GitHub Environment approval even when the environment has a different name.
 
-## Five-minute parallelism contract
+Check the real runner-group access separately. Keep public repositories
+off trusted workers and use dedicated hosts for deployment. Require manual
+production approval and promote the tested digest without rebuilding.
 
-Projects divide their total test-minutes into independent named tasks and deterministic shards. Forty-five test-minutes require at least nine perfectly balanced five-minute jobs in theory. In practice, projects should create additional shards targeting four minutes of test payload so checkout, image preparation, and reporting remain inside the five-minute job ceiling.
-
-```mermaid
-flowchart LR
-  P[plan.json] --> M[GitHub matrix]
-  M --> A[lint]
-  M --> B[unit 1 of 4]
-  M --> C[unit 2 of 4]
-  M --> D[integration 1 of 3]
-  M --> E[other independent shards]
-```
-
-Adding workers reduces wall-clock time only while independent shards remain queued. A genuinely indivisible test longer than five minutes must be optimized, split, or moved into an explicitly slower scheduled class outside ordinary CI.
+Size shards using measured durations. Leave time for checkout and startup.
+Move indivisible work that cannot finish within five minutes to a slower
+scheduled job. Set capacity in the pool, independent of application workflows.
 
 ## Repository map
 
@@ -326,7 +318,6 @@ Adding workers reduces wall-clock time only while independent shards remain queu
 | `scripts/test_policy.py` | Regression tests proving unsafe configurations fail closed |
 | `examples/multi-host/fleet.json` | Fictional two-project, two-location controller topology |
 | `SECURITY.md` | Secret handling and vulnerability reporting |
-| `AGENTS.md` | Non-negotiable rules for humans and coding agents |
 
 ## Public and private boundary
 

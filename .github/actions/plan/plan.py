@@ -39,21 +39,33 @@ def exact_keys(value: Any, required: set[str], path: str, optional: set[str] | N
         fail(f"{path} contains unknown keys: {', '.join(sorted(unknown))}")
 
 
-def load_plan(path: Path) -> dict[str, Any]:
+def load_json(path: Path) -> Any:
+    def unique_fields(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+        fields = dict(pairs)
+        if len(fields) != len(pairs):
+            fail(f"duplicate field in {path}")
+        return fields
+
     try:
-        value = json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=unique_fields)
     except FileNotFoundError:
         fail(f"{path} was not found")
     except json.JSONDecodeError as exc:
         fail(f"{path}:{exc.lineno}:{exc.colno} is not valid JSON: {exc.msg}")
+
+
+def load_plan(path: Path) -> dict[str, Any]:
+    value = load_json(path)
     exact_keys(value, PLAN_KEYS, "$", {"$schema"})
+    if "$schema" in value and not isinstance(value["$schema"], str):
+        fail("$schema must be a string")
     return value
 
 
 def validate_and_expand(plan: dict[str, Any], group: str) -> tuple[dict[str, list[dict[str, Any]]], int]:
     if group not in {"fast", "full"}:
         fail("group must be fast or full")
-    if plan["schema_version"] != 1:
+    if type(plan["schema_version"]) is not int or plan["schema_version"] != 1:
         fail("$.schema_version must equal 1")
     if plan["target_wall_clock_minutes"] != 5:
         fail("$.target_wall_clock_minutes must equal 5")
@@ -68,6 +80,7 @@ def validate_and_expand(plan: dict[str, Any], group: str) -> tuple[dict[str, lis
 
     seen: set[str] = set()
     has_fast = False
+    full_jobs = 0
     include: list[dict[str, Any]] = []
     estimated_total = 0
     for index, task in enumerate(tasks):
@@ -83,7 +96,7 @@ def validate_and_expand(plan: dict[str, Any], group: str) -> tuple[dict[str, lis
         seen.add(task_id)
 
         groups = task["groups"]
-        if not isinstance(groups, list) or not groups or any(value not in {"fast", "full"} for value in groups):
+        if not isinstance(groups, list) or not groups or any(value not in ("fast", "full") for value in groups):
             fail(f"{path}.groups must contain fast and/or full")
         if len(groups) != len(set(groups)):
             fail(f"{path}.groups must be unique")
@@ -94,8 +107,12 @@ def validate_and_expand(plan: dict[str, Any], group: str) -> tuple[dict[str, lis
         shards = task["shards"]
         if type(shards) is not int or shards < 1:
             fail(f"{path}.shards must be a positive integer")
+        # Every task is in full. Bound expansion before allocating any rows for this task.
+        full_jobs += shards
+        if full_jobs > 256:
+            fail(f"expanded full matrix has {full_jobs} jobs; GitHub permits at most 256")
         estimate = task["estimated_minutes_per_shard"]
-        if type(estimate) not in {int, float} or isinstance(estimate, bool) or estimate <= 0 or estimate > target:
+        if type(estimate) not in {int, float} or not 0 < estimate <= target:
             fail(f"{path}.estimated_minutes_per_shard must be greater than zero and at most {target}")
 
         if group in groups:
@@ -112,8 +129,6 @@ def validate_and_expand(plan: dict[str, Any], group: str) -> tuple[dict[str, lis
 
     if not has_fast:
         fail("$.tasks must provide both fast and full coverage")
-    if len(include) > 256:
-        fail(f"expanded {group} matrix has {len(include)} jobs; GitHub permits at most 256")
     return {"include": include}, math.ceil(estimated_total)
 
 

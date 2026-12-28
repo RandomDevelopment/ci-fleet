@@ -253,8 +253,7 @@ check = re.search(r"^perform_check\(\) \{.*?^\}", (repo / "scripts/install-worke
 admission = re.search(r"^reject_isolated_host\(\) \{.*?^\}", (repo / "scripts/install-worker-controller.sh").read_text(), re.M | re.S).group()
 probe = root / "retained-check.sh"
 probe.write_text('''set -Eeuo pipefail
-root=$1
-root_path() { printf '%s%s' "$root" "$1"; }
+root_prefix=$1
 systemctl() { [[ $1 == list-unit-files || $1 == list-units ]]; }
 retained_installed_ref=true
 config_ref=retained

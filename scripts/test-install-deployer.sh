@@ -449,6 +449,9 @@ config=$root/etc/ci-fleet-deployer/deployer.conf
 
 FAKE_DF_REQUIRE_EXISTING=1 expect_failure 'installed deployer lock boundary is absent or unsafe' "$installer" --check --config "$config" >/dev/null
 
+printf 'PRODUCTION_AUTHORIZATION_EVIDENCE_PATH=%s\n' "$production_gate" >>"$config"
+expect_failure 'production authorization evidence is forbidden outside production' "$installer" --check --config "$config" >/dev/null
+
 write_evidence production example-production
 write_config production example-production
 expect_failure 'production authorization evidence must be a regular file' "$installer" --check --config "$config" >/dev/null

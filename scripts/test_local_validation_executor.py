@@ -2,8 +2,9 @@
 """Acceptance tests for system-manager stage ownership on a disposable worker."""
 from __future__ import annotations
 
-import importlib.util
+import ast
 import hashlib
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -88,6 +89,48 @@ class ReceiptTests(unittest.TestCase):
 
 
 class AdmissionTests(unittest.TestCase):
+    def test_executor_leaves_process_tree_management_to_systemd(self):
+        tree = ast.parse(MODULE_PATH.read_bytes())
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Call):
+                self.assertNotIn(ast.unparse(node.func), {"os.kill", "os.killpg", "os.pidfd_open",
+                                                          "signal.pidfd_send_signal", "os.waitpid"})
+            if isinstance(node, ast.Constant) and isinstance(node.value, str):
+                self.assertNotIn("/proc", node.value)
+                self.assertNotIn("PR_SET_CHILD_SUBREAPER", node.value)
+
+    def test_configuration_stage_limits_and_timeout_receipt(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+
+            def launch(command, **kwargs):
+                self.assertEqual(command[0], "systemd-run")
+                self.assertIn("--expand-environment=no", command)
+                settings = [arg.removeprefix("--property=") for arg in command if arg.startswith("--property=")]
+                properties = dict(item.split("=", 1) for item in settings)
+                self.assertEqual(len(settings), len(properties))
+                for name, value in {
+                    "User": "ci-fleet-validation", "ExitType": "cgroup", "KillMode": "control-group",
+                    "RuntimeMaxSec": "17s", "TimeoutStopSec": "60s", "SendSIGKILL": "yes",
+                    "Restart": "no", "Delegate": "no", "NoNewPrivileges": "yes",
+                    "ProtectControlGroups": "yes", "ProtectSystem": "strict", "CapabilityBoundingSet": "",
+                }.items():
+                    self.assertEqual(properties[name], value, name)
+                self.assertLessEqual({"-/run/docker.sock", "-/var/run/docker.sock", "-/run/systemd/private",
+                                      "-/run/dbus/system_bus_socket"}, set(properties["InaccessiblePaths"].split()))
+                finish = Path(properties["ExecStopPost"].split()[-1])
+                finish.with_name("result.json").write_text(json.dumps(
+                    {"SERVICE_RESULT": "timeout", "EXIT_CODE": "killed", "EXIT_STATUS": "TERM"}))
+                return SimpleNamespace(returncode=0, poll=lambda: 0)
+
+            with patch.object(executor, "require_worker"), patch.object(executor, "job_account"), \
+                    patch.object(executor, "tempfile") as scratch, patch.object(executor, "time") as clock, \
+                    patch.object(executor.subprocess, "Popen", side_effect=launch), patch.object(executor.subprocess, "run"):
+                scratch.TemporaryDirectory.return_value.__enter__.return_value = directory
+                clock.monotonic.side_effect = [100, 117]
+                with self.assertRaises(subprocess.TimeoutExpired):
+                    executor.run(["true"], root, {}, root / "stage.log", 17, user=executor.USER)
+
     def test_job_account_rejects_privileged_primary_and_supplementary_groups_before_launch(self):
         account = SimpleNamespace(pw_uid=1001, pw_gid=1001, pw_shell="/usr/sbin/nologin")
         for group_name, members, groups, accepted in (

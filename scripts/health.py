@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 sys.dont_write_bytecode = True
-from status_auth import sign_headers
+from status_auth import read_status_key, sign_headers
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
@@ -1142,16 +1142,10 @@ def _send_status(
     key_file = values.get("CI_FLEET_HEALTH_STATUS_KEY_FILE")
     if not key_file:
         return 1
-    path = Path(key_file)
     try:
-        info = path.stat()
-        expected_owner = os.getuid() if os.environ.get("CI_FLEET_TESTING") == "1" else 0
-        if info.st_uid != expected_owner or stat.S_IMODE(info.st_mode) & 0o077:
-            return 1
-        key = path.read_bytes()
-    except OSError:
-        return 1
-    if not 32 <= len(key) <= 128:
+        owner = os.getuid() if os.environ.get("CI_FLEET_TESTING") == "1" else 0
+        key = read_status_key(Path(key_file), owner)
+    except (OSError, ValueError):
         return 1
     body = json.dumps(report, separators=(",", ":"), sort_keys=True).encode()
     if len(body) > 32_768:

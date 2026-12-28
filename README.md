@@ -44,7 +44,7 @@ group restricted to selected private repositories.
 | Verify an authorized staging deployment and rollback | [First staging deployment](docs/STAGING-QUICKSTART.md) |
 
 See [operator workflows](docs/OPERATOR-WORKFLOWS.md) for role boundaries,
-prerequisites and stop conditions. Agents start with the [task checklist](AGENTS.md#route-the-task).
+prerequisites and stop conditions.
 
 ## Project status
 
