@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -81,8 +82,12 @@ func TestNewRunnerUsesProxyDirectoryAndAllowsNestedSharedLock(t *testing.T) {
 				t.Error(err)
 			}
 			var payload struct {
+				User       string
 				Env        []string
-				HostConfig struct{ Binds []string }
+				HostConfig struct {
+					Binds         []string
+					RestartPolicy struct{ Name string }
+				}
 			}
 			if err := json.NewDecoder(request.Body).Decode(&payload); err != nil {
 				t.Error(err)
@@ -90,8 +95,12 @@ func TestNewRunnerUsesProxyDirectoryAndAllowsNestedSharedLock(t *testing.T) {
 			if len(payload.HostConfig.Binds) != 2 || payload.HostConfig.Binds[0] != "/run/lock/ci-fleet:/run/ci-fleet/locks" || payload.HostConfig.Binds[1] != hostDockerProxySocket+":/var/run/docker.sock" {
 				t.Errorf("runner Docker mounts bypass proxy: %v", payload.HostConfig.Binds)
 			}
-			if !strings.Contains(strings.Join(payload.Env, "\n"), "DOCKER_HOST=unix:///run/ci-fleet/locks/docker.sock") {
-				t.Errorf("runner Docker endpoint bypasses proxy: %v", payload.Env)
+			if payload.User != "runner" || !slices.Contains([]string{"", "no"}, payload.HostConfig.RestartPolicy.Name) {
+				t.Error("the job runner must be unprivileged and cannot restart")
+			}
+			if len(payload.Env) != 2 || !slices.Contains(payload.Env, "ACTIONS_RUNNER_INPUT_JITCONFIG=fixture") ||
+				!slices.Contains(payload.Env, "DOCKER_HOST=unix:///run/ci-fleet/locks/docker.sock") {
+				t.Error("expected only per-runner JIT configuration and the proxy endpoint")
 			}
 			created = true
 			w.WriteHeader(http.StatusCreated)

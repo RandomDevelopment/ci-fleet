@@ -108,6 +108,19 @@ cp -a "$repo_root/templates/config-repository/." "$config_checkout/"
 fixture_engine_ref=$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["controllers"]["example-ci-01"]["engine_ref"])' "$config_checkout/fleet.json")
 python3 "$repo_root/templates/config-repository/scripts/init.py" --organization acme-org --project example-repo --repository acme-org/example-repo --runner-group example-ci-experimental --controller example-ci-01 --location example-site --engine-ref "$fixture_engine_ref" \
   --architecture amd64 --controller-image-digest "sha256:$(printf '3%.0s' {1..64})" --runner-image-digest "sha256:$(printf '4%.0s' {1..64})" --output "$config_checkout/fleet.json" --force
+# Simulate a later network policy proposal after separate runtime activation.
+python3 - "$config_checkout/fleet.json" <<'PYFIXTURE'
+import json,sys
+from pathlib import Path
+path=Path(sys.argv[1]); value=json.loads(path.read_text())
+controller=value["controllers"]["example-ci-01"]
+assert "docker_network_policy" not in controller
+controller["docker_network_policy"]={
+    "networks_per_runner":1, "reserve_subnets":1,
+    "default_address_pools":[{"base":"198.51.100.0/24", "size":26}],
+}
+path.write_text(json.dumps(value,indent=2)+'\n')
+PYFIXTURE
 # Synthetic evidence tests policy wiring, not this historical fixture engine's capabilities.
 python3 - "$config_checkout/engine-rollout-evidence.json" "$fixture_engine_ref" <<'PY'
 import json,sys
@@ -119,7 +132,7 @@ value['status_reporting_engine_capabilities']['example-ci-01']={
 }
 path.write_text(json.dumps(value,indent=2)+'\n')
 PY
-if python3 "$config_checkout/scripts/validate.py" --config "$config_checkout/fleet.json" --strict >/dev/null 2>&1; then fail 'unreviewed initializer network placeholder passed strict validation'; fi
+if python3 "$config_checkout/scripts/validate.py" --config "$config_checkout/fleet.json" --strict >/dev/null 2>&1; then fail 'unreviewed network placeholder passed strict validation'; fi
 python3 - "$config_checkout/fleet.json" <<'PY'
 import json,sys
 from pathlib import Path
@@ -159,6 +172,7 @@ for _ in {1..100}; do
   sleep 0.05
 done
 if callback_curl -fsS "http://127.0.0.1:$routing_port/" -o /dev/null 2>/dev/null; then fail 'callback outlived its bootstrap parent'; fi
+[[ ! -e ${callback_socket%/*} ]] || fail 'cancelled bootstrap retained its portal directory'
 registration_marker=$routing_root/etc/ci-fleet/bootstrap-registration.pending
 [[ -f $registration_marker && $(stat -c %a "$registration_marker") == 600 ]] || fail 'cancelled portal lost registration uncertainty'
 if CI_FLEET_TESTING=1 CI_FLEET_ROOT_PREFIX=$routing_root "$bootstrap" --organization acme-org --instance example-ci-01 \
@@ -496,9 +510,12 @@ class Manifest(HTMLParser):
     def handle_starttag(self,tag,attributes):
         values=dict(attributes)
         if tag=='input' and values.get('name')=='manifest':
-            self.permissions=json.loads(values['value'])['default_permissions']
+            manifest = json.loads(values["value"])
+            assert manifest["public"] is False
+            self.permissions = manifest["default_permissions"]
 page=Manifest(); page.feed(open(sys.argv[1]).read())
-assert page.permissions['actions']=='read' and page.permissions['pull_requests']=='read'
+assert page.permissions == {"contents": "read", "metadata": "read", "organization_self_hosted_runners": "write",
+                            "actions": "read", "pull_requests": "read"}
 PY
 zero_state=$(python3 - "$tmp/zero.html" <<'PY'
 import html,re,sys,urllib.parse

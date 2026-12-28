@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
+import configparser
 import copy
 import json
 import os
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import health
 
@@ -45,7 +46,90 @@ def network_policy_values() -> dict[str, str]:
     }
 
 
+class FleetUnitTests(unittest.TestCase):
+    def unit(self, name, section, *, suffix=None):
+        path = ROOT / "host/systemd" / f"ci-fleet-{name}.{suffix or section.lower()}"
+        config = configparser.ConfigParser(interpolation=None)
+        config.optionxform = str
+        config.read_string(path.read_text())
+        return config[section]
+
+    def test_controller_disk_admission_mount_is_read_only_and_narrow(self):
+        import yaml
+
+        services = yaml.safe_load((ROOT / "deploy/compose.yaml").read_text())["services"]
+        target = "/run/ci-fleet-disk-admission"
+        mounts = [volume for volume in services["controller"]["volumes"]
+                  if isinstance(volume, dict) and volume.get("target") == target]
+        self.assertEqual(mounts, [{"type": "bind", "source": "${CI_FLEET_ROOT_PREFIX:-}/var/lib/ci-fleet/disk-admission",
+                                   "target": target, "read_only": True, "bind": {"create_host_path": False}}])
+        self.assertNotIn("volumes_from", services["controller"])
+
+    def test_maintenance_schedules_and_service_targets(self):
+        for name, interval in (("capacity", "30s"), ("health", "5min"), ("drift", "15min"),
+                               ("reconcile", "5min"), ("cleanup", "hourly"), ("tester-health", "5m"),
+                               ("tester-cleanup", "15m"), ("observer-publish", "30s"),
+                               ("tester-observer-publish", "30s"), ("deployer-observer-publish", "30s")):
+            with self.subTest(timer=name):
+                timer = self.unit(name, "Timer")
+                service = f"ci-fleet-{name}.service"
+                self.assertEqual(timer.get("Unit", service), service)
+                self.assertIn("ExecStart", self.unit(name, "Service"))
+                key = "OnUnitInactiveSec" if name.endswith("-observer-publish") else "OnUnitActiveSec"
+                self.assertEqual(timer["OnCalendar" if name == "cleanup" else key], interval)
+        cleanup = self.unit("cleanup", "Service")
+        self.assertEqual(cleanup["TimeoutStartSec"], "15min")
+        self.assertEqual(cleanup["EnvironmentFile"], "/etc/ci-fleet/ci-fleet.env")
+        self.assertEqual(cleanup["WorkingDirectory"], "/opt/ci-fleet/current")
+        self.assertEqual(cleanup["ExecStart"], "/opt/ci-fleet/current/scripts/cleanup.sh --apply")
+
+    def test_observers_have_only_loopback_and_their_own_backend_credential(self):
+        for name, role in (("observer", ""), ("tester-observer", "-tester"), ("deployer-observer", "-deployer")):
+            with self.subTest(role=role):
+                listener = self.unit(name, "Socket")
+                self.assertEqual({k: v for k, v in listener.items() if k.startswith("Listen")},
+                                 {"ListenStream": "127.0.0.1:80"})
+                self.assertEqual(listener["Accept"], "no")
+                self.assertEqual(listener.get("Service", f"ci-fleet-{name}.service"), f"ci-fleet-{name}.service")
+                self.assertNotIn("BindsTo", self.unit(name, "Unit", suffix="socket"))
+                service = self.unit(name, "Service")
+                self.assertEqual(service["LoadCredential"], f"backend-bearer:/etc/ci-fleet{role}/observer/backend-bearer")
+                self.assertEqual(service["SupplementaryGroups"], f"ci-fleet-{name}")
+                self.assertEqual(service["CapabilityBoundingSet"], "")
+                self.assertEqual(service["ProtectSystem"], "strict")
+                for option in ("DynamicUser", "PrivateNetwork", "NoNewPrivileges", "PrivateDevices", "ProtectHome"):
+                    self.assertEqual(service[option], "yes", option)
+                self.assertLessEqual({"-/run/docker.sock", "-/var/lib/docker", f"/etc/ci-fleet{role}",
+                                      f"/var/lib/ci-fleet{role}"}, set(service["InaccessiblePaths"].split()))
+                self.assertEqual((service["MemoryMax"], service["TasksMax"], service["CPUQuota"]), ("128M", "24", "25%"))
+
+
 class HealthTests(unittest.TestCase):
+    def test_backup_only_runs_trusted_executables_and_discards_output(self):
+        hook = Path("/fixture/backup")
+        values = {"CI_FLEET_HEALTH_BACKUP_CHECK": str(hook)}
+        with patch.object(Path, "stat") as metadata, patch.object(health.os, "access") as access:
+            run = Mock()
+            info = metadata.return_value
+            info.st_uid, info.st_mode = 0, 0o755
+            access.return_value = True
+            run.return_value.stdout = run.return_value.stderr = "private"
+            for code, expected in ((0, "ok"), (1, "failed")):
+                run.return_value.returncode = code
+                self.assertEqual(health._backup_state(values, run), expected)
+                run.assert_called_once_with([str(hook)])
+                run.reset_mock()
+            for uid, mode, executable in ((1, 0o755, True), (0, 0o775, True), (0, 0o757, True), (0, 0o644, False)):
+                info.st_uid, info.st_mode, access.return_value = uid, mode, executable
+                self.assertEqual(health._backup_state(values, run), "failed")
+            info.st_mode, access.return_value = 0o755, True
+            self.assertEqual(health._backup_state({"CI_FLEET_HEALTH_BACKUP_CHECK": "relative"}, run), "failed")
+            run.assert_not_called()
+
+    def test_capacity_retention_limits(self) -> None:
+        self.assertEqual(health.CAPACITY_RETENTION_SECONDS, 8 * 86400)
+        self.assertEqual((health.CAPACITY_MAX_SAMPLES, health.CAPACITY_COMPACT_SAMPLES), (24000, 26000))
+
     def assert_unavailable_network(self, network: dict) -> None:
         self.assertEqual(network, {"configured": 16, "reserve": 1, "state": "unavailable"})
         snapshot = {**healthy_snapshot(), "docker_network_headroom": network}
@@ -1005,6 +1089,18 @@ class HealthTests(unittest.TestCase):
                 self.assertEqual((result, report["status"]), (2, "unhealthy"))
                 self.assertEqual(report["checks"][-1], {"id": "status_delivery", "status": "critical"})
 
+    def test_rejected_status_key_never_sends_a_request(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, CI_FLEET_TESTING="1"):
+            key = Path(directory) / "key"
+            values = {"CI_FLEET_HEALTH_STATUS_URL": "https://status.example.invalid/v1/status",
+                      "CI_FLEET_HEALTH_STATUS_KEY_FILE": str(key)}
+            for size, mode in ((31, 0o600), (129, 0o600), (64, 0o640), (64, 0o700)):
+                with self.subTest(size=size, mode=mode):
+                    key.write_bytes(b"x" * size)
+                    key.chmod(mode)
+                    self.assertEqual(health._send_status(values, {"controller": {"id": "example-ci-01"}},
+                                                         now=1000, opener=lambda *_a, **_kw: self.fail("sent")), 1)
+
     def test_status_delivery_is_signed_and_outage_is_non_disruptive(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             key = Path(directory) / "status.key"
@@ -1035,9 +1131,22 @@ class HealthTests(unittest.TestCase):
                 self.assertEqual(health._send_status(values, report, now=1_000, nonce="b" * 32, opener=lambda *_args, **_kwargs: (_ for _ in ()).throw(OSError())), 1)
                 self.assertEqual(health._send_status(values, report, now=1_000, nonce="c" * 32, opener=lambda *_args, **_kwargs: (_ for _ in ()).throw(health.http.client.BadStatusLine("bad"))), 1)
                 self.assertEqual(report, original)
-                self.assertEqual(health._send_status({"CI_FLEET_HEALTH_STATUS_URL": "http://unsafe.invalid"}, report), 1)
-                self.assertEqual(health._send_status({"CI_FLEET_HEALTH_STATUS_URL": "https://[bad/v1/status"}, report), 1)
-                self.assertEqual(health._send_status({"CI_FLEET_HEALTH_STATUS_URL": "https://status.example.invalid:bad/v1/status"}, report), 1)
+                for url in (
+                    "http://status.example.invalid/v1/status",
+                    "https:///v1/status",
+                    "https://status.example.invalid/v1/status/",
+                    "https://user@status.example.invalid/v1/status",
+                    "https://:fixture@status.example.invalid/v1/status",
+                    "https://status.example.invalid/v1/status?debug=1",
+                    "https://status.example.invalid/v1/status#fragment",
+                    "https://[bad/v1/status",
+                    "https://status.example.invalid:bad/v1/status",
+                ):
+                    with self.subTest(url=url):
+                        rejected = Mock(return_value=Response())
+                        invalid = {**values, "CI_FLEET_HEALTH_STATUS_URL": url}
+                        self.assertEqual(health._send_status(invalid, report, opener=rejected), 1)
+                        rejected.assert_not_called()
                 legacy = {"CI_FLEET_HEALTH_HEARTBEAT_URL": "https://legacy.invalid"}
                 self.assertEqual(health._send_status(legacy, report), 0)
                 self.assertEqual(health._send_heartbeat(legacy, report, opener=opener), 0)

@@ -146,7 +146,18 @@ func proxyMarkerCount(t *testing.T, fixture *socketProxyTest) int {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return len(markers)
+	remaining := 0
+	for _, marker := range markers {
+		info, err := marker.Info()
+		if errors.Is(err, os.ErrNotExist) {
+			continue // The proxy may have completed the request since ReadDir.
+		}
+		if err != nil || !info.Mode().IsRegular() || info.Size() != 0 {
+			t.Fatalf("mutation marker must be an empty regular file: %v, %v", info, err)
+		}
+		remaining++
+	}
+	return remaining
 }
 
 func waitForProxyMarkerCleanup(t *testing.T, fixture *socketProxyTest) {

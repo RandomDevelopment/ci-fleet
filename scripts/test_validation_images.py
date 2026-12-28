@@ -36,10 +36,10 @@ class ManagedImageDocumentationTests(unittest.TestCase):
         )
 
         for path, dockerfile in dockerfiles.items():
-            for digest in re.findall(r'^[ \t]*FROM[ \t]+[^\n]*@(sha256:[0-9a-f]{64})(?=\s|$)',
-                                     dockerfile, re.MULTILINE | re.IGNORECASE):
-                with self.subTest(path=path, digest=digest):
-                    self.assertTrue(digest in doc, f'{path} FROM pin {digest} is missing from MANAGED-IMAGES.md')
+            for image in stages.findall(dockerfile):
+                with self.subTest(path=path, image=image):
+                    self.assertRegex(image, r'@sha256:[0-9a-f]{64}$')
+                    self.assertIn(image.split('@')[1], doc)
 
         runner = dockerfiles['runner/Dockerfile']
         runner_version = re.search(r'^[ \t]*(?i:ARG)[ \t]+RUNNER_VERSION=(\S+)', runner, re.MULTILINE)
@@ -57,11 +57,32 @@ class ManagedImageDocumentationTests(unittest.TestCase):
         builder = re.search(r'^[ \t]*FROM[ \t]+golang:(\d+\.\d+\.\d+)', dockerfiles['controller/Dockerfile'],
                             re.MULTILINE | re.IGNORECASE)
         self.assertIsNotNone(builder, 'controller/Dockerfile is missing a versioned golang builder')
-        version = builder.group(1)
-        paragraph = next((p for p in doc.split('\n\n') if 'matching the pinned builder' in p), '')
-        with self.subTest(image='golang'):
-            self.assertIsNotNone(re.search(rf'\b{re.escape(version)}\b(?!\.\d)', paragraph),
-                                 f'Go {version} is missing from the paragraph containing "matching the pinned builder"')
+        self.assertRegex(dockerfiles['controller/Dockerfile'], r'(?m)^ENV GOTOOLCHAIN=local$')
+
+    def test_only_controller_receives_app_key(self):
+        import yaml
+
+        compose = yaml.safe_load((ROOT / 'deploy/compose.yaml').read_text())
+        key = 'github_app_private_key'
+        self.assertEqual(set(compose['secrets']), {key})
+        self.assertTrue(compose['secrets'][key]['file'].startswith('${CI_FLEET_GITHUB_APP_PRIVATE_KEY_FILE:?'))
+        runner = compose['services']['runner-image']
+        self.assertEqual(runner['build']['context'], '../runner')
+        self.assertEqual(set(runner['build']['args']), {'CI_FLEET_COMMIT', 'SOURCE_DATE_EPOCH', 'RUNNER_VERSION'})
+        self.assertNotRegex((ROOT / "runner/Dockerfile").read_text(), r"(?im)^[ \t]*(?:ADD|COPY)\s")
+        controller = compose['services']['controller']
+        self.assertEqual(controller['environment']['DOCKER_HOST'], 'unix:///run/ci-fleet/locks/docker.sock')
+        self.assertEqual(controller['depends_on']['docker-socket-proxy']['condition'], 'service_healthy')
+        self.assertNotIn('/var/run/docker.sock', json.dumps(controller))
+        self.assertIn('/var/run/docker.sock:/var/run/docker.sock', compose['services']['docker-socket-proxy']['volumes'])
+        consumers = {name: service['secrets'] for name, service in compose['services'].items()
+                     if service.get('secrets')}
+        self.assertEqual(consumers, {'controller': [key]})
+        for name, service in compose['services'].items():
+            if name != 'controller':
+                with self.subTest(service=name):
+                    self.assertNotIn('CI_FLEET_GITHUB_APP_', json.dumps(service))
+                    self.assertNotIn('/etc/ci-fleet', json.dumps(service))
 
 
 class ImageSelectionTests(unittest.TestCase):

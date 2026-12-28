@@ -1,72 +1,36 @@
-# Project Compliance Checklist
+# Project cutover checklist
 
-A project MUST complete this checklist before its existing required CI is moved to ci-fleet.
+Keep the existing required path until you have evidence from the adopting
+project for each item. Passing the fleet's example tests alone is insufficient.
 
 ## Project contract
 
-- [ ] `scripts/ci/plan.json` declares every ordinary task and deterministic shard count.
-- [ ] `scripts/ci/run.sh <task> --shard INDEX/TOTAL` exists and is executable.
-- [ ] `scripts/ci/run.sh fast` and `full` remain working aggregate local commands.
-- [ ] Every task/shard runs project validation inside project-owned containers.
-- [ ] Every ordinary matrix job has `timeout-minutes: 5`.
-- [ ] Expected test payload per shard is four minutes or less.
-- [ ] Fast tasks are included in the full group.
-- [ ] Task IDs are unique and the expanded matrix stays within 256 jobs.
-- [ ] The runner host does not provide the project language runtime.
-- [ ] Local aggregate and CI shard execution use the same task implementations.
+- [ ] The [planner](../.github/actions/plan/plan.py) accepts both groups.
+      The matrix covers every ordinary test, with deterministic shards.
+- [ ] Both local aggregates and every direct shard run in the same project
+      containers without host runtimes.
+- [ ] Simultaneous runs, attempts, tasks and shards have separate resources
+      and caches. Check the [isolation contract](PROJECT-STANDARD.md#docker-isolation-and-cleanup).
+- [ ] Inspect containers, networks, volumes and workspaces after success,
+      forced failure, cancellation, timeout and a repeat run. Confirm cleanup
+      leaves concurrent work intact and recovers abandoned resources.
 
-## Isolation
+## Access
 
-- [ ] Compose project names are unique per run, attempt, task, and shard.
-- [ ] No fixed `container_name` exists.
-- [ ] No fixed host port is published.
-- [ ] Tests use internal service DNS where possible.
-- [ ] Cache names are scoped by repository and purpose.
-- [ ] Run-owned Docker resources remain identifiable after interruption.
-
-## Cleanup
-
-- [ ] Cleanup is registered before resources are created.
-- [ ] Success leaves no disposable run resources.
-- [ ] Test failure leaves no disposable run resources.
-- [ ] Cancellation recovery has been verified.
-- [ ] Repeated runs do not accumulate inactive volumes.
-- [ ] Cleanup never performs an unrestricted global prune.
-
-## Permissions and secrets
-
-- [ ] Ordinary CI explicitly declares `permissions: contents: read`.
-- [ ] Fork pull-request jobs do not receive secrets or write tokens.
-- [ ] Normal CI has no deployment or release credentials.
-- [ ] Required test secrets are explicitly named.
-- [ ] No blanket secret inheritance is used by default.
-- [ ] Logs, artifacts, caches, and images contain no secrets.
-
-## Privileged separation
-
-- [ ] Deployment jobs use a separate runner group.
-- [ ] Release and repository-writing jobs use a separate runner group.
-- [ ] Internal-network jobs use a restricted runner group.
-- [ ] Read-only CI cannot select a privileged group through project-controlled input.
+- [ ] Verify the effective read-only token and runner-group access. Test
+      untrusted revisions and ensure inputs cannot select privileged groups.
+- [ ] Confirm only named test secrets reach authorized jobs. Inspect logs,
+      artifacts, caches and images for leaks. Forks receive no secrets.
+- [ ] Verify separate routing and credentials for deployment, publication,
+      repository changes and internal access.
 
 ## Migration proof
 
-- [ ] Manual experimental run passed.
-- [ ] Old and new CI ran on the same commits.
-- [ ] Results and artifacts matched.
-- [ ] Resource consumption, total test-minutes, shard durations, and wall-clock duration were recorded.
-- [ ] Forced failure cleanup passed.
-- [ ] Cancellation cleanup passed.
-- [ ] Existing required checks remained available during validation.
-- [ ] Rollback instructions were tested.
-- [ ] Project-specific runners were retained through the observation period.
+- [ ] Run the [manual check](../examples/workflows/experimental-smoke.yml.example)
+      in the authorized project. [Compare both runs](MIGRATING-EXISTING-CI.md#step-7-parallel-validation) on identical commits.
+      Resolve differences in results and artifacts.
+- [ ] Record test-minutes, wall time, shard durations and resource use.
+      Verify the five-minute ceiling under realistic load.
+- [ ] Test rollback and retain the previous runners through the observation period.
 
-## Engine and configuration validation migration
-
-The [local validation contract](LOCAL-VALIDATION.md) governs replacement of
-engine and configuration hosted validation. It leaves application fleet jobs
-and their five-minute task contract unchanged. Preserve independent review,
-current required checks and recovery until complete local parity and deliberate
-policy cutover pass. Optional hosted convenience is separate from a policy
-requiring hosted success. Record template adoption and live-host acceptance
-separately from engine implementation.
+Engine and configuration checks have their own [cutover gates](LOCAL-VALIDATION.md#cutover-gates).

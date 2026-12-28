@@ -54,47 +54,22 @@ Never store credentials, private keys, tokens, real environment files, or host i
 
 ## 4. Implement the project contract
 
-The project must provide:
-
-```text
-scripts/ci/plan.json
-scripts/ci/run.sh <task> --shard INDEX/TOTAL
-scripts/ci/run.sh fast
-scripts/ci/run.sh full
-```
-
-Follow [Project CI Standard](PROJECT-STANDARD.md). Existing projects must follow [Migrating Existing CI](MIGRATING-EXISTING-CI.md) and complete the [Compliance Checklist](COMPLIANCE-CHECKLIST.md).
-
-Application runtimes, dependencies, service containers, migrations, test fixtures, task selection, and run-owned cleanup belong to the project. The fleet host must not provide them.
+Implement the [project contract](PROJECT-STANDARD.md). Existing projects
+follow the [migration steps](MIGRATING-EXISTING-CI.md). Projects may opt
+into [APT cache integration](APT-CACHE.md#project-build-examples). Verify
+local builds also work without a cache.
 
 ## 5. Add the read-only workflow
 
-Projects may opt into [APT build-secret and runtime-container examples](APT-CACHE.md#project-build-examples) when their pool enables a cache. Keep endpoints out of project files. APT in project containers does not inherit runner configuration automatically. Local builds must also work without a cache.
-
-Start from `examples/workflows/parallel-ci.yml.example` and:
-
-- pin ci-fleet actions to a reviewed immutable commit;
-- declare `permissions: contents: read`;
-- select only the normal shared CI label;
-- expand the project task plan;
-- set five-minute timeouts on ordinary jobs;
-- pass only explicitly required test secrets;
-- keep release, branch mutation, deployment, and internal-network access out of the workflow.
-
-The workflow should not name a host, site, controller, instance, or scale set. It selects the shared capability label, allowing GitHub to route work to any healthy location.
+Start with the [manual example](../examples/workflows/experimental-smoke.yml.example).
+After it passes, adapt the [parallel example](../examples/workflows/parallel-ci.yml.example)
+to the shared label. Pin the planner action to a reviewed engine commit.
+Review all triggers before authorizing a new workflow.
 
 ## 6. Prove the migration
 
-1. Validate all direct task/shard commands through project containers.
-2. Run fast and full aggregates locally.
-3. Dispatch one harmless manual shard.
-4. Compare old and new CI on the same commits.
-5. Verify success, failure, cancellation, timeout, cleanup, and repeated concurrency.
-6. Record shard timings and rebalance work approaching the ceiling.
-7. Keep the old required path available until rollback is proven.
-8. Cut over required checks only after the compliance checklist passes.
-
-Adding more hosts during this process requires no project workflow change because every compatible host shares the routing label.
+Collect [cutover evidence](COMPLIANCE-CHECKLIST.md) in the adopting repository.
+Keep the existing required checks until that evidence passes review.
 
 ## 7. Remove a project
 
@@ -104,16 +79,4 @@ Adding more hosts during this process requires no project workflow change becaus
 4. Revoke project test secrets that are no longer needed.
 5. Confirm no queued job still targets the shared label.
 
-Do not edit or rebuild fleet hosts. Other projects and locations continue operating normally.
-
-## Onboarding checklist
-
-- [ ] Repository is private and trusted for the shared Docker-host boundary.
-- [ ] Private configuration declares it and validates.
-- [ ] The fresh admission observation matches the reviewed GitHub runner-group policy.
-- [ ] Public repository access remains disabled.
-- [ ] Project Docker contract passes locally.
-- [ ] Ordinary workflow is read-only and uses the shared label.
-- [ ] Privileged jobs use separate routing.
-- [ ] Manual proof, parallel comparison, cleanup tests, and rollback pass.
-- [ ] Existing required CI remains until cutover is complete.
+Leave fleet hosts unchanged so other projects can keep using the shared label.

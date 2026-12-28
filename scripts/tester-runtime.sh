@@ -519,9 +519,10 @@ if [[ $action != --remove && $action != --cleanup ]]; then
   for role_path in /etc/ci-fleet /var/lib/ci-fleet /opt/ci-fleet/current /opt/ci-fleet/manager/current \
     /etc/ci-fleet-deployer /var/lib/ci-fleet-deployer /var/lib/ci-fleet-deployer-container-credentials /opt/ci-fleet-deployer \
     /etc/ci-fleet-status /var/lib/ci-fleet-status /opt/ci-fleet-status /var/lib/ci-fleet-status-installer; do
-    [[ ! -e $(root_path "$role_path") && ! -L $(root_path "$role_path") ]] || die 'another ci-fleet host role is present'
+    [[ ! -e "$root_prefix$role_path" && ! -L "$root_prefix$role_path" ]] || die 'another ci-fleet host role is present'
   done
-  for role_unit in "$(root_path /etc/systemd/system)"/ci-fleet-deployer* "$(root_path /etc/systemd/system)"/ci-fleet-health* "$(root_path /etc/systemd/system)"/ci-fleet-cleanup* "$(root_path /etc/systemd/system)"/ci-fleet-reconcile* "$(root_path /etc/systemd/system)"/ci-fleet-drift* "$(root_path /etc/systemd/system)"/ci-fleet-capacity* "$(root_path /etc/systemd/system)"/ci-fleet-status-receiver* "$(root_path /etc/systemd/system)"/actions.runner*; do
+  systemd_dir=$root_prefix/etc/systemd/system
+  for role_unit in "$systemd_dir"/ci-fleet-deployer* "$systemd_dir"/ci-fleet-health* "$systemd_dir"/ci-fleet-cleanup* "$systemd_dir"/ci-fleet-reconcile* "$systemd_dir"/ci-fleet-drift* "$systemd_dir"/ci-fleet-capacity* "$systemd_dir"/ci-fleet-status-receiver* "$systemd_dir"/actions.runner*; do
     [[ ! -e $role_unit && ! -L $role_unit ]] || die 'another ci-fleet host role is present'
   done
   for inventory_kind in list-unit-files list-units; do
