@@ -12,6 +12,7 @@ import re
 import shlex
 import signal
 import subprocess
+import sys
 import tarfile
 import tempfile
 import time
@@ -43,6 +44,48 @@ def release_archive(root, tracked):
     return archive.getvalue()
 
 
+def cleanup(*args):
+    try:
+        return subprocess.run(args, capture_output=True, text=True, timeout=60)
+    except (OSError, subprocess.TimeoutExpired):
+        return subprocess.CompletedProcess(args, 1, stdout="", stderr="")
+
+
+def cleanup_resources(client, containers, images, builders, managed_images):
+    failures = set()
+
+    def checked(operation, *args):
+        result = cleanup("docker", *args)
+        if result.returncode:
+            failures.add(operation)
+            return set()
+        return set(result.stdout.splitlines())
+
+    def remove(kind, owned, inventory, command):
+        if not owned:
+            return
+        present = owned & checked(kind + " inventory", *inventory)
+        for name in sorted(present):
+            checked(kind + " removal", *command, name)
+        if present and owned & checked(kind + " inventory", *inventory):
+            failures.add(kind + " remaining")
+
+    if managed_images:
+        for name in checked("managed builder record", "exec", client, "cat", "/apt-build.log.builder"):
+            if not re.fullmatch(r"ci-fleet-managed-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", name):
+                failures.add("managed builder record")
+                continue
+            builders.append(name)
+            images.extend(image + "-staged-" + name.removeprefix("ci-fleet-managed-") for image in managed_images)
+    buildx = ("exec", client, "docker", "buildx")
+    remove("builder", set(builders), (*buildx, "ls", "--format", "{{.Name}}"), (*buildx, "rm", "--force"))
+    containers.extend("buildx_buildkit_" + name + "0" for name in builders)
+    remove("container", set(containers), ("container", "ls", "--all", "--format", "{{.Names}}"), ("rm", "-f", "-v"))
+    remove("image", {name + ":latest" for name in images},
+           ("image", "ls", "--format", "{{.Repository}}:{{.Tag}}"), ("image", "rm"))
+    return failures
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--reference-runner')
@@ -60,7 +103,7 @@ def main():
     base_image = next(line.split()[1] for line in runner_definition if line.startswith("FROM "))
     snapshot = next(line.split("=", 1)[1] for line in runner_definition if line.startswith("ARG DEBIAN_SNAPSHOT="))
     epoch = next(line.split("=", 1)[1] for line in runner_definition if line.startswith("ARG SOURCE_DATE_EPOCH="))
-    containers, images, builders = [], [], []
+    containers, images, builders, managed_images = [], [], [], []
     build_client = cache = None
     measurements = []
     with tempfile.TemporaryDirectory(prefix=prefix) as directory:
@@ -92,12 +135,6 @@ def main():
                 details = fixture_failure_details(result.stdout + result.stderr)
                 raise RuntimeError(f"APT_CACHE_E2E_FAILED step={step} exit={result.returncode}\n{details}")
             return result.stdout.decode().strip()
-
-        def cleanup(*args):
-            try:
-                return subprocess.run(args, capture_output=True, text=True, timeout=60)
-            except subprocess.TimeoutExpired:
-                return subprocess.CompletedProcess(args, 1, stdout="", stderr="")
 
         def totals(cache):
             text = run("docker", "exec", cache, "cat", "/var/log/apt-cacher-ng/apt-cacher.log")
@@ -176,7 +213,8 @@ def main():
                     list(executor.map(lambda name: run("docker", "start", "-a", name), concurrent))
             measure(cache, "concurrent-runners", install_concurrently)
             step = "disabled fresh runner"
-            run("docker", "run", "--rm", "--entrypoint", "/bin/sh", runner_image, "-ec",
+            containers.append(prefix + "-disabled")
+            run("docker", "run", "--rm", "--name", prefix + "-disabled", "--entrypoint", "/bin/sh", runner_image, "-ec",
                 'test ! -e /etc/apt/apt.conf.d/99-ci-fleet-cache; test -z "${CI_FLEET_APT_CONFIG:-}"')
             client = prefix + "-build-client"
             build_client = client
@@ -211,8 +249,7 @@ def main():
                     command = ["--workdir", "/compose-build", client, "docker", "compose", "-p", prefix,
                                "-f", "compose.json", "build", "--no-cache"]
                 elif path == "buildx":
-                    builders.append((client, prefix))
-                    containers.append("buildx_buildkit_" + prefix + "0")
+                    builders.append(prefix)
                     run("docker", "exec", client, "docker", "buildx", "create", "--name", prefix,
                         "--driver", "docker-container", "--driver-opt", "image=" + BUILDKIT)
                     command = [client, "docker", "buildx", "build", "--builder", prefix, "--load", *args, "-t", tag, "/context"]
@@ -227,7 +264,8 @@ def main():
                         if proxy.encode() in tail + data:
                             raise RuntimeError("APT_CACHE_E2E_FAILED step=image endpoint redaction")
                         tail = data[-len(proxy):]
-                run("docker", "run", "--rm", "--entrypoint", "/bin/sh", tag, "-ec",
+                containers.append(tag + "-check")
+                run("docker", "run", "--rm", "--name", tag + "-check", "--entrypoint", "/bin/sh", tag, "-ec",
                     "test ! -e /etc/apt/apt.conf.d/99-ci-fleet-cache")
             if options.skip_managed_comparison:
                 measurements.append(dict(path="managed-images", selection="unaffected-documentation-inputs"))
@@ -243,8 +281,7 @@ def main():
                     reference_runner = prefix + "-reference-runner"
                     reference_controller = prefix + "-reference-controller"
                     reference_builder = prefix + "-reference"
-                    builders.append((client, reference_builder))
-                    containers.append("buildx_buildkit_" + reference_builder + "0")
+                    builders.append(reference_builder)
                     images.extend([reference_runner, reference_controller])
                     run("docker", "exec", client, "docker", "buildx", "create", "--name", reference_builder,
                         "--driver", "docker-container", "--driver-opt", "image=" + BUILDKIT)
@@ -279,11 +316,13 @@ def main():
                                 CI_FLEET_RUNNER_IMAGE_DIGEST=config_digest(reference_runner),
                                 CI_FLEET_CONTROLLER_IMAGE_DIGEST=config_digest(reference_controller),
                                 CI_FLEET_APT_HTTP_PROXY=proxy)
-                images.extend([settings["CI_FLEET_RUNNER_IMAGE"], settings["CI_FLEET_CONTROLLER_IMAGE"]])
                 environment = temporary / "managed.env"
                 environment.write_text("".join(f"{key}={shlex.quote(value)}\n" for key, value in settings.items()))
                 environment.chmod(0o600)
                 run("docker", "cp", str(environment), client + ":/managed.env")
+                run("docker", "exec", client, "touch", "/apt-build.log.builder")
+                managed_images = [settings["CI_FLEET_RUNNER_IMAGE"], settings["CI_FLEET_CONTROLLER_IMAGE"]]
+                images.extend(managed_images)
                 before = totals(cache)
                 started = time.monotonic()
                 run("docker", "exec", "--env", "BASH_ENV=/release/scripts/fixtures/apt-cache/trace-builds.sh",
@@ -323,26 +362,11 @@ def main():
                     failure += f"\nAPT_CACHE_FIXTURE {name}\n{details}"
             raise SystemExit(failure) from None
         finally:
-            if build_client:
-                # Builder registrations live in this fresh client, not in the host CLI.
-                registered = cleanup("docker", "exec", build_client, "docker", "buildx", "ls", "--format", "{{.Name}}")
-                for name in registered.stdout.splitlines():
-                    if name.startswith("ci-fleet-managed-"):
-                        builders.append((build_client, name))
-                        containers.append("buildx_buildkit_" + name + "0")
-            for owner, builder in builders:
-                cleanup("docker", "exec", owner, "docker", "buildx", "rm", "--force", builder)
-            for container in containers:
-                cleanup("docker", "rm", "-f", "-v", container)
-            for image in images:
-                cleanup("docker", "image", "rm", image)
-            remaining = cleanup("docker", "image", "ls", "--format", "{{.Repository}}:{{.Tag}}")
-            for tag in remaining.stdout.splitlines():
-                if tag.startswith(prefix + "-"):
-                    cleanup("docker", "image", "rm", tag)
-            for name in containers:
-                if cleanup("docker", "container", "inspect", name).returncode == 0:
-                    raise SystemExit("APT_CACHE_E2E_FAILED step=owned container cleanup")
+            failures = cleanup_resources(build_client, containers, images, builders, managed_images)
+            if failures:
+                print("APT_CACHE_E2E_FAILED step=cleanup incomplete " + ", ".join(sorted(failures)), file=sys.stderr)
+        if failures:
+            raise SystemExit(1)
         print("APT_CACHE_E2E_OK " + json.dumps(measurements, sort_keys=True))
 
 

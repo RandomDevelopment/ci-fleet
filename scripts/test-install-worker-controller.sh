@@ -130,9 +130,20 @@ case "${1:-}" in
     case "${2:-}" in
       version) [[ ${FAKE_BUILDX_UNAVAILABLE:-0} == 0 ]] || exit 1; printf 'github.com/docker/buildx %s\n' "${FAKE_BUILDX_VERSION:-${FAKE_DEFAULT_BUILDX_VERSION:?}}" ;;
       inspect) [[ ${FAKE_FAIL_BUILDER_BOOTSTRAP:-0} == 0 ]] || exit 1; printf 'Name: ci-fleet-managed\nDriver: docker-container\nNodes:\nBuildKit version: %s\n' "${FAKE_BUILDKIT_VERSION-v0.35.2}" ;;
+      ls)
+        [[ ${FAKE_BUILD_CLEANUP_FAILURE:-} != builder-inventory ]] || exit 124
+        printf 'ci-fleet-managed-unrelated\n'
+        [[ ! -f "$state.builder" ]] || cat "$state.builder" ;;
       create|rm)
         [[ -z ${FAKE_BUILDER_LOG:-} ]] || printf '%s|%s\n' "$2" "$*" >>"$FAKE_BUILDER_LOG"
-        [[ "$2" != create || ${FAKE_FAIL_BUILDER_CREATE:-0} == 0 ]] || exit 1 ;;
+        if [[ $2 == create ]]; then
+          [[ ${FAKE_FAIL_BUILDER_CREATE:-0} == 0 ]] || exit 1
+          printf '%s\n' "$4" >"$state.builder"
+          [[ ${FAKE_PARTIAL_BUILDER_CREATE:-0} == 0 ]] || exit 124
+        else
+          [[ ${FAKE_BUILD_CLEANUP_FAILURE:-} != builder-remove ]] || exit 1
+          rm -f "$state.builder"
+        fi ;;
       build)
         [[ "$*" == *'--build-arg SOURCE_DATE_EPOCH=1786752000'* ]] || exit 94
         [[ -z "${FAKE_COMPOSE_LOG:-}" ]] || printf 'build|%s\n' "$*" >>"$FAKE_COMPOSE_LOG"
@@ -238,6 +249,12 @@ case "${1:-}" in
     ;;
   image)
     case "${2:-}" in
+      ls)
+        [[ ${FAKE_BUILD_CLEANUP_FAILURE:-} != image-inventory ]] || exit 124
+        image=${!#}
+        image_paths || exit 1
+        [[ ! -f "$image_id_state" ]] || cat "$image_id_state"
+        ;;
       inspect)
         image=${!#}
         if [[ $image =~ ^sha256:[0-9a-f]{64}$ ]]; then
@@ -294,6 +311,8 @@ case "${1:-}" in
         ;;
       rm)
         image=${!#}
+        [[ ${FAKE_BUILD_CLEANUP_FAILURE:-} != image-remove ]] || exit 1
+        [[ ${FAKE_BUILD_CLEANUP_FAILURE:-} != image-remains ]] || exit 0
         force=false
         for argument in "${@:3}"; do
           [[ "$argument" != -f && "$argument" != --force ]] || force=true
@@ -562,6 +581,22 @@ if [[ -n "${FAKE_FAIL_CAPACITY_TIMER_ONCE:-}" && -f "$FAKE_FAIL_CAPACITY_TIMER_O
   rm -f "$FAKE_FAIL_CAPACITY_TIMER_ONCE"
   exit 95
 fi
+if [[ ${!#} == *.timer ]]; then
+  timer_state=${CI_FLEET_ROOT_PREFIX:?}/run/fake-systemd
+  timer=${!#}
+  case "$1" in
+    is-enabled|is-active)
+      [[ -f "$CI_FLEET_ROOT_PREFIX/etc/systemd/system/$timer" && "${FAKE_DISABLED_TIMER:-}" != "$timer" ]] || exit 1
+      [[ -f "$timer_state/$timer.${1#is-}" ]]
+      exit $? ;;
+    show)
+      case "$2" in
+        --property=UnitFileState) if [[ -f "$timer_state/$timer.enabled" ]]; then echo enabled; else echo disabled; fi ;;
+        --property=ActiveState) if [[ -f "$timer_state/$timer.active" ]]; then echo active; else echo inactive; fi ;;
+      esac
+      exit 0 ;;
+  esac
+fi
 if [[ "${1:-}" == show && "${2:-}" == --property=ActiveState && "${3:-}" == --value ]]; then
   case ${4:-} in
     ci-fleet-capacity.timer|ci-fleet-capacity.service) printf '%s\n' "${FAKE_CAPACITY_ACTIVE_STATE:-inactive}" ;;
@@ -577,16 +612,26 @@ if [[ "${1:-}" == enable && "${2:-}" == --now && ! -f "${CI_FLEET_ROOT_PREFIX:-}
 fi
 if [[ -n "${FAKE_FAIL_TIMER_ENABLE:-}" && "${1:-}" == enable && "${2:-}" == --now && "$*" == *ci-fleet-reconcile.timer* ]]; then
   [[ -z "${FAKE_CREATE_STOPPED_RUNNER_ON_TIMER_FAILURE:-}" || -z "${FAKE_ALL_RUNNER_STATE:-}" ]] || : >"$FAKE_ALL_RUNNER_STATE"
+  : >"$FAKE_FAIL_TIMER_ENABLE"
   exit 97
-fi
-if [[ -n "${FAKE_DISABLED_TIMER:-}" && ( "${1:-}" == is-enabled || "${1:-}" == is-active ) && $# == 3 && "${3:-}" == "$FAKE_DISABLED_TIMER" ]]; then
-  exit 1
 fi
 if [[ -n "${FAKE_PAUSE_SYSTEMCTL_ONCE:-}" && -f "$FAKE_PAUSE_SYSTEMCTL_ONCE" && "${1:-}" == enable && "${2:-}" == --now ]]; then
   pause=$FAKE_PAUSE_SYSTEMCTL_ONCE
   rm -f "$pause"
   printf '%s\n' "$$" >"$pause.entered"
   while [[ ! -f "$pause.continue" ]]; do sleep 0.05; done
+fi
+if [[ ${!#} == *.timer ]]; then
+  mkdir -p "$timer_state"
+  for timer in "${@:2}"; do
+    [[ $timer == *.timer ]] || continue
+    case "$1" in
+      enable) : >"$timer_state/$timer.enabled"; if [[ $2 == --now ]]; then : >"$timer_state/$timer.active"; fi ;;
+      disable) rm -f "$timer_state/$timer.enabled"; if [[ $2 == --now ]]; then rm -f "$timer_state/$timer.active"; fi ;;
+      start) : >"$timer_state/$timer.active" ;;
+      stop) rm -f "$timer_state/$timer.active" ;;
+    esac
+  done
 fi
 exit 0
 EOF
@@ -2251,7 +2296,10 @@ marker = json.loads(pathlib.Path(sys.argv[2]).read_text())
 assert marker["verified_generation"] == hashlib.sha256(daemon).hexdigest()
 PY
 unset FAKE_PAUSE_SYSTEMCTL_ONCE FAKE_FAIL_RECOVERY_CLEANUP_ONCE FAKE_POLICY_CHECKPOINT_DIR
-expect_success "$installer" --install "${base_args[@]}" --ref "$post_commit_ref" >/dev/null
+compgen -G "$policy_checkpoint_dir/recovery.*/prior-ci-fleet.env" >/dev/null || fail 'post-commit cleanup fixture did not retain a recovery snapshot'
+post_commit_retry=$(expect_success "$installer" --install "${base_args[@]}" --ref "$post_commit_ref")
+grep -q '^NO_CHANGE ' <<<"$post_commit_retry" || fail 'retry after committed cleanup failure triggered activation'
+if compgen -G "$policy_checkpoint_dir/recovery.*" >/dev/null; then fail 'post-commit cleanup retry retained a recovery snapshot'; fi
 expect_success "$installer" --upgrade "${base_args[@]}" --ref "$ref_one" >/dev/null
 unset FAKE_COMPOSE_LOG FAKE_TRANSACTION_LOG
 
@@ -2724,6 +2772,8 @@ chmod 0600 "$format_two_no_target/format-version"
 rm -f "$format_two_no_target/current-link" "$format_two_no_target/current-absent" "$format_two_no_target/release-target" \
   "$format_two_no_target/fallback-release" "$format_two_no_target/ci-fleet.env" "$format_two_no_target/image-ids.env" "$format_two_no_target/manager-target"
 rm -f "$format_two_no_target/systemd/"*
+: >"$format_two_no_target/enabled-timers"
+: >"$format_two_no_target/active-timers"
 touch "$format_two_no_target/.complete"
 format_two_dangling_target=../../uncheckpointed-format-two-release
 ln -sfn "$format_two_dangling_target" "$root/opt/ci-fleet/current"
@@ -3078,10 +3128,21 @@ relative=$(cd "$tmp" && expect_success "$installer" --install --config-repo conf
 grep -Fq 'NO_CHANGE' <<<"$relative" || fail 'relative configuration path was not normalized before drift comparison'
 grep -Fq "CI_FLEET_CONFIG_REPOSITORY=$config_repo" "$root/etc/ci-fleet/ci-fleet.env" || fail 'rendered configuration path is not absolute'
 
+fail_reconcile_activation() {
+  "$fake_bin/systemctl" enable --now ci-fleet-reconcile.timer
+  export FAKE_FAIL_TIMER_ENABLE=$tmp/reconcile-enable.failed
+  rm -f "$FAKE_FAIL_TIMER_ENABLE"
+}
+
+assert_reconcile_activation_failed() {
+  [[ -f "$FAKE_FAIL_TIMER_ENABLE" ]] || fail 'installer stopped before the injected reconcile timer failure'
+  unset FAKE_FAIL_TIMER_ENABLE
+}
+
 remote_args=(--config-repo "$config_repo" --config-identity fixture-org/fleet-config --controller example-ci-01 --ref "$ref_one")
-export FAKE_FAIL_TIMER_ENABLE=1
+fail_reconcile_activation
 expect_command_failure "$installer" --install "${remote_args[@]}"
-unset FAKE_FAIL_TIMER_ENABLE
+assert_reconcile_activation_failed
 grep -Fq "CI_FLEET_CONFIG_REPOSITORY=$config_repo" "$root/etc/ci-fleet/ci-fleet.env" || fail 'timer activation failure did not restore the local identity'
 expect_success "$installer" --install "${remote_args[@]}" >/dev/null
 grep -Fq 'CI_FLEET_CONFIG_REPOSITORY=fixture-org/fleet-config' "$root/etc/ci-fleet/ci-fleet.env" || fail 'local checkout did not retain its durable repository identity'
@@ -3364,11 +3425,11 @@ printf '%s\n' "$prior_controller_image_id" >"$FAKE_CONTROLLER_IMAGE_ID_STATE"
 printf '%s\n' "$prior_controller_image_id" >"$FAKE_CONTROLLER_IMAGE_ID_FILE"
 rm -f "$FAKE_CONTROLLER_IMAGE_STATE" "$FAKE_CONTROLLER_IMAGE_ID_STATE"
 [[ $(<"$FAKE_CONTROLLER_IMAGE_ID_FILE") == "$prior_controller_image_id" ]] || fail 'untagged running controller lost its exact image ID'
-export FAKE_FAIL_TIMER_ENABLE=1
+fail_reconcile_activation
 if "$installer" --upgrade --config-repo "$config_repo" --config-identity fixture-org/fleet-config --controller example-ci-01 --ref "$ref_two" >"$absent_controller_output" 2>&1; then
   fail 'absent-controller timer activation failure unexpectedly succeeded'
 fi
-unset FAKE_FAIL_TIMER_ENABLE
+assert_reconcile_activation_failed
 grep -Fq 'ROLLBACK_RESTORED' "$absent_controller_output" || fail "absent-controller timer failure did not restore the checkpoint: $(<"$absent_controller_output"); compose log: $(<"$FAKE_COMPOSE_LOG")"
 checkpoint_path=$(awk '$1 == "CHECKPOINT_CREATED" {sub(/^path=/, "", $2); value=$2} END {print value}' "$absent_controller_output")
 grep -Fxq 'CI_FLEET_CONTROLLER_IMAGE_ID=absent' "$checkpoint_path/image-ids.env" || fail 'checkpoint did not preserve the absent controller tag'
@@ -3401,11 +3462,11 @@ printf '%s\n%s\n' "$drifted_live_controller_image_id" "$drifted_tag_controller_i
 printf '%s\n' "$engine_ref" >"$FAKE_CONTROLLER_IMAGE_STATE"
 printf '%s\n' "$drifted_tag_controller_image_id" >"$FAKE_CONTROLLER_IMAGE_ID_STATE"
 printf '%s\n' "$drifted_live_controller_image_id" >"$FAKE_CONTROLLER_IMAGE_ID_FILE"
-export FAKE_FAIL_TIMER_ENABLE=1
+fail_reconcile_activation
 if "$installer" --upgrade --config-repo "$config_repo" --config-identity fixture-org/fleet-config --controller example-ci-01 --ref "$ref_two" >"$drifted_controller_output" 2>&1; then
   fail 'drifted-controller timer activation failure unexpectedly succeeded'
 fi
-unset FAKE_FAIL_TIMER_ENABLE
+assert_reconcile_activation_failed
 grep -Fq 'CHECKPOINT_CREATED' "$drifted_controller_output" || fail 'drifted-controller timer failure changed state before checkpointing'
 grep -Fq 'DRAIN_OK managed_runners=0' "$drifted_controller_output" || fail 'drifted-controller timer failure did not drain before activation'
 grep -Fq 'ROLLBACK_RESTORED' "$drifted_controller_output" || fail "drifted-controller timer failure did not restore the checkpoint: $(<"$drifted_controller_output"); compose log: $(<"$FAKE_COMPOSE_LOG")"
@@ -3423,11 +3484,12 @@ export FAKE_ALL_RUNNER_STATE=$tmp/stopped-candidate-runner
 : >"$FAKE_COMPOSE_LOG"
 rm -f "$FAKE_RUNNER_IMAGE_STATE" "$FAKE_RUNNER_IMAGE_ID_STATE" "$FAKE_ALL_RUNNER_STATE"
 export FAKE_CREATE_STOPPED_RUNNER_ON_TIMER_FAILURE=1
-export FAKE_FAIL_TIMER_ENABLE=1
+fail_reconcile_activation
 if "$installer" --upgrade --config-repo "$config_repo" --config-identity fixture-org/fleet-config --controller example-ci-01 --ref "$ref_two" >"$stopped_runner_output" 2>&1; then
   fail 'stopped-runner timer activation failure unexpectedly succeeded'
 fi
-unset FAKE_CREATE_STOPPED_RUNNER_ON_TIMER_FAILURE FAKE_FAIL_TIMER_ENABLE
+unset FAKE_CREATE_STOPPED_RUNNER_ON_TIMER_FAILURE
+assert_reconcile_activation_failed
 grep -Fq 'CHECKPOINT_CREATED' "$stopped_runner_output" || fail 'stopped-runner timer failure changed state before checkpointing'
 grep -Fq 'DRAIN_OK managed_runners=0' "$stopped_runner_output" || fail 'stopped-runner timer failure did not drain before activation'
 grep -Fq 'ROLLBACK_RESTORED' "$stopped_runner_output" || fail "stopped candidate runner blocked absent-tag rollback: $(<"$stopped_runner_output"); compose log: $(<"$FAKE_COMPOSE_LOG")"
@@ -3452,11 +3514,11 @@ export FAKE_COMPOSE_LOG=$tmp/restartable-tag-build-compose.log
 printf 'exited\n' >"$FAKE_CONTROLLER_STATUS_FILE"
 prior_runner_image_id=$(<"$FAKE_RUNNER_IMAGE_ID_STATE")
 prior_controller_image_id=$(<"$FAKE_CONTROLLER_IMAGE_ID_STATE")
-export FAKE_FAIL_TIMER_ENABLE=1
+fail_reconcile_activation
 if "$installer" --upgrade "${base_args[@]}" --config-identity fixture-org/fleet-config --ref "$ref_two" >"$restartable_tag_build_output" 2>&1; then
   fail 'matching-image timer activation failure unexpectedly succeeded'
 fi
-unset FAKE_FAIL_TIMER_ENABLE
+assert_reconcile_activation_failed
 stop_line=$(grep -n -m1 '^stop|' "$FAKE_COMPOSE_LOG" | cut -d: -f1 || true)
 [[ -n "$stop_line" ]] || fail 'restartable controller did not stop before activation'
 if grep -q '^build|' "$FAKE_COMPOSE_LOG"; then fail 'restartable controller rebuilt matching reviewed images'; fi
@@ -3869,8 +3931,8 @@ set -e
 unset FAKE_RESTART_AFTER_UP
 : >"$FAKE_COMPOSE_LOG"
 export FAKE_SYSTEMCTL_LOG=$tmp/reconcile-timer-state-systemctl.log
+"$fake_bin/systemctl" disable --now ci-fleet-reconcile.timer
 : >"$FAKE_SYSTEMCTL_LOG"
-export FAKE_DISABLED_TIMER=ci-fleet-reconcile.timer
 export FAKE_RUNNER_STATE_ONCE=$tmp/adopt-managed-runner
 : >"$FAKE_RUNNER_STATE_ONCE"
 : >"$FAKE_DOCKER_PS_LOG"
@@ -3888,7 +3950,7 @@ disabled_timer_ref=$(git -C "$config_repo" rev-parse HEAD)
 expect_success "$installer" --upgrade "${base_args[@]}" --config-identity RandomDevelopment/rd-delivery-config --ref "$disabled_timer_ref" >/dev/null
 if grep -Fxq 'enable --now ci-fleet-reconcile.timer' "$FAKE_SYSTEMCTL_LOG"; then fail 'upgrade enabled a previously disabled reconcile timer'; fi
 grep -Fxq 'disable --now ci-fleet-reconcile.timer' "$FAKE_SYSTEMCTL_LOG" || fail 'upgrade did not preserve the disabled reconcile timer'
-unset FAKE_DISABLED_TIMER
+"$fake_bin/systemctl" enable --now ci-fleet-reconcile.timer
 
 git -C "$config_repo" commit -q --allow-empty -m 'enabled reconciliation timer upgrade fixture'
 enabled_timer_ref=$(git -C "$config_repo" rev-parse HEAD)

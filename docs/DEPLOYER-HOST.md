@@ -250,7 +250,9 @@ sudo install -o root -g root -m 0600 /dev/null \
 sudoedit /etc/ci-fleet-deployer/evidence/checkpoint.conf
 ```
 
-Fictional checkpoint evidence:
+Use 1 to 128 characters for `CHECKPOINT_ID`. Start with an ASCII letter or
+digit. The remaining characters may also include `.`, `_`, `:`, `@`, `/` and
+`-`. The installer, runtime and observer use the approval ledger's format.
 
 ```text
 SCHEMA_VERSION=1
@@ -474,9 +476,18 @@ REPORT action=install result=CHANGED environment=staging target=example-staging 
 
 `result` is one of `CHANGED`, `NO_CHANGE`, `BLOCKED`, or `FAILED`. `BLOCKED` means an operator prerequisite or safety gate must be resolved. `FAILED` means attempted candidate work failed. The report includes identifiers, never credential contents.
 
+`rollback_available=yes` means the installer verified the completed request,
+the retained release and policy, the adapter digest and the credential
+reference. The retained state, policy, adapter and credential file must each
+have exactly one hard link and be at most 1 MiB. Deployment checks these
+limits before consuming approval. The installer also checks that the active
+and retained stop policies work together and that the retained core supports
+its stop settings. Rollback repeats these checks and verifies live host and
+workload conditions before running the adapter.
+
 ## Failure recovery
 
-Approval consumption first publishes a protected durable `pending-consumption.json` record with the request identities and audit offset. Core then makes the replay marker and consumption audit durable before retiring the pending record or dispatching the adapter. Recovery repairs a missing marker or partial audit append without duplicating the entry. Read-only runtime operations refuse pending consumption; a serialized mutating installer run reconciles it after role admission. Fresh snapshot creation records and syncs its recovery name before allocating or publishing the snapshot.
+Approval consumption first publishes a protected durable `pending-consumption.json` record with the request identities and audit offset. Core then makes the replay marker and consumption audit durable before retiring the pending record or dispatching the adapter. Recovery repairs a missing marker or partial audit append without duplicating the entry. Read-only runtime operations refuse pending consumption. A new deploy or a mutating installer run reconciles it under the deployer lock after role admission. Rollback checks Docker isolation using the retained policy before it recovers pending consumption. Fresh snapshot creation records and syncs its recovery name before allocating or publishing the snapshot.
 
 A rollback transaction that retains an adapter-unit record also requires the durable adapter journal to prove completed, non-uncertain execution before core restoration or finalization. The contained executor confirms either a committed rollback or a normal application failure through the broker. Success without a commit marker, signal termination before commitment, or lost outcome confirmation leaves the journal in flight. Completed rollback records bind that outcome to the protected commit marker; older records without outcome confirmation require operator reconciliation. This check still applies after reboot removes the volatile operation guard. Missing or in-flight journals, Docker uncertainty and failed commit-marker publication retain the transaction for operator recovery; an inactive transient unit alone is insufficient.
 
@@ -649,6 +660,14 @@ For an authorized rollout, adapt these checks to the application's actual requir
 
 These are operational adoption checks, not an end-to-end merge gate for PR #69. Local tests do not establish application adapter correctness, credential scope, host checkpoint recoverability or deployed application health. Record the tested commits/digests, results and any remaining uncertainty in the adopter's issue; publish only redacted reports and attestations.
 
-Drain requires an existing managed deployer installation and rejects filesystem or effective systemd state for another host role before creating a drain marker. Runtime drain does not inventory Docker resources, so a daemon outage or resource drift cannot prevent its maintenance guard. Resume and deployment still require full workload admission. A committed application rollback restores and verifies its pinned core pointer and systemd units before retiring the recovery journal. The runtime verifies the inherited operation lock when it changes to the active revision.
+Drain requires an existing managed deployer installation. All runtime operations
+reject evidence of another host role, including a worker observer store,
+unit files or loaded units. The deployer's own observer can stay enabled.
+Runtime drain skips Docker inventory so a daemon outage or resource drift
+cannot prevent draining. Resume and deployment still require full workload
+admission. A committed application rollback restores and verifies its pinned
+core pointer and systemd units before retiring the recovery journal. The
+runtime verifies the inherited operation lock when it changes to the active
+revision.
 
 Scoped cleanup may delete an old approved artifact by its full digest reference through `DELETE /images/<reference>`. Core records authorized pulls in a protected target ledger. It refuses deletion of the current, deployed or last-known-good artifact, forbids force and parent pruning, and relies on Docker to refuse images still referenced by any container. Successful deletion retires the ledger entry. Unrelated images and global prune remain unavailable.

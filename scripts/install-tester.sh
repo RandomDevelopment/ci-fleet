@@ -36,7 +36,7 @@ case $action in
   --check) required_commands='awk bash basename cmp df dirname docker env flock grep mkdir mktemp python3 readlink rm sha256sum stat systemctl' ;;
   --reset) required_commands='bash basename dirname env flock mkdir readlink stat' ;;
   --rollback) required_commands='bash basename chmod dirname env flock install ln mkdir mv readlink rm sha256sum stat sync systemctl awk' ;;
-  --uninstall) required_commands='bash chmod dirname docker env find flock grep install mkdir rm stat systemctl' ;;
+  --uninstall) required_commands='bash chmod dirname docker env flock install mkdir rm stat systemctl' ;;
   --enable-observer) required_commands='awk bash chmod cmp dirname find flock getent git grep install ln mkdir mv python3 readlink rm sha256sum stat systemctl systemd-sysusers tar' ;;
   --disable-observer) required_commands='bash chmod cmp dirname flock mkdir readlink rm stat systemctl' ;;
 esac
@@ -103,7 +103,7 @@ acquire_lifecycle_lock() {
 
 reject_other_roles() {
   local path inventory_kind inventory_status inventory unit
-  for path in "$root_prefix/etc/ci-fleet" "$root_prefix/var/lib/ci-fleet" "$root_prefix/opt/ci-fleet/current" "$root_prefix/opt/ci-fleet/manager/current" \
+  for path in "$root_prefix/etc/ci-fleet" "$root_prefix/var/lib/ci-fleet" "$root_prefix/var/lib/ci-fleet-observer" "$root_prefix/opt/ci-fleet/current" "$root_prefix/opt/ci-fleet/manager/current" \
     "$root_prefix/etc/ci-fleet-deployer" "$root_prefix/var/lib/ci-fleet-deployer" "$root_prefix/var/lib/ci-fleet-deployer-container-credentials" "$root_prefix/opt/ci-fleet-deployer" \
     "$root_prefix/etc/ci-fleet-status" "$root_prefix/var/lib/ci-fleet-status" \
     "$root_prefix/opt/ci-fleet-status" "$root_prefix/var/lib/ci-fleet-status-installer" \
@@ -247,7 +247,8 @@ publish_staged_release() {
 }
 
 stage_release() {
-  local commit=$1 target=$release_dir/$1 staging=$release_dir/.staging-$1 replaced=$release_dir/.replaced-$1
+  local commit=$1 target=$release_dir/$1 staging=$release_dir/.staging-$1 replaced=$release_dir/.replaced-$1 entry
+  local scripts=("$staging/scripts/tester-runtime.sh" "$staging/scripts/tester-launcher.sh")
   if [[ -e $target ]] && release_complete "$target" "$commit"; then return; fi
   remove_release_tree "$staging"; remove_release_tree "$replaced"; install -d -m 0755 "$staging"
   GIT_NO_REPLACE_OBJECTS=1 git -C "$repo_root" cat-file -e "$commit^{commit}" 2>/dev/null || die 'requested source commit is unavailable locally'
@@ -258,10 +259,12 @@ stage_release() {
     if [[ -L $entry || ! -f $entry ]]; then remove_release_tree "$staging"; die "release archive contains a non-regular or symlinked member: $entry"; fi
   done < <(find "$staging" ! -type d -print0)
   printf '%s\n' "$commit" >"$staging/.ci-fleet-source-revision"; chmod 0644 "$staging/.ci-fleet-source-revision"
-  chmod 0755 "$staging/scripts/tester-runtime.sh" "$staging/scripts/tester-launcher.sh"; shellcheck "$staging/scripts/tester-runtime.sh" "$staging/scripts/tester-launcher.sh"; bash -n "$staging/scripts/tester-runtime.sh" "$staging/scripts/tester-launcher.sh"
+  chmod 0755 "${scripts[@]}"
+  shellcheck "${scripts[@]}"
+  for entry in "${scripts[@]}"; do bash -n "$entry"; done
   (cd "$staging" && sha256sum scripts/tester-runtime.sh scripts/tester-launcher.sh .ci-fleet-source-revision host/systemd/* >.ci-fleet-release.sha256)
   chmod 0444 "$staging/.ci-fleet-source-revision" "$staging/.ci-fleet-release.sha256" "$staging"/host/systemd/*
-  chmod 0555 "$staging" "$staging/scripts" "$staging/host" "$staging/host/systemd" "$staging/scripts/tester-runtime.sh" "$staging/scripts/tester-launcher.sh"
+  chmod 0555 "$staging" "$staging/scripts" "$staging/host" "$staging/host/systemd" "${scripts[@]}"
   sync -f "$staging" || die 'staged tester release is not durable'
   if [[ -L $current_link && $(readlink -f "$current_link") == "$target" ]]; then write_activation_journal "$commit" "$commit" 1; fi
   publish_staged_release "$commit"
@@ -527,7 +530,7 @@ check_observer_lock_rule() {
 }
 
 enable_observer() {
-  local active stage=$observer_stage unit entry gid members properties
+  local active stage=$observer_stage unit entry gid members properties output
   local payload=(scripts/tester_observer.py scripts/tester_observer.css scripts/tester_snapshot.py
     scripts/endpoint_snapshot_store.py scripts/observer_http.py "host/systemd/$observer_lock_conf")
   for unit in "${observer_units[@]}"; do payload+=("host/systemd/$unit"); done
@@ -569,11 +572,12 @@ enable_observer() {
   python3 -EsB "$observer/scripts/tester_snapshot.py" check-access "$config_root/observer" ||
     die 'tester observer access policy, gateway evidence, or credential is missing or unsafe'
   printf 'g ci-fleet-tester-observer -\n' | systemd-sysusers - >/dev/null
-  IFS=: read -r _ _ gid members < <(getent group ci-fleet-tester-observer)
+  output=$(getent group ci-fleet-tester-observer) || die 'dedicated tester observer group is missing'
+  IFS=: read -r _ _ gid members <<<"$output"
   [[ $gid =~ ^[1-9][0-9]*$ && -z $members ]] || die 'tester observer requires a dedicated group without members'
-  if getent passwd | awk -F: -v gid="$gid" '$4 == gid {found=1} END {exit !found}'; then
+  output=$(getent passwd) || die 'could not inspect tester observer group members'
+  awk -F: -v gid="$gid" '$4 == gid {exit 1}' <<<"$output" ||
     die 'a local account uses the tester observer group'
-  fi
   for entry in "$observer_store" "$observer_store/exports"; do
     if [[ ! -e $entry && ! -L $entry ]]; then install -d -m 0750 -g "$gid" "$entry"; fi
     secure_dir "$entry" 750
@@ -710,7 +714,9 @@ case $action in
     for directory in "$config_root" "$environment_dir" "$definition_dir" "$secret_root" "$state_root" "$runtime_state"; do
       [[ ! -e $directory && ! -L $directory ]] || secure_dir "$directory" 700
     done
-    if [[ -d $runtime_state ]] && find "$runtime_state" -maxdepth 1 -type f -name '*.state' | grep -q .; then die 'remove every test environment before uninstalling the tester service'; fi
+    for file in "$runtime_state"/*.state "$runtime_state"/*.compose.json; do
+      [[ ! -e $file && ! -L $file ]] || die 'remove every test environment before uninstalling the tester service'
+    done
     pin_local_docker
     reject_managed_compose_resources container
     reject_managed_compose_resources volume

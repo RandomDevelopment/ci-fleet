@@ -161,6 +161,39 @@ func TestJobHistoryBoundsAndIdleSweep(t *testing.T) {
 	}
 }
 
+func TestJobHistoryResetsOnScaleSetChange(t *testing.T) {
+	path := jobFixture(t)
+	now := int64(1_800_000_000)
+	history := fixtureHistory(t, path)
+	persistJobs(t, history, now, testJob("old", "runner-1", now, true))
+	history.close()
+
+	next, err := openJobHistory(path, "example", "docker-ci-renamed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.close()
+	if len(next.index) != 0 || next.state.Slots != 0 || next.state.Gaps["initial_unknown"] != 1 ||
+		next.state.Gaps["storage_corruption"] != 0 {
+		t.Fatalf("unexpected history after scale set change: %+v", next.state)
+	}
+}
+
+func TestJobHistoryChecksSlotCountEvenWhenFileIdentityMatches(t *testing.T) {
+	path := jobFixture(t)
+	history := fixtureHistory(t, path)
+	history.state.Slots++
+	if err := history.writeState(); err != nil {
+		t.Fatal(err)
+	}
+	history.close()
+	history = fixtureHistory(t, path)
+	defer history.close()
+	if history.state.Gaps["storage_corruption"] == 0 {
+		t.Fatal("unchanged record file hid invalid slot count")
+	}
+}
+
 func TestJobHistoryRecoversTruncatedSlotWithoutInventingResults(t *testing.T) {
 	path := jobFixture(t)
 	now := int64(1_800_000_000)

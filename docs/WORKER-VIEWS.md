@@ -26,7 +26,9 @@ observer after capability rollout and gateway preparation.
   GitHub run links use the validated owner, repository, and workflow run ID.
 - **Health.** The five-minute health report supplies check outcomes, including
   subnet headroom, OOM evidence, controller restarts, and timer checks. It does
-  not supply numeric values for those checks. Anonymous seven-day capacity
+  not supply numeric values for those checks. For a managed or stale resource
+  warning, check the [local report](HEALTH-MONITORING.md#local-check) to
+  distinguish a failed inventory from a measured count. Anonymous seven-day capacity
   percentiles cover the exported CPU, memory, swap, disk, and inode metrics.
   The latest included sample has its own timestamp. Capacity samples run
   every 30 seconds while runners are active and pause at idle.
@@ -138,7 +140,8 @@ The endpoint, capacity, and job read APIs include `read_schema_version: 1`. Job 
 `cursor` from the prior page. A cursor expires when its validated export
 changes, its anchor falls out of retention, or the observer restarts. A
 `409` prompts the client to reload the first page. Missing or invalid
-exports return `503` from the affected API.
+exports return `503` from the affected API. If the export directory disappears,
+the Jobs page reports unavailable history and the API stops serving cached jobs.
 
 Every request requires the backend bearer. The server caps connections at
 16 and authenticated handlers at four. It allows one request per

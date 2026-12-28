@@ -47,11 +47,14 @@ func TestAPTCacheRunnerLogRedaction(t *testing.T) {
 	}
 	var output bytes.Buffer
 	input := "normal output\nhttp://cache.example.invalid:3142\ncache.example.invalid:3142\ncache.example.invalid\nmirror.example.invalid\n"
-	if err := scaler.copyRunnerLogs(&output, framedLog(input)); err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(output.String(), "example.invalid") || !strings.Contains(output.String(), "normal output") {
-		t.Error("runner logs exposed cache configuration or lost ordinary output")
+	for _, stream := range []io.Reader{strings.NewReader(input), framedLog(input)} {
+		output.Reset()
+		if err := scaler.copyRunnerLogs(&output, stream); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(output.String(), "example.invalid") || !strings.Contains(output.String(), "normal output") {
+			t.Error("runner logs exposed cache configuration or lost ordinary output")
+		}
 	}
 	output.Reset()
 	if err := scaler.copyRunnerLogs(&output, framedLog(strings.Repeat("x", 1024*1024+1))); err == nil || output.Len() != 0 {
@@ -158,12 +161,16 @@ func TestRunnerAPTConfigurationIsOptionalAndCopyFailurePreventsStart(t *testing.
 func TestAPTCacheRunnerLogRedactionAcrossDockerFrames(t *testing.T) {
 	scaler := &Scaler{config: Config{APTHTTPProxy: "http://cache.example.invalid:3142"}}
 	var framed, output bytes.Buffer
-	writer := stdcopy.NewStdWriter(&framed, stdcopy.Stdout)
-	for _, part := range []string{"connection failed: http://cache.ex", "ample.invalid:3142\n"} {
-		if _, err := io.WriteString(writer, part); err != nil {
+	parts := []string{"connection failed: http://cache.ex", "ample.invalid:3142\n"}
+	for i, stream := range []stdcopy.StdType{stdcopy.Stdout, stdcopy.Stderr} {
+		if _, err := io.WriteString(stdcopy.NewStdWriter(&framed, stream), parts[i]); err != nil {
 			t.Fatal(err)
 		}
 	}
+	if err := (&Scaler{}).copyRunnerLogs(&output, bytes.NewReader(framed.Bytes())); err != nil || output.String() != strings.Join(parts, "") {
+		t.Fatalf("unexpected logs without caching: %q, %v", output.String(), err)
+	}
+	output.Reset()
 	if err := scaler.copyRunnerLogs(&output, &framed); err != nil {
 		t.Fatal(err)
 	}

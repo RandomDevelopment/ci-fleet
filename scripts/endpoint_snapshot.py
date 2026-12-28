@@ -323,30 +323,31 @@ def project_configuration(value: dict, installation: dict, controller: str) -> d
     policy = installation["data"]
     if installation["availability"] != "available" or policy.get("record_state") != "installed":
         raise SnapshotError("revision_unverified")
-    if (value.get("CI_FLEET_INSTANCE") != controller or value.get("CI_FLEET_CONFIG_REF") != policy["applied_commit"]
-            or value.get("CI_FLEET_ENGINE_REF") != policy["engine_ref"]):
+    maximum = policy["reviewed_maximum"] if policy["policy_state"] == "active" else 0
+    expected = {
+        "CI_FLEET_INSTANCE": controller, "CI_FLEET_CONFIG_REF": policy["applied_commit"],
+        "CI_FLEET_ENGINE_REF": policy["engine_ref"], "CI_FLEET_CONTROLLER_STATE": policy["policy_state"],
+        "CI_FLEET_SCALE_SET_NAME": policy["scale_set_name"], "CI_FLEET_MIN_RUNNERS": "0",
+        "CI_FLEET_MAX_RUNNERS": str(maximum), "CI_FLEET_CONFIGURED_MAX_RUNNERS": str(policy["reviewed_maximum"]),
+        "CI_FLEET_CAPACITY_BUDGET": str(policy["capacity_budget"]),
+    }
+    if any(value.get(key) != binding for key, binding in expected.items()):
         raise SnapshotError("identity_mismatch")
     if value.get("CI_FLEET_DESIRED_STATE_SCHEMA") != "3":
         raise SnapshotError("unsupported")
     if "CI_FLEET_DOCKER_STORAGE_RETENTION" in value and value["CI_FLEET_DOCKER_STORAGE_RETENTION"] != "exclusive-fleet-daemon-v1":
         raise SnapshotError("source_invalid")
     try:
-        if (value["CI_FLEET_CONTROLLER_STATE"] != policy["policy_state"]
-                or value["CI_FLEET_SCALE_SET_NAME"] != policy["scale_set_name"]
-                or rendered_integer(value["CI_FLEET_CONFIGURED_MAX_RUNNERS"]) != policy["reviewed_maximum"]
-                or rendered_integer(value["CI_FLEET_CAPACITY_BUDGET"]) != policy["capacity_budget"]):
-            raise SnapshotError("identity_mismatch")
         result = {"applied_commit": policy["applied_commit"], "engine_ref": policy["engine_ref"],
                   "routing_labels": value["CI_FLEET_LABELS"].split(","),
                   "runner_cpu_cores": rendered_integer(value["CI_FLEET_RUNNER_CPUS"]),
                   "runner_memory_mib": rendered_integer(value["CI_FLEET_RUNNER_MEMORY_MIB"]),
-                  "minimum_runners": rendered_integer(value["CI_FLEET_MIN_RUNNERS"]),
-                  "maximum_runners": rendered_integer(value["CI_FLEET_MAX_RUNNERS"]),
+                  "minimum_runners": 0, "maximum_runners": maximum,
                   "storage_retention_configured": value.get("CI_FLEET_DOCKER_STORAGE_RETENTION") == "exclusive-fleet-daemon-v1"}
+    except SnapshotError:
+        raise
     except (KeyError, TypeError, ValueError, OverflowError) as error:
         raise SnapshotError("source_invalid") from error
-    if result["maximum_runners"] != (policy["reviewed_maximum"] if policy["policy_state"] == "active" else 0):
-        raise SnapshotError("source_invalid")
     if policy["scale_set_name"] in result["routing_labels"]:
         raise SnapshotError("source_invalid")
     return evidence(data("configuration", result), observed_at=installation["observed_at"])

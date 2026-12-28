@@ -187,6 +187,57 @@ def git(*args: str, cwd: str | Path | None = None) -> subprocess.CompletedProces
 class TestGitHubAppToken(unittest.TestCase):
     """Tests for the token helper (unit-level, no real API calls)."""
 
+    def test_private_bounded_exchange(self):
+        with tempfile.TemporaryDirectory() as td:
+            root = Path(td)
+            key = root / "fixture.pem"
+            key.write_text("fixture-key")
+            host_env = root / "host.env"
+            host_env.write_text(
+                "CI_FLEET_GITHUB_APP_CLIENT_ID=123\n"
+                "CI_FLEET_GITHUB_APP_INSTALLATION_ID=456\n"
+                f"CI_FLEET_GITHUB_APP_PRIVATE_KEY_FILE={key}\n"
+            )
+            signer = root / "openssl"
+            signer.write_text("#!/bin/sh\ncat >/dev/null\nprintf fixture-part\n")
+            signer.chmod(0o700)
+            curl = root / "curl"
+            curl.write_text(r'''#!/usr/bin/env python3
+import json, os, sys, time
+from pathlib import Path
+args = sys.argv[1:]
+Path(os.environ["TMPDIR"], "argv").write_text(json.dumps(args))
+if os.environ["CASE"] == "stall":
+    time.sleep(0.05 if "--max-time" in args else 5)
+    sys.exit(28)
+assert args[:3] == ["-q", "--config", "-"]
+assert args[-1] == "https://api.github.com/app/installations/456/access_tokens"
+assert 'header = "Authorization: Bearer fixture-part.fixture-part.fixture-part"' in sys.stdin.read()
+if os.environ["CASE"] == "reject":
+    print('{"message":"fixture-secret"}')
+else:
+    print('{"token":"fixture-token"}')
+''')
+            curl.chmod(0o700)
+            for case in ("success", "stall", "reject"):
+                with self.subTest(case=case):
+                    result = subprocess.run(
+                        ["bash", "-x", str(TOKEN_SCRIPT), "--env-file", str(host_env)],
+                        env=os.environ | dict(PATH=td + ":" + os.environ["PATH"], TMPDIR=td, CASE=case),
+                        capture_output=True, text=True, timeout=3,
+                    )
+                    args = json.loads((root / "argv").read_text())
+                    self.assertNotIn("fixture-part", " ".join(args) + result.stdout + result.stderr)
+                    self.assertNotIn("Authorization", " ".join(args))
+                    self.assertNotIn("fixture-secret", result.stderr)
+                    self.assertNotIn("fixture-token", result.stderr)
+                    self.assertEqual(args[:3], ["-q", "--config", "-"])
+                    for option, limit in (("--connect-timeout", 10), ("--max-time", 30)):
+                        self.assertTrue(0 < int(args[args.index(option) + 1]) <= limit)
+                    self.assertEqual(result.returncode, 0 if case == "success" else 2)
+                    self.assertEqual(result.stdout, "fixture-token" if case == "success" else "")
+                    self.assertEqual(set(root.iterdir()), {key, host_env, signer, curl, root / "argv"})
+
     def test_requires_args(self):
         """Exits 2 with no arguments."""
         result = subprocess.run(
@@ -369,6 +420,16 @@ class TestRemoteReconcile(unittest.TestCase):
         self.assertIn("full lowercase commit SHA", result.stderr)
         self.assertNotIn("GENERATING_TOKEN", result.stdout)
 
+    def test_invalid_repository_rejected_before_token_generation(self):
+        for repo in ("https://example.invalid/repo", "owner@host/repo", "../repo", "owner/.."):
+            with self.subTest(repo=repo):
+                self._write_state(repo, "a" * 40, "example-ci-01")
+                result = subprocess.run([str(RECONCILE_SCRIPT), "--check-only"],
+                                        capture_output=True, text=True, env=self.env)
+                self.assertEqual(result.returncode, 2)
+                self.assertNotIn("GENERATING_TOKEN", result.stdout)
+                self.assertNotIn(repo, result.stdout + result.stderr)
+
     def test_reconcile_state_saved_on_failure(self):
         """State file is saved even when reconciliation fails."""
         result = subprocess.run(
@@ -450,7 +511,7 @@ class TestRemoteReconcileTransaction(unittest.TestCase):
 
         self._write_executable(
             scripts / "github-app-token.sh",
-            "#!/usr/bin/env bash\nprintf 'fixture-token\\n'\n",
+            "#!/usr/bin/env bash\nprintf 'fixture-token'\n",
         )
         self._write_executable(
             scripts / "install-worker-controller.sh",
@@ -464,6 +525,9 @@ with open(sys.argv[1], "a", encoding="utf-8") as handle:
         "lock_fd": os.environ.get("CI_FLEET_INSTALLER_LOCK_FD"),
     }) + "\\n")
 PY
+if [[ ${1:-} == --upgrade && -n ${FAKE_CLEANUP_WARNING:-} ]]; then
+  printf '%s\\n' 'WARNING: installer cleanup incomplete' 'WARNING: fixture-private-details' >&2
+fi
 if [[ ${1:-} == --check && ${FAKE_POLICY_STATE:-healthy} != healthy ]]; then
   exit 3
 fi
@@ -656,6 +720,83 @@ exec {shlex.quote(real_git or 'git')} "$@"
     def _installer_calls(self) -> list[dict]:
         return [json.loads(line) for line in self.installer_log.read_text(encoding="utf-8").splitlines()]
 
+    def _audit_fetches(self) -> Path:
+        audit = self.td / "fetch-auth"
+        self.env.pop("GIT_ASKPASS", None)
+        self.env.update(FETCH_AUDIT=str(audit), HOME=str(self.td), GIT_TRACE_CURL="1",
+                        GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="credential.helper", GIT_CONFIG_VALUE_0="store")
+        wrapper = self.td / "bin/git"
+        wrapper.rename(self.td / "bin/fixture-git")
+        self._write_executable(wrapper, r"""#!/usr/bin/env bash
+set -eu
+if [[ ${1:-} == -C && ${3:-} == fetch ]]; then
+  url=${@: -2:1}
+  [[ $url != origin ]] || exit 1
+  if [[ $* == *fixture-token* ]]; then
+    printf 'token in argv for %s\n' "${!#}" >>"$FETCH_AUDIT"
+  else
+    printf '%s\n' "${!#}" >>"$FETCH_AUDIT"
+    [[ $url == https://github.com/example-org/private-config.git && $GIT_TERMINAL_PROMPT == 0 ]]
+    [[ $(stat -c %a "$GIT_ASKPASS") == 700 && -z ${GIT_TRACE_CURL:-} ]]
+    [[ $(stat -c %a "${GIT_ASKPASS%/*}/reconcile-token") == 600 ]]
+    [[ $(fixture-git -C "$2" config --get http.followRedirects) == false ]]
+    dir=$2
+    fill() { printf 'url=%s\n\n' "$1" | fixture-git -C "$dir" credential fill; }
+    credentials=$(fill "$url")
+    [[ $credentials == *username=x-access-token* && $credentials == *password=fixture-token* ]]
+    if fill https://x-access-token@example.invalid/example-org/private-config.git ||
+       fill https://x-access-token@github.com/example-org/other.git; then exit 1; fi
+    printf '%s\n\n' "$credentials" | fixture-git -C "$2" credential approve
+    [[ ! -e $HOME/.git-credentials ]]
+    if [[ ${FAKE_FETCH_FAIL:-0} == 1 ]]; then
+      printf '%s\n' "$credentials"
+      printf '%s\n' "$credentials" >&2
+      exit 1
+    fi
+  fi
+elif [[ -n ${GIT_ASKPASS:-} ]]; then
+  exit 1
+fi
+exec fixture-git "$@"
+""")
+        return audit
+
+    def test_fetch_and_rollback_keep_token_out_of_git_arguments(self):
+        audit = self._audit_fetches()
+        result = self._run("unhealthy")
+        self._assert_rolled_back(result, "healthy")
+        self.assertEqual(audit.read_text().splitlines(), ["HEAD", self.prior_ref])
+        self.assertNotIn("fixture-token", result.stdout + result.stderr + json.dumps(self._reconcile_state()))
+
+    def test_upgrade_and_recovery_surface_only_the_cleanup_warning(self):
+        self.env["FAKE_CLEANUP_WARNING"] = "1"
+        result = self._run("unhealthy")
+        self._assert_rolled_back(result, "healthy")
+        self.assertEqual(result.stderr.splitlines().count("WARNING: installer cleanup incomplete"), 2)
+        self.assertNotIn("fixture-private-details", result.stderr + result.stdout + json.dumps(self._reconcile_state()))
+
+    def test_failed_fetch_discards_diagnostics_and_private_files(self):
+        audit = self._audit_fetches()
+        scratch = self.td / "tmp"
+        scratch.mkdir()
+        self.env.update(FAKE_FETCH_FAIL="1", TMPDIR=str(scratch))
+        result = self._run("healthy", arguments=("--check-only",))
+        self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
+        self.assertEqual(audit.read_text().splitlines(), ["HEAD"])
+        self.assertNotIn("fixture-token", result.stdout + result.stderr + json.dumps(self._reconcile_state()))
+        self.assertEqual(list(scratch.iterdir()), [])
+
+    def test_rollback_cannot_fetch_another_repository(self):
+        self._retain_distinct_lkg()
+        path = self.lkg_dir / "metadata.json"
+        path.write_text(json.dumps(dict(json.loads(path.read_text()), config_repository="other/repo")))
+        audit = self._audit_fetches()
+        result = self._run("unhealthy")
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertEqual(audit.read_text().splitlines(), ["HEAD"])
+        self.assertEqual(len(self._installer_calls()), 1)
+        self.assertEqual(self._reconcile_state()["status"], "failed")
+
     def _lkg_ref(self) -> str:
         return json.loads((self.lkg_dir / "metadata.json").read_text(encoding="utf-8"))["config_ref"]
 
@@ -839,6 +980,7 @@ exec {shlex.quote(sys.executable)} "$@"
         log = self.td / "approval-call.json"
         (self.root / "scripts" / "verify_config_approval.py").write_text(
             "import json, pathlib, sys\n"
+            "assert sys.stdin.read() == 'fixture-token'\n"
             f"pathlib.Path({str(log)!r}).write_text(json.dumps(sys.argv[1:]))\n"
             f"raise SystemExit({2 if reject else 0})\n", encoding="utf-8",
         )
@@ -1107,13 +1249,20 @@ exec {shlex.quote(sys.executable)} "$@"
         original = b'{"status":"failed","checked_at":123,"last_success_at":42}'
         path.write_bytes(original)
         path.chmod(0o600)
+        lkg = self.lkg_dir / "metadata.json"
+
+        def snapshot():
+            return [(file.read_bytes(), file.stat().st_mtime_ns) if file.exists() else None
+                    for file in (path, lkg)]
+
+        before = snapshot()
         for installed in (self.prior_ref, self.desired_ref):
             with self.subTest(installed=installed):
                 self._write_installed_ref(installed)
                 result = self._run("healthy", arguments=("--no-op",))
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("NO_OP", result.stdout)
-                self.assertEqual(path.read_bytes(), original)
+                self.assertEqual(snapshot(), before)
                 self.assertFalse(self.installer_log.exists())
 
     def test_invalid_no_op_preserves_recovery_metadata(self):
@@ -1136,23 +1285,51 @@ exec {shlex.quote(sys.executable)} "$@"
         path.write_text(json.dumps(dict(json.loads(path.read_text()), saved_at=1)))
         path.chmod(0o600)
 
+    def test_failed_publication_preserves_the_error_and_removes_the_staging_file(self):
+        source = RECONCILE_SCRIPT.read_text()
+        for writer, arguments in (
+            ("save_reconcile_state", ["failed", self.prior_ref, self.prior_ref, "unknown",
+                                      "failed", "false", "", "", "example", "", "", ""]),
+            ("save_lkg", ["example/config", self.prior_ref, "example", "true"]),
+        ):
+            with self.subTest(writer=writer), tempfile.TemporaryDirectory() as directory:
+                destination = Path(directory) / "occupied"
+                destination.mkdir()
+                block = source.split(writer + "() {", 1)[1].split("<<'PY'", 1)[1]
+                program = block.split("\n", 1)[1].split("\nPY\n", 1)[0]
+                missing = """import os
+def lose_file(src, dst, replace=os.replace):
+    os.unlink(src)
+    replace(src, dst)
+os.replace = lose_file
+"""
+                for setup, error in (("", "IsADirectoryError"), (missing, "FileNotFoundError")):
+                    result = subprocess.run([sys.executable, "-", str(destination), *arguments],
+                                            input=setup + program, text=True, capture_output=True)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertIn(error, result.stderr.splitlines()[-1])
+                    self.assertEqual(list(Path(directory).iterdir()), [destination])
+
     def test_installer_rollback_requires_terminal_readback(self):
         self._retain_distinct_lkg()
         real_python = shutil.which("python3")
         assert real_python is not None
         self._write_executable(self.td / "bin/python3", f"""#!/usr/bin/env bash
 if [[ ${{1:-}} == - && ${{2:-}} == "$CI_FLEET_RECONCILE_STATE_DIR/state.json" && ${{3:-}} == rolled_back ]]; then
-  exit 0
+  exit "$FAKE_STATE_WRITER_EXIT"
 fi
 exec {shlex.quote(real_python)} "$@"
 """)
         record = json.dumps({"schema_version": 1, "outcome": "rollback_verified"})
-        result = self._run("healthy", transaction_record=record, transaction_exit="20")
-        self.assertNotIn("ROLLBACK_OK", result.stdout)
-        self.assertEqual(result.returncode, 2, result.stderr)
-        self.assertEqual(self._reconcile_state()["status"], "failed")
-        self.assertEqual(self._reconcile_state()["applied_commit"], self.prior_ref)
-        self.assertEqual(self._lkg_ref(), "b" * 40)
+        for status in ("0", "1"):
+            with self.subTest(writer_exit=status):
+                self.env["FAKE_STATE_WRITER_EXIT"] = status
+                result = self._run("healthy", transaction_record=record, transaction_exit="20")
+                self.assertNotIn("ROLLBACK_OK", result.stdout)
+                self.assertEqual(result.returncode, 2, result.stderr)
+                self.assertEqual(self._reconcile_state()["status"], "failed")
+                self.assertEqual(self._reconcile_state()["applied_commit"], self.prior_ref)
+                self.assertEqual(self._lkg_ref(), "b" * 40)
 
     def test_rollback_outcomes_keep_existing_recovery_behavior(self):
         for outcome, exit_code in (("rollback_verified", "20"), ("rollback_unverified", "21")):

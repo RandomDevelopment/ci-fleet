@@ -35,7 +35,7 @@ From the installed reviewed release, run:
 ```bash
 TARGET_MAX=REVIEWED_CONTROLLER_MAX
 sudo env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root bash -c '
-  set -a
+  set -ea
   . /etc/ci-fleet/ci-fleet.env
   set +a
   /opt/ci-fleet/current/scripts/capacity-preflight.sh --phase pre-change --target-max "$1"
@@ -88,7 +88,7 @@ Run:
 ```bash
 TARGET_MAX=REVIEWED_CONTROLLER_MAX
 sudo env -i PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin HOME=/root bash -c '
-  set -a
+  set -ea
   . /etc/ci-fleet/ci-fleet.env
   set +a
   /opt/ci-fleet/current/scripts/capacity-preflight.sh --phase post-change --target-max "$1"

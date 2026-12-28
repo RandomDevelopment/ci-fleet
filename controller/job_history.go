@@ -213,7 +213,7 @@ func openJobHistory(path, controller, scaleSet string) (_ *jobHistory, err error
 	if err != nil {
 		return nil, err
 	}
-	if info.Size() != int64(h.state.Slots)*jobSlotBytes || (!reset && digest != h.state.RecordFile) {
+	if !reset && (info.Size() != int64(h.state.Slots)*jobSlotBytes || digest != h.state.RecordFile) {
 		h.gap("storage_corruption", 1)
 	}
 	bootBytes, bootErr := os.ReadFile("/proc/sys/kernel/random/boot_id")

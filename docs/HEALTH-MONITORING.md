@@ -15,10 +15,15 @@ Exit codes are `0` for healthy or intentional maintenance, `1` for warning, and 
 See the [health evaluator](../scripts/health.py) for the current checks
 and the [health tests](../scripts/test_health.py) for expected outcomes.
 
-Portable managed-image proof failures make direct admitted cleanup accounting
-fail closed. The inherited health stale-resource helper returns zero counts when
-its cleanup command fails, so those counts cannot establish usable proof. Health
-and cleanup cannot repair that proof. Installed drift reports
+If Docker inventory, cleanup preview, image listing or Buildx inspection
+fails, the affected resource checks report a warning with
+`state: unavailable` and omit the counts. A successful empty inventory
+reports zero. A Docker outage or a confirmed unhealthy or restarting
+container remains critical even when the inventory is incomplete. If the signed status report
+selects an unavailable count as its error, the code ends in `_unavailable`.
+
+Missing portable managed-image proof blocks cleanup accounting. Health and
+cleanup cannot repair that proof. Installed drift reports
 `managed_image_bindings` when candidate hydration cannot reuse protected proof.
 Use separately authorized installer preparation for fresh proof, then rerun the
 checks. Health success alone does not establish image content or native acceptance.
@@ -32,7 +37,8 @@ boundary. Verify live GitHub admission separately with the
 [runner-group observer](RUNNER-GROUP-ADMISSION.md). Use successful listener
 polls, capacity and job records separately when diagnosing progress.
 
-When network inspection fails, treat usage as unknown. The
+When network inspection fails or Docker returns a malformed IPAM object,
+treat usage as unknown. The
 [headroom check](../controller/network_headroom_test.go) blocks new
 runners while existing jobs continue. Inspect the reserve and remaining
 subnets before raising capacity. The [maintenance policy](HOST-MAINTENANCE.md#network-reclamation)
@@ -50,7 +56,9 @@ thresholds below still control host alerts.
 
 Defaults are intentionally conservative: disk and inode warning/critical at 80/90%, available memory warning/critical at 15/8%, sustained swap use under five-minute memory pressure warning/critical at 25/50%, per-CPU fifteen-minute load warning/critical at 1.0/1.5, and controller restart warning at 3.
 
-Optional overrides belong in `/etc/ci-fleet/monitoring.env`, owned by root with mode `0600`:
+Load limits must be finite and nonnegative. Set the warning limit below the
+critical limit. Put optional overrides in `/etc/ci-fleet/monitoring.env`,
+owned by root with mode `0600`.
 
 ```text
 CI_FLEET_HEALTH_DISK_WARN_PERCENT=80

@@ -305,6 +305,13 @@ class DesiredStateTests(unittest.TestCase):
         with self.assertRaisesRegex(DesiredStateError, "must be an object"):
             self.render(value)
 
+    def test_guides_document_the_private_address_exception(self):
+        for path in (ROOT / "README.md", ROOT / "docs/DESIRED-STATE.md"):
+            with self.subTest(path=path):
+                text = path.read_text(encoding="utf-8")
+                self.assertIn("default_address_pools[].base", text)
+                self.assertIn("host addresses", text.lower())
+
     def test_private_address_pool_does_not_allow_host_inventory(self):
         value = config()
         policy = value["controllers"]["example-ci-01"]["docker_network_policy"]
@@ -332,6 +339,10 @@ class DesiredStateTests(unittest.TestCase):
             path.write_text(json.dumps(value), encoding="utf-8")
             with self.assertRaisesRegex(DesiredStateError, "network capacity cannot satisfy"):
                 load_and_validate_config(path)
+            policy = value["controllers"]["example-ci-01"]["docker_network_policy"]
+            policy["default_address_pools"][0]["base"] = "198.51.100.0/27"
+            path.write_text(json.dumps(value), encoding="utf-8")
+            self.assertEqual(load_and_validate_config(path), value)
 
     def test_docker_network_policy_reserves_controller_compose_subnet(self) -> None:
         with self.assertRaisesRegex(DesiredStateError, "controller Compose network"):

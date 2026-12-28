@@ -45,6 +45,11 @@ Compose may render memory and swap byte limits as JSON numbers or decimal string
 
 Health checks compare live volume names, drivers, network attachments, resource limits, and OOM settings with the protected model. A running service without a Docker healthcheck is allowed; an unhealthy Docker healthcheck still fails validation. Health checks also attempt a TCP connection to the declared loopback route with a five-second timeout. DNS and HTTPS probes bypass inherited proxies. Unmanaged systemd drop-ins and markers for another host role prevent activation.
 
+The worker observer store (`/var/lib/ci-fleet-observer`) or any worker
+observer unit (`ci-fleet-observer*`) blocks installation, convergence and
+health checks. Check both the unit files and the units loaded by systemd.
+Scoped removal and expiration cleanup leave worker observer files intact.
+
 Compose provider executables, init containers, model-runner dependencies, and anonymous or undeclared volume mounts are unsupported. Override every image-declared `VOLUME` target with a declared project mount; otherwise post-activation inspection rejects its anonymous mount and retains the environment for scoped removal. Networks must keep IPv4 enabled; IPv6 networks and allocations are unsupported. Service-level `tmpfs` is unsupported; declare tmpfs mounts through `volumes` with `type: tmpfs`.
 
 Runtime commands use a fresh empty Docker client configuration, so inherited client proxies, credential helpers, and registry credentials are unavailable. Images must be pullable without those credentials or already available to the daemon.
@@ -189,7 +194,16 @@ To retire the environment, remove only its recorded Compose project and volumes.
 sudo /opt/ci-fleet-tester/tester-runtime --remove --environment example-preview
 ```
 
-`ci-fleet-tester-health.timer` checks every five minutes. `ci-fleet-tester-cleanup.timer` checks expiration every fifteen minutes. Expired environments are removed through the same scoped path. Cleanup passes have a five-minute limit. Successful removals delete their protected state; an interrupted pass resumes the remaining expired environments on the next timer run. Disposable environment data is intentionally removed on reset/expiry. Reviewed definitions and fixture sources belong outside runtime state and need ordinary configuration backups; credentials and disposable volumes are never backed up by this service.
+`ci-fleet-tester-health.timer` checks every five minutes. `ci-fleet-tester-cleanup.timer` checks expiration every fifteen minutes. Each cleanup pass has five minutes to remove expired environments. The next pass retries any remaining expired environments.
+
+Removal succeeds only after the runtime verifies that the project resources,
+protected state file and deployed Compose model are gone. If either file
+remains, cleanup fails and records no success for that environment.
+If an interruption leaves just one file, preserve it for recovery. Verify the
+original pair before retrying. Cleanup cannot infer ownership from a lone file.
+Reset and expiry delete disposable data. Back up reviewed definitions and
+fixture sources separately. The service never backs up credentials or
+disposable volumes.
 
 ## Upgrade, validation, and rollback
 
@@ -240,6 +254,9 @@ sudo ./scripts/install-tester.sh --enable-observer --ref "$ref"
 ```
 
 The installer uses the tester lifecycle, runtime and role-admission locks. The socket binds only to `127.0.0.1:80`. A conflicting listener causes enablement to fail. Keep the existing listener and retry after the port becomes available. This command does not start the tester health or cleanup services. Approved application loopback routes and their ingress stay in the existing tester policy. The installer creates neither an HTTPS gateway nor a public listener.
+
+The `ci-fleet-tester-observer` group must have no members. Enablement fails
+if `getent passwd` fails or lists any account with this primary group.
 
 Use the HTTPS gateway to read the management view at `/` and its versioned read response at `/api/v1/tester`. Every request requires the backend bearer. The unprivileged web service receives an inherited management socket and reads an allowlisted snapshot from `/var/lib/ci-fleet-tester-observer/exports/endpoint.json`. It cannot access Docker, test-environment secret files, protected tester journals, or tester runtime commands. Interactive application access and all lifecycle commands stay with their existing operators.
 

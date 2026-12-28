@@ -149,14 +149,17 @@ Verify the [controller installation](DESIRED-STATE.md#check-upgrade-roll-back-an
 and [consumer admission](RUNNER-GROUP-ADMISSION.md) separately.
 An enabled approval gate also verifies the selected configuration repository
 against the protected numeric repository ID and default branch.
-Bootstrap preserves an existing valid `CI_FLEET_RUNNER_TTL` and uses the host
-contract default of `6h` when the optional setting is absent.
+Bootstrap preserves valid `CI_FLEET_RUNNER_TTL`, `CI_FLEET_APT_HTTP_PROXY` and
+`CI_FLEET_NO_PROXY` settings in `host.env`. The TTL defaults to `6h`. Both live
+bootstrap and `--check` reject an [APT bypass list](APT-CACHE.md) without a proxy.
 
 Every live command requires `--config-repo /PATH/TO/PINNED/CHECKOUT` and
 `--config-ref REVIEWED_COMMIT`. Add `--install` for direct handoff to the
-idempotent host installer. Bootstrap requires the commit in that local checkout and verifies that its
-selected controller pool exactly matches the requested organization, runner
-group, and project allowlist before any GitHub mutation.
+idempotent host installer. The local checkout must include the pinned commit
+and its first parent, if it has one. Before contacting GitHub, bootstrap
+validates the committed `fleet.json` and any active and pending rollout evidence
+against that parent. It also checks that the selected controller pool matches
+the requested organization, runner group and project allowlist.
 When the protected approval gate is enabled, bootstrap also verifies the pinned
 configuration commit's review and CI evidence against the installed trusted
 baseline before discovering or provisioning a runner group.
@@ -272,7 +275,9 @@ stored.
 
 ## 6. Verify
 
-The token helper prints a credential. Check only its exit status.
+The token helper prints a credential. Check only its exit status. It sends the
+JWT to curl on standard input, disables curl's default configuration and limits
+the connection to 10 seconds and the full exchange to 30 seconds.
 
 Before installation, use only a reviewed checkout at the intended immutable
 commit. Confirm `git rev-parse HEAD` is that commit, ensure the checkout is

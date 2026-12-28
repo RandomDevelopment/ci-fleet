@@ -7,17 +7,28 @@ callback=$repo_root/scripts/bootstrap-github-callback.py
 real_curl=$(command -v curl)
 tmp=$(mktemp -d)
 approval_root=
-processes=()
 cleanup() {
   local process
-  for process in "${processes[@]}"; do kill "$process" >/dev/null 2>&1 || true; done
+  while read -r process; do
+    kill "$process" >/dev/null 2>&1 || true
+    wait "$process" 2>/dev/null || true
+  done < <(jobs -pr)
   [[ ${KEEP_TEST_TMP:-0} == 1 ]] || rm -rf "$tmp"
   [[ -z $approval_root ]] || rm -rf "$approval_root"
 }
 trap cleanup EXIT
 fail() { printf 'FAIL %s\n' "$*" >&2; exit 1; }
 callback_socket=
-callback_curl() { "$real_curl" --unix-socket "$callback_socket" "$@"; }
+callback_curl() {
+  [[ $* != *code=* && $* != *state=* ]] || fail 'callback data reached curl arguments'
+  "$real_curl" -q --unix-socket "$callback_socket" "$@"
+}
+submit_callback() {
+  local port=$1 code=$2 state=$3
+  shift 3
+  printf 'data-urlencode = "code=%s"\ndata-urlencode = "state=%s"\n' "$code" "$state" |
+    callback_curl --get --config - "http://127.0.0.1:$port/callback" "$@"
+}
 port() { python3 -c 'import socket; s=socket.socket(); s.bind(("127.0.0.1",0)); print(s.getsockname()[1]); s.close()'; }
 wait_http() {
   local url=$1 output=$2 transcript=${3:-}
@@ -29,6 +40,22 @@ wait_http() {
   fail "callback did not become ready: $url"
 }
 
+(
+  KEEP_TEST_TMP=1
+  trap cleanup EXIT
+  # shellcheck disable=SC2317  # The EXIT trap calls kill through cleanup.
+  kill() {
+    printf '%s\n' "$1" >>"$tmp/terminated"
+    [[ $1 != "$active" ]] || builtin kill "$@"
+  }
+  true &
+  wait "$!"
+  sleep 5 &
+  active=$!
+  printf '%s\n' "$active" >"$tmp/active"
+)
+cmp -s "$tmp/active" "$tmp/terminated" || fail 'cleanup must signal only running children'
+
 # The callback rejects mismatched state, never logs, and writes the code once with mode 0600.
 callback_port=$(port)
 callback_socket=$tmp/callback.sock
@@ -39,25 +66,25 @@ code_file=$tmp/callback-code
 handoff_file=$tmp/callback-handoff
 python3 "$callback" --parent-pid "$$" --socket "$callback_socket" --operator-uid "$(id -u)" --port "$callback_port" --organization acme-org --state-file "$state_file" \
   --manifest '{"name":"fixture"}' --output "$code_file" --handoff "$handoff_file" --timeout 30 >"$tmp/callback.out" 2>"$tmp/callback.err" &
-processes+=("$!")
+callback_pid=$!
 wait_http "http://127.0.0.1:$callback_port/" "$tmp/callback.html"
 status=$(callback_curl -sS -H 'Host: untrusted.example' -o "$tmp/wrong-host.html" -w '%{http_code}' "http://127.0.0.1:$callback_port/")
 [[ $status == 403 ]] || fail 'callback exposed its nonce under an untrusted hostname'
 [[ $(stat -c %a "$callback_socket") == 600 && $(stat -c %u "$callback_socket") == "$(id -u)" ]] || fail 'callback socket is not operator-private'
-if tr '\0' '\n' <"/proc/${processes[-1]}/cmdline" | grep -Fxq fixture-state; then fail 'callback nonce appeared in process arguments'; fi
+if tr '\0' '\n' <"/proc/$callback_pid/cmdline" | grep -Fxq fixture-state; then fail 'callback nonce appeared in process arguments'; fi
 if [[ $(id -u) == 0 ]] && command -v runuser >/dev/null; then
   if runuser -u nobody -- "$real_curl" --unix-socket "$callback_socket" -fsS "http://127.0.0.1:$callback_port/" -o /dev/null 2>/dev/null; then fail 'another local user could access the callback'; fi
 fi
-status=$(callback_curl -sS -o "$tmp/wrong.html" -w '%{http_code}' "http://127.0.0.1:$callback_port/callback?code=fixture-code&state=wrong")
+status=$(submit_callback "$callback_port" fixture-code wrong -sS -o "$tmp/wrong.html" -w '%{http_code}')
 [[ $status == 403 && ! -e $code_file ]] || fail 'callback accepted the wrong state'
-callback_curl -fsS "http://127.0.0.1:$callback_port/callback?code=fixture-code&state=fixture-state" -o "$tmp/correct.html"
+submit_callback "$callback_port" fixture-code fixture-state -fsS -o "$tmp/correct.html"
 [[ $(<"$code_file") == fixture-code && $(stat -c %a "$code_file") == 600 ]] || fail 'callback did not protect the conversion code'
 rm "$code_file"
-status=$(callback_curl -sS -o "$tmp/replayed.html" -w '%{http_code}' "http://127.0.0.1:$callback_port/callback?code=fixture-replay&state=fixture-state")
+status=$(submit_callback "$callback_port" fixture-replay fixture-state -sS -o "$tmp/replayed.html" -w '%{http_code}')
 [[ $status == 409 && ! -e $code_file ]] || fail 'callback state was reusable after code cleanup'
 printf 'https://github.com/apps/example-fixture/installations/new\n' >"$handoff_file"
 callback_curl -fsS "http://127.0.0.1:$callback_port/next" -o "$tmp/next.html"
-wait "${processes[-1]}"
+wait "$callback_pid"
 [[ ! -s $tmp/callback.out && ! -s $tmp/callback.err ]] || fail 'callback logged request material'
 grep -Fq 'https://github.com/apps/example-fixture/installations/new' "$tmp/next.html" || fail 'callback did not provide the installation approval link'
 orphan_port=$(port)
@@ -146,8 +173,36 @@ git init -q "$config_checkout"
 git -C "$config_checkout" add -A
 git -C "$config_checkout" -c user.name=fixture -c user.email=fixture@example.invalid commit -qm fixture
 config_ref=$(git -C "$config_checkout" rev-parse HEAD)
+reject_pinned_config() {
+  local checkout=$1 reason=$2 ref
+  ref=$(git -C "$checkout" rev-parse HEAD)
+  if CI_FLEET_TESTING=1 CI_FLEET_ROOT_PREFIX=$tmp/pinned-root "$bootstrap" --check --organization acme-org --instance example-ci-01 \
+    --config-repository acme-org/config --runner-group example-ci-experimental --allow-repository acme-org/example-repo=101 \
+    --config-repo "$checkout" --config-ref "$ref" >"$tmp/pinned.log" 2>&1; then fail 'invalid configuration was accepted'; fi
+  grep -Fq "$reason" "$tmp/pinned.log" || fail "expected $reason, got $(<"$tmp/pinned.log")"
+  [[ ! -e $tmp/pinned-root ]] || fail 'invalid configuration reached host setup'
+}
+for file in next-engine-rollout-evidence.json engine-rollout-evidence.json fleet.json; do
+  printf 'null\n' >"$config_checkout/$file"
+  git -C "$config_checkout" add "$file"
+  git -C "$config_checkout" -c user.name=fixture -c user.email=fixture@example.invalid commit -qm "invalid $file"
+  if [[ $file == fleet.json ]]; then
+    reason='must contain a controllers object for rollout validation'
+  else
+    reject_pinned_config "$config_checkout" "$file: must be an object"
+    reason="previous $file: must be an object"
+  fi
+  git -C "$config_checkout" restore --source="$config_ref" --staged --worktree -- "$file"
+  git -C "$config_checkout" -c user.name=fixture -c user.email=fixture@example.invalid commit -qm "restore $file"
+  reject_pinned_config "$config_checkout" "$reason"
+done
+git -C "$config_checkout" -c user.name=fixture -c user.email=fixture@example.invalid commit --allow-empty -qm 'unchanged policy'
+unchanged_ref=$(git -C "$config_checkout" rev-parse HEAD)
+git clone -q --depth=1 --no-local "$config_checkout" "$tmp/shallow"
+reject_pinned_config "$tmp/shallow" 'previous integrated configuration history is unavailable'
 routing_mismatch_root=$tmp/routing-mismatch-root
-if CI_FLEET_TESTING=1 CI_FLEET_ROOT_PREFIX=$routing_mismatch_root "$bootstrap" --organization acme-org --instance example-ci-01 --config-repository acme-org/config --runner-group other-group --allow-repository acme-org/example-repo=101 --install --config-repo "$config_checkout" --config-ref "$config_ref" >/dev/null 2>&1; then fail 'desired-state routing mismatch was accepted'; fi
+if CI_FLEET_TESTING=1 CI_FLEET_ROOT_PREFIX=$routing_mismatch_root "$bootstrap" --organization acme-org --instance example-ci-01 --config-repository acme-org/config --runner-group other-group --allow-repository acme-org/example-repo=101 --install --config-repo "$config_checkout" --config-ref "$unchanged_ref" >"$tmp/mismatch.log" 2>&1; then fail 'desired-state routing mismatch was accepted'; fi
+grep -Fq 'pinned desired-state routing differs' "$tmp/mismatch.log" || fail 'valid parent evidence failed before routing checks'
 [[ ! -e $routing_mismatch_root ]] || fail 'desired-state routing mismatch wrote local state before rejection'
 routing_root=$tmp/routing-root
 routing_port=$(port)
@@ -155,7 +210,6 @@ operator_flags=()
 if [[ $(id -u) == 0 ]] && command -v runuser >/dev/null; then operator_flags=(--operator-uid "$(id -u nobody)"); fi
 CI_FLEET_TESTING=1 CI_FLEET_ROOT_PREFIX=$routing_root "$bootstrap" --organization acme-org --instance example-ci-01 --config-repository acme-org/config --runner-group example-ci-experimental --allow-repository acme-org/example-repo=101 --install --config-repo "$config_checkout" --config-ref "$config_ref" --port "$routing_port" --timeout 30 "${operator_flags[@]}" >"$tmp/routing.out" 2>"$tmp/routing.err" &
 routing_pid=$!
-processes+=("$routing_pid")
 wait_http "http://127.0.0.1:$routing_port/" "$tmp/routing.html" "$tmp/routing.out"
 if ((${#operator_flags[@]})); then
   [[ $(stat -c %u "$callback_socket") == "$(id -u nobody)" && $(stat -c %a "${callback_socket%/*}") == 700 ]] || fail 'explicit operator socket ownership is incorrect'
@@ -241,7 +295,6 @@ live_port=$(port)
 PATH="$fake_bin:$PATH" CI_FLEET_TESTING=1 CI_FLEET_TEST_FAIL_AFTER_CONVERSION=1 CI_FLEET_ROOT_PREFIX=$live_root FAKE_BOOTSTRAP_CONVERSION_NONZERO=1 "$bootstrap" --organization acme-org --instance example-ci-01 \
   --config-repository acme-org/config --runner-group example-ci-experimental --allow-repository acme-org/example-repo=101 --port "$live_port" --timeout 30 >"$tmp/fault.out" 2>"$tmp/fault.err" &
 live_pid=$!
-processes+=("$live_pid")
 wait_http "http://127.0.0.1:$live_port/" "$tmp/live.html" "$tmp/fault.out"
 state=$(python3 - "$tmp/live.html" <<'PY'
 import html,re,sys,urllib.parse
@@ -251,8 +304,7 @@ if not match: raise SystemExit(1)
 print(urllib.parse.unquote(match.group(1)))
 PY
 )
-callback_curl -fsS --get --data-urlencode code=fixture-conversion-code --data-urlencode "state=$state" \
-  "http://127.0.0.1:$live_port/callback" -o "$tmp/live-callback.html"
+submit_callback "$live_port" fixture-conversion-code "$state" -fsS -o "$tmp/live-callback.html"
 if wait "$live_pid"; then fail 'injected post-conversion failure succeeded'; fi
 [[ -f $live_root/etc/ci-fleet/bootstrap-recovery.json && ! -e $live_root/etc/ci-fleet/secrets/github-app.pem ]] || fail 'converted credentials were not left recoverable'
 cp "$live_root/etc/ci-fleet/bootstrap-recovery.json" "$tmp/matching-recovery.json"
@@ -344,7 +396,6 @@ PATH="$fake_bin:$PATH" CI_FLEET_TESTING=1 CI_FLEET_ROOT_PREFIX=$captured_root CI
   --config-repository acme-org/config --runner-group example-ci-experimental --allow-repository acme-org/example-repo=101 \
   --app-name reviewed-unique-app --port "$captured_port" --timeout 30 >"$tmp/captured.out" 2>"$tmp/captured.err" &
 captured_pid=$!
-processes+=("$captured_pid")
 wait_http "http://127.0.0.1:$captured_port/" "$tmp/captured.html" "$tmp/captured.out"
 captured_state=$(python3 - "$tmp/captured.html" <<'PY'
 import html,re,sys,urllib.parse
@@ -353,8 +404,7 @@ assert '&quot;' not in body and 'reviewed-unique-app' in body
 print(urllib.parse.unquote(re.search(r"settings/apps/new\?state=([^'&]+)",body).group(1)))
 PY
 )
-callback_curl -fsS --get --data-urlencode code=fixture-captured-code --data-urlencode "state=$captured_state" \
-  "http://127.0.0.1:$captured_port/callback" -o "$tmp/captured-callback.html"
+submit_callback "$captured_port" fixture-captured-code "$captured_state" -fsS -o "$tmp/captured-callback.html"
 if wait "$captured_pid"; then fail 'injected interruption after callback succeeded'; fi
 [[ -f $captured_root/etc/ci-fleet/bootstrap-registration.pending && $(stat -c %a "$captured_root/etc/ci-fleet/bootstrap-registration-code") == 600 ]] || fail 'captured callback was not retained privately'
 [[ $(wc -l <"$tmp/api.log") == "$api_before" ]] || fail 'callback interruption reached conversion before durable recovery'
@@ -416,6 +466,29 @@ for ttl in 12h omitted 3599s; do
     [[ $ttl != omitted ]] || expected_ttl=6h
     grep -Fxq "CI_FLEET_RUNNER_TTL=$expected_ttl" "$host_env" || fail 'live rerun changed effective host-local TTL'
   fi
+done
+cp "$tmp/original-host.env" "$host_env"
+
+for settings in proxy both bypass-only; do
+  sed 's/^CI_FLEET_RUNNER_TTL=.*/CI_FLEET_RUNNER_TTL=12h/' "$tmp/original-host.env" >"$host_env"
+  [[ $settings == bypass-only ]] || printf '%s\n' 'CI_FLEET_APT_HTTP_PROXY=http://cache.example.invalid:3142' >>"$host_env"
+  [[ $settings == proxy ]] || printf '%s\n' 'CI_FLEET_NO_PROXY=mirror.example.invalid,192.0.2.1' >>"$host_env"
+  before=$(sha256sum "$host_env")
+  for mode in check live; do
+    flags=()
+    [[ $mode != check ]] || flags+=(--check)
+    result=0
+    PATH="$fake_bin:$PATH" CI_FLEET_TESTING=1 CI_FLEET_ROOT_PREFIX=$live_root "$bootstrap" "${flags[@]}" --organization acme-org --instance example-ci-01 \
+      --config-repository acme-org/config --runner-group example-ci-experimental --allow-repository acme-org/example-repo=101 >"$tmp/cache.log" 2>&1 || result=$?
+    if [[ $settings == bypass-only ]]; then
+      ((result != 0)) || fail "$mode accepted a bypass without a proxy"
+      grep -Fq 'CI_FLEET_NO_PROXY requires CI_FLEET_APT_HTTP_PROXY' "$tmp/cache.log" || fail "$mode missed an invalid cache bypass"
+    else
+      ((result == 0)) || fail "$mode rejected valid host-local APT settings ($settings)"
+    fi
+    [[ $(sha256sum "$host_env") == "$before" ]] || fail "$mode changed host-local APT settings or TTL"
+    if grep -Eq 'cache\.example\.invalid|mirror\.example\.invalid|192\.0\.2\.1' "$tmp/cache.log"; then fail "$mode exposed the cache settings"; fi
+  done
 done
 cp "$tmp/original-host.env" "$host_env"
 
@@ -501,7 +574,6 @@ uncertain_port=$(port)
 PATH="$fake_bin:$PATH" CI_FLEET_TESTING=1 CI_FLEET_ROOT_PREFIX=$uncertain_root FAKE_BOOTSTRAP_CONVERSION_NO_RESPONSE=1 "$bootstrap" --organization acme-org --instance example-ci-01 \
   --config-repository acme-org/config --runner-group example-ci-experimental --allow-repository acme-org/example-repo=101 --port "$uncertain_port" --timeout 30 >"$tmp/zero.out" 2>"$tmp/zero.err" &
 uncertain_pid=$!
-processes+=("$uncertain_pid")
 wait_http "http://127.0.0.1:$uncertain_port/" "$tmp/zero.html" "$tmp/zero.out"
 python3 - "$tmp/zero.html" <<'PY'
 from html.parser import HTMLParser
@@ -522,8 +594,7 @@ import html,re,sys,urllib.parse
 print(urllib.parse.unquote(re.search(r"settings/apps/new\?state=([^'&]+)",html.unescape(open(sys.argv[1]).read())).group(1)))
 PY
 )
-callback_curl -fsS --get --data-urlencode code=fixture-zero-response --data-urlencode "state=$zero_state" \
-  "http://127.0.0.1:$uncertain_port/callback" -o "$tmp/zero-callback.html"
+submit_callback "$uncertain_port" fixture-zero-response "$zero_state" -fsS -o "$tmp/zero-callback.html"
 if wait "$uncertain_pid"; then fail 'zero-response conversion succeeded'; fi
 zero_pending=$uncertain_root/etc/ci-fleet/bootstrap-recovery.pending
 [[ -f $zero_pending && $(stat -c %a "$zero_pending") == 600 && ! -e $uncertain_root/etc/ci-fleet/secrets/github-app.pem ]] || fail 'zero-response conversion lost its protected uncertainty marker'

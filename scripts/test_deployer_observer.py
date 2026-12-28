@@ -199,6 +199,16 @@ class DeployerObserverTests(unittest.TestCase):
         self.write(self.release / "scripts/deployer-runtime.sh", "exit 102\n", 0o755)
         self.assertIsNone(self.publish()["runtime_revision"])
 
+    def test_checkpoint_requires_a_ledger_compatible_id(self):
+        path = self.evidence / "checkpoint.conf"
+        record = snapshot.config(path)
+        for identity, expected in (("1" + "-" * 127, "matches"), ("-invalid", "invalid"), ("x" * 129, "invalid")):
+            with self.subTest(identity=identity):
+                self.write_config(path, dict(record, CHECKPOINT_ID=identity))
+                result = self.publish()
+                self.assertEqual(result["checkpoint"]["status"], expected)
+                self.assertEqual("checkpoint_evidence_unverified" in result["blockers"], expected == "invalid")
+
     def test_unsupported_retained_policy_is_unverified(self):
         self.completed_deploy()
         self.assertEqual(self.publish()["last_known_good"]["status"], "retained")

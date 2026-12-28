@@ -359,8 +359,10 @@ def read_endpoint(base: Path, observer_gid: int, *, _directory_fd: int | None = 
 
 def read_jobs(base: Path, observer_gid: int, *, directory_fd: int | None = None,
               cached: tuple | None = None) -> tuple[tuple, dict]:
-    fd = _open_exports(base, observer_gid) if directory_fd is None else directory_fd
+    fd = directory_fd
     try:
+        if fd is None:
+            fd = _open_exports(base, observer_gid)
         identity = jobs_identity(fd, observer_gid)
         if cached is not None and cached[0] == identity:
             return cached
@@ -369,7 +371,7 @@ def read_jobs(base: Path, observer_gid: int, *, directory_fd: int | None = None,
     except OSError as error:
         raise _os_error(error) from None
     finally:
-        if directory_fd is None:
+        if directory_fd is None and fd is not None:
             os.close(fd)
 
 

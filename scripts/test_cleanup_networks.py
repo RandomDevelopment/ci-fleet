@@ -44,7 +44,7 @@ class CleanupNetworksTests(unittest.TestCase):
     def test_inventory_defers_before_dispatch_at_service_deadline(self):
         with patch.object(cleanup, "SERVICE_DEADLINE", 840), \
              patch.object(cleanup.time, "monotonic", return_value=810), \
-             patch.object(cleanup.subprocess, "run") as run:
+             patch.object(cleanup.subprocess, "Popen") as run:
             with self.assertRaises(cleanup.MaintenanceDeferred):
                 cleanup.docker("volume", "inspect", "fixture")
             run.assert_not_called()
@@ -55,13 +55,27 @@ class CleanupNetworksTests(unittest.TestCase):
              patch.object(cleanup, "host_boot_id", return_value=BOOT_ID), \
              patch.object(cleanup, "SERVICE_DEADLINE", 840), \
              patch.object(cleanup.time, "monotonic", side_effect=[809, 810]), \
-             patch.object(cleanup.subprocess, "run") as run:
+             patch.object(cleanup.subprocess, "Popen") as run:
             with self.assertRaises(cleanup.MaintenanceDeferred):
                 cleanup.remove_network("fixture")
             run.assert_not_called()
             self.assertFalse(cleanup.pending_requests("removals"))
 
-    def run_cleanup(self, inventory, *, apply=True, policy=None, instance="example", attach_on_recheck=False, container_references=None, disappeared_on_recheck=None, attach_on_remove=None, remove_failures=None, root=None, active_containers=None, attempt_create_on_remove=False, check_wait_unlock=False, swarm_state="inactive", maintenance=None, storage=None):
+    def test_launch_failure_clears_only_its_marker_but_lost_output_keeps_it(self):
+        with tempfile.TemporaryDirectory() as root, \
+             patch.dict(os.environ, {"CI_FLEET_ROOT_PREFIX": root, "PATH": root}), \
+             patch.object(cleanup, "host_boot_id", return_value=BOOT_ID):
+            previous = cleanup.removal_marker()
+            with self.assertRaisesRegex(ValueError, "no request dispatched"):
+                cleanup.remove_network("fixture")
+            self.assertEqual(list(previous.parent.iterdir()), [previous])
+            previous.unlink()
+            with patch.object(cleanup.subprocess, "Popen") as popen, self.assertRaises(OSError):
+                popen.return_value.communicate.side_effect = OSError("output read failed")
+                cleanup.remove_network("fixture")
+            self.assertTrue(cleanup.pending_requests("removals"))
+
+    def run_cleanup(self, inventory, *, apply=True, policy=None, instance="example", attach_on_recheck=False, container_references=None, disappeared_on_recheck=None, attach_on_remove=None, remove_failures=None, root=None, active_containers=None, attempt_create_on_remove=False, check_wait_unlock=False, swarm_state="inactive", maintenance=None, storage=None, observe=None):
         remaining = copy.deepcopy(inventory)
         calls = []
         inspections = {}
@@ -103,7 +117,10 @@ class CleanupNetworksTests(unittest.TestCase):
                         cleanup.fcntl.flock(contender, cleanup.fcntl.LOCK_SH | cleanup.fcntl.LOCK_NB)
                 self.assertTrue(cleanup.pending_requests("removals"))
             if failures.get(args[2]):
-                raise cleanup.subprocess.CalledProcessError(1, ["docker", *args], stderr=failures[args[2]].pop(0))
+                error = failures[args[2]].pop(0)
+                if isinstance(error, Exception):
+                    raise error
+                raise cleanup.subprocess.CalledProcessError(1, ["docker", *args], stderr=error)
             if args[2] == attach_on_remove:
                 remaining[args[2]]["Containers"] = {"new-container": {}}
                 raise cleanup.subprocess.CalledProcessError(1, ["docker", *args], stderr="Error response from daemon: network has active endpoints")
@@ -124,7 +141,7 @@ class CleanupNetworksTests(unittest.TestCase):
                         cleanup.fcntl.flock(lock, cleanup.fcntl.LOCK_SH | cleanup.fcntl.LOCK_NB)
 
             with patch.dict(os.environ, environment, clear=True), patch.object(cleanup, "docker", docker), patch.object(cleanup.time, "sleep", sleep), redirect_stdout(output):
-                cleanup.cleanup_networks(apply=apply, instance=instance, maintenance=maintenance, storage=storage)
+                cleanup.cleanup_networks(apply=apply, instance=instance, maintenance=maintenance, storage=storage, observe=observe)
         return remaining, calls, output.getvalue()
 
     def test_empty_unlabeled_pool_networks_are_removed_and_active_and_legacy_remain(self):
@@ -258,15 +275,19 @@ class CleanupNetworksTests(unittest.TestCase):
                 self.assertFalse((root / "run/lock/ci-fleet" / kind / old_boot).exists())
 
     def test_uncertain_removal_keeps_marker_and_blocks_later_cleanup(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            with self.assertRaises(cleanup.subprocess.CalledProcessError):
-                self.run_cleanup({"old": network()}, root=root, remove_failures={"old": ["connection reset by peer"]})
-            self.assertTrue(any((root / "run/lock/ci-fleet/removals" / BOOT_ID).iterdir()))
-            remaining, calls, output = self.run_cleanup({"old": network()}, root=root)
-            self.assertEqual(set(remaining), {"old"})
-            self.assertFalse(any(call[:2] == ("network", "rm") for call in calls))
-            self.assertIn("unresolved-Docker-request", output)
+        for error in ("connection reset by peer", OSError("lost output"), cleanup.subprocess.TimeoutExpired("docker", 30)):
+            with self.subTest(error=error), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                observations = []
+                expected = cleanup.subprocess.CalledProcessError if isinstance(error, str) else type(error)
+                with self.assertRaises(expected):
+                    self.run_cleanup({"old": network()}, root=root, remove_failures={"old": [error]}, observe=observations.append)
+                self.assertEqual(observations, ["cleanup_result_uncertain"])
+                self.assertTrue(any((root / "run/lock/ci-fleet/removals" / BOOT_ID).iterdir()))
+                remaining, calls, output = self.run_cleanup({"old": network()}, root=root)
+                self.assertEqual(set(remaining), {"old"})
+                self.assertFalse(any(call[:2] == ("network", "rm") for call in calls))
+                self.assertIn("unresolved-Docker-request", output)
 
     def test_only_current_coordinated_services_are_exempt_from_active_work(self):
         with tempfile.TemporaryDirectory() as temporary:

@@ -81,8 +81,6 @@ def validate_and_expand(plan: dict[str, Any], group: str) -> tuple[dict[str, lis
     seen: set[str] = set()
     has_fast = False
     full_jobs = 0
-    include: list[dict[str, Any]] = []
-    estimated_total = 0
     for index, task in enumerate(tasks):
         path = f"$.tasks[{index}]"
         exact_keys(task, TASK_KEYS, path)
@@ -107,7 +105,7 @@ def validate_and_expand(plan: dict[str, Any], group: str) -> tuple[dict[str, lis
         shards = task["shards"]
         if type(shards) is not int or shards < 1:
             fail(f"{path}.shards must be a positive integer")
-        # Every task is in full. Bound expansion before allocating any rows for this task.
+        # All tasks belong to full, so this bounds both groups.
         full_jobs += shards
         if full_jobs > 256:
             fail(f"expanded full matrix has {full_jobs} jobs; GitHub permits at most 256")
@@ -115,20 +113,19 @@ def validate_and_expand(plan: dict[str, Any], group: str) -> tuple[dict[str, lis
         if type(estimate) not in {int, float} or not 0 < estimate <= target:
             fail(f"{path}.estimated_minutes_per_shard must be greater than zero and at most {target}")
 
-        if group in groups:
-            for shard in range(1, shards + 1):
-                include.append(
-                    {
-                        "task": task_id,
-                        "shard": shard,
-                        "shards": shards,
-                        "estimated_minutes": estimate,
-                    }
-                )
-                estimated_total += estimate
-
     if not has_fast:
         fail("$.tasks must provide both fast and full coverage")
+
+    include: list[dict[str, Any]] = []
+    estimated_total = 0
+    for task in tasks:
+        if group not in task["groups"]:
+            continue
+        shards = task["shards"]
+        estimate = task["estimated_minutes_per_shard"]
+        for shard in range(1, shards + 1):
+            include.append({"task": task["id"], "shard": shard, "shards": shards, "estimated_minutes": estimate})
+            estimated_total += estimate
     return {"include": include}, math.ceil(estimated_total)
 
 

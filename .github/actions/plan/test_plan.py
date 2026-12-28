@@ -11,6 +11,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from compare import compare
 from plan import load_plan, validate_and_expand
@@ -99,16 +100,28 @@ class PlanTests(unittest.TestCase):
 
     def test_matrix_limit_is_enforced(self) -> None:
         plan = sample_plan()
-        plan["tasks"][0]["shards"] = 257
-        self.assert_rejected(plan, "at most 256")
+        plan["tasks"] = [dict(plan["tasks"][0], shards=256)]
+        for group in ("fast", "full"):
+            with self.subTest(group=group):
+                self.assertEqual(len(validate_and_expand(plan, group)[0]["include"]), 256)
+                for shards in (257, 10**100):
+                    with patch.dict(plan["tasks"][0], shards=shards):
+                        self.assert_oversized_before_expansion(plan, group)
+
+    def assert_oversized_before_expansion(self, plan, group):
+        with patch("plan.range", create=True) as expand:
+            with self.assertRaisesRegex(ValueError, "at most 256"):
+                validate_and_expand(plan, group)
+            expand.assert_not_called()
 
     def test_fast_cannot_hide_an_oversized_full_plan(self) -> None:
         plan = sample_plan()
         plan["tasks"][-1]["shards"] = 244
         self.assertEqual(len(validate_and_expand(plan, "full")[0]["include"]), 256)
-        plan["tasks"][-1]["shards"] += 1
-        with self.assertRaisesRegex(ValueError, "at most 256"):
-            validate_and_expand(plan, "fast")
+        for shards in (245, 10**100):
+            plan["tasks"][-1]["shards"] = shards
+            with self.subTest(shards=shards):
+                self.assert_oversized_before_expansion(plan, "fast")
 
     def test_untrusted_plan_types_fail_validation(self) -> None:
         plan = sample_plan()

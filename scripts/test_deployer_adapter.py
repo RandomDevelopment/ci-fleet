@@ -498,10 +498,25 @@ class Containment(unittest.TestCase):
                                                    os.getuid(), os.getuid(), os.getgid())
             self.assertEqual(list(store.iterdir()), [])
 
+    def consumption_line(self, checkpoint):
+        return (f"time=2026-10-13T00:00:00Z environment=staging target=app source={'a' * 40} "
+                f"artifact=sha256:{'b' * 64} approval=approval-1 approver=reviewer policy=policy "
+                f"checkpoint={checkpoint} authorized_by=none gate=none result=consumed phase=pre-adapter status=none\n")
+
+    def test_invalid_checkpoint_does_not_consume_approval(self):
+        with tempfile.TemporaryDirectory() as directory:
+            store = Path(directory)
+            ledger = store / 'consumed-requests'
+            ledger.mkdir(mode=0o700)
+            for identity in ('-invalid', 'x' * 129):
+                with self.subTest(identity=identity), self.assertRaisesRegex(ValueError, 'consumption identities'):
+                    adapter.consume_approval(store, self.consumption_line(identity), os.getuid())
+            self.assertFalse((store / 'pending-consumption.json').exists())
+            self.assertEqual(list(ledger.iterdir()), [])
+            self.assertEqual((store / 'audit.log').read_bytes(), b'')
+
     def test_consumption_recovers_marker_audit_and_partial_write_crashes(self):
-        line = ('time=2026-10-13T00:00:00Z environment=staging target=app source=' + 'a' * 40
-                + ' artifact=sha256:' + 'b' * 64
-                + ' approval=approval-1 approver=reviewer policy=policy checkpoint=checkpoint authorized_by=none gate=none result=consumed phase=pre-adapter status=none\n')
+        line = self.consumption_line('1' + '-' * 127)
         for boundary in ('marker', 'partial-audit', 'retirement'):
             with self.subTest(boundary=boundary), tempfile.TemporaryDirectory() as directory:
                 store = Path(directory)
@@ -565,7 +580,7 @@ class Containment(unittest.TestCase):
         installer = Path(__file__).with_name('install-deployer.sh')
         functions = ''.join(subprocess.check_output(['sed', '-n', f'/^{name}() {{$/,/^}}$/p',
                                                      str(installer)], text=True)
-                            for name in ('acquire_role_lock', 'acquire_lock', 'recover_adapter_guard',
+                            for name in ('acquire_role_lock', 'acquire_lock', 'recover_pending_consumption', 'recover_adapter_guard',
                                          'recover_interrupted_transaction', 'retire_adapter_guard'))
         shell = functions + r'''
 block() { printf '%s\n' "$*" >&2; exit 42; }
@@ -1667,11 +1682,8 @@ class RollbackExclusiveStop(unittest.TestCase):
                                                 unit='ci-fleet-deployer-adapter-1-2.service')
                         policy.capture_rollback_incumbents()
                         proxy_sock = str(root / 'proxy.sock')
-                        with adapter.ProxyServer(proxy_sock, adapter.handler(policy)) as proxy, \
-                             patch.object(adapter, 'executor_peer', return_value=True):
-                            pthread = threading.Thread(target=proxy.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
-                            pthread.start()
-                            try:
+                        with patch.object(adapter, 'executor_peer', return_value=True):
+                            with running_proxy(proxy_sock, policy):
                                 # Broker blocks creating/starting replacement while old-sched is still running.
                                 conn = adapter.UnixConnection(proxy_sock, rootless=False)
                                 req_body = json.dumps({
@@ -1818,9 +1830,6 @@ class RollbackExclusiveStop(unittest.TestCase):
                                 # A later rollback ignores the retained, inert old container.
                                 self.assertEqual(adapter.stop_exclusive_services(
                                     lkg, root / 'repeat-stop.json', uid=os.getuid()), 0)
-                            finally:
-                                proxy.shutdown()
-                                pthread.join()
                     # Exact order proof: update -> kill -> exited inspect precedes create -> start.
                     upd_idx = event_log.index('update:old-sched:no')
                     kill_idx = event_log.index('kill:old-sched:SIGTERM')

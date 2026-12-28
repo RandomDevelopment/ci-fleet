@@ -9,6 +9,7 @@ from pathlib import Path
 from unittest.mock import Mock, patch
 
 import health
+from status_receiver import StatusReceiver
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -211,18 +212,13 @@ class HealthTests(unittest.TestCase):
     def test_default_bridge_health_verifies_effective_subnet_and_gateway(self) -> None:
         values = {**network_policy_values(), "CI_FLEET_DOCKER_DEFAULT_BRIDGE_CIDR": "192.0.2.1/28"}
 
-        def inspect(subnet: str, gateway: str):
-            def run(args):
-                if args[:3] == ["docker", "network", "ls"]:
-                    return health.subprocess.CompletedProcess(args, 0, "bridge\n", "")
-                return health.subprocess.CompletedProcess(
-                    args, 0, json.dumps([{"IPAM": {"Config": [{"Subnet": subnet, "Gateway": gateway}]}}]), ""
-                )
-            return health._docker_network_headroom(run, values, docker_ok=True)
+        def inspect(gateway: str):
+            config = {"Subnet": "192.0.2.0/28", "Gateway": gateway}
+            return self.network_headroom({"bridge": [{"IPAM": {"Config": [config]}}]}, values)
 
-        matched = inspect("192.0.2.0/28", "192.0.2.1")
+        matched = inspect("192.0.2.1")
         self.assertEqual(matched["default_bridge"], "matched")
-        mismatch = inspect("192.0.2.0/28", "192.0.2.2")
+        mismatch = inspect("192.0.2.2")
         self.assertEqual((mismatch["default_bridge"], mismatch["state"]), ("mismatch", "critical"))
         report = health.evaluate({**healthy_snapshot(), "docker_network_headroom": mismatch}, health.Thresholds())
         self.assertIn("docker_default_bridge", {check["id"] for check in report["checks"] if check["status"] == "critical"})
@@ -230,17 +226,8 @@ class HealthTests(unittest.TestCase):
     def test_empty_default_bridge_placeholder_is_unconfigured(self) -> None:
         values = {**network_policy_values(), "CI_FLEET_DOCKER_DEFAULT_BRIDGE_CIDR": ""}
 
-        def run(args):
-            if args[:3] == ["docker", "network", "ls"]:
-                return health.subprocess.CompletedProcess(args, 0, "bridge\n", "")
-            return health.subprocess.CompletedProcess(
-                args,
-                0,
-                json.dumps([{"IPAM": {"Config": [{"Subnet": "172.17.0.0/16", "Gateway": "172.17.0.1"}]}}]),
-                "",
-            )
-
-        result = health._docker_network_headroom(run, values, docker_ok=True)
+        config = {"Subnet": "172.17.0.0/16", "Gateway": "172.17.0.1"}
+        result = self.network_headroom({"bridge": [{"IPAM": {"Config": [config]}}]}, values)
         self.assertEqual(result["state"], "healthy")
         self.assertNotIn("default_bridge", result)
 
@@ -250,7 +237,8 @@ class HealthTests(unittest.TestCase):
                 return health.subprocess.CompletedProcess(args, 0, "", "")
             return health.subprocess.CompletedProcess(args, 1, "", "")
 
-        snapshot = health.collect_snapshot({**network_policy_values(), "CI_FLEET_CONTROLLER_STATE": "active", "CI_FLEET_INSTANCE": "example-ci-01"}, run=run)
+        with tempfile.TemporaryDirectory() as directory:
+            snapshot = health.collect_snapshot(network_policy_values(), root=Path(directory), run=run)
         self.assert_unavailable_network(snapshot["docker_network_headroom"])
         report = health.evaluate({**healthy_snapshot(), "docker_network_headroom": snapshot["docker_network_headroom"]}, health.Thresholds())
         self.assertEqual((report["status"], report["exit_code"]), ("unhealthy", 2))
@@ -315,7 +303,8 @@ class HealthTests(unittest.TestCase):
                 return health.subprocess.CompletedProcess(args, 0, json.dumps(networks[args[-1]]), "")
             return health.subprocess.CompletedProcess(args, 0, "", "")
 
-        snapshot = health.collect_snapshot({**network_policy_values(), "CI_FLEET_CONTROLLER_STATE": "active", "CI_FLEET_INSTANCE": "example-ci-01"}, run=run)
+        with tempfile.TemporaryDirectory() as directory:
+            snapshot = health.collect_snapshot(network_policy_values(), root=Path(directory), run=run)
         self.assertEqual(snapshot["docker_network_headroom"], {"configured": 16, "used": 1, "free": 15, "reserve": 1, "legacy": 1, "state": "warning"})
         report = health.evaluate({**healthy_snapshot(), "docker_network_headroom": snapshot["docker_network_headroom"]}, health.Thresholds())
         self.assertEqual(report["status"], "warning")
@@ -323,14 +312,20 @@ class HealthTests(unittest.TestCase):
         self.assertEqual(external["docker"]["network"], {"configured": 16, "used": 1, "free": 15, "legacy": 1})
 
     def network_headroom(self, networks, values=None):
+        inspected = []
+
         def run(args):
             if args[:3] == ["docker", "network", "ls"]:
                 output = "\n".join(networks) + "\n"
             else:
+                self.assertEqual(args[:3], ["docker", "network", "inspect"])
+                inspected.append(args[-1])
                 output = json.dumps(networks[args[-1]])
             return health.subprocess.CompletedProcess(args, 0, output, "")
 
-        return health._docker_network_headroom(run, values or network_policy_values(), docker_ok=True)
+        result = health._docker_network_headroom(run, values or network_policy_values(), docker_ok=True)
+        self.assertCountEqual(inspected, networks)
+        return result
 
     def test_builtin_addressless_networks_are_ignored_but_custom_ones_are_legacy(self) -> None:
         networks = {name: [{"IPAM": {"Config": []}}] for name in ("host", "none", "custom")}
@@ -357,6 +352,11 @@ class HealthTests(unittest.TestCase):
     def test_custom_null_ipam_still_fails_closed(self) -> None:
         self.assert_unavailable_network(self.network_headroom({"custom": [{"IPAM": {"Config": None}}]}))
 
+    def test_malformed_network_or_ipam_objects_fail_inspection(self) -> None:
+        for entry in (None, {}, {"IPAM": None}, {"IPAM": []}, {"IPAM": "invalid"}):
+            with self.subTest(entry=entry):
+                self.assert_unavailable_network(self.network_headroom({"custom": [entry]}))
+
     def test_overlapping_builtin_bridge_consumes_allocation_without_legacy_warning(self) -> None:
         result = self.network_headroom({"bridge": [{"IPAM": {"Config": [{"Subnet": "198.51.100.0/28"}]}}]})
         self.assertEqual((result["used"], result["free"], result["legacy"], result["state"]), (1, 15, 0, "healthy"))
@@ -374,15 +374,8 @@ class HealthTests(unittest.TestCase):
         self.assertEqual((result["configured"], result["used"], result["free"], result["legacy"], result["state"]), (4, 1, 3, 0, "warning"))
 
     def test_non_overlapping_builtin_bridge_is_not_legacy(self) -> None:
-        inspected = []
-        def run(args):
-            if args[:3] == ["docker", "network", "ls"]:
-                return health.subprocess.CompletedProcess(args, 0, "bridge\n", "")
-            inspected.append(args[-1])
-            return health.subprocess.CompletedProcess(args, 0, json.dumps([{"IPAM": {"Config": [{"Subnet": "172.17.0.0/16"}]}}]), "")
-        result = health._docker_network_headroom(run, network_policy_values(), docker_ok=True)
+        result = self.network_headroom({"bridge": [{"IPAM": {"Config": [{"Subnet": "172.17.0.0/16"}]}}]})
         self.assertEqual((result["used"], result["legacy"], result["state"]), (0, 0, "healthy"))
-        self.assertEqual(inspected, ["bridge"])
 
     def test_similar_user_network_is_legacy(self) -> None:
         result = self.network_headroom({"bridge-copy": [{"IPAM": {"Config": [{"Subnet": "172.17.0.0/16"}]}}]})
@@ -976,6 +969,10 @@ class HealthTests(unittest.TestCase):
         self.assertEqual((thresholds.disk_warn_percent, thresholds.disk_critical_percent), (70, 85))
         with self.assertRaisesRegex(ValueError, "disk thresholds"):
             health.thresholds_from({"CI_FLEET_HEALTH_DISK_WARN_PERCENT": "90", "CI_FLEET_HEALTH_DISK_CRITICAL_PERCENT": "80"})
+        for level in ("WARN", "CRITICAL"):
+            for value in ("NaN", "inf", "-inf", "1e999"):
+                with self.subTest(level=level, value=value), self.assertRaisesRegex(ValueError, "invalid health threshold"):
+                    health.thresholds_from({f"CI_FLEET_HEALTH_LOAD_{level}_PER_CPU": value})
 
     def test_human_output_is_redacted(self) -> None:
         report = health.evaluate(healthy_snapshot(), health.Thresholds())
@@ -983,6 +980,11 @@ class HealthTests(unittest.TestCase):
         output = health.render_human(report)
         self.assertIn("HEALTHY controller=example-ci-01", output)
         self.assertNotIn("SHOULD_NOT_PRINT", output)
+        snapshot = healthy_snapshot()
+        snapshot["stale"].update(images=None, volumes=1)
+        output = health.render_human(health.evaluate(snapshot, health.Thresholds())).splitlines()
+        self.assertIn("WARNING stale_image unavailable", output)
+        self.assertIn("WARNING stale_volume", output)
         self.assertEqual(health._send_status({"CI_FLEET_HEALTH_STATUS_URL": "http://unsafe.invalid"}, {"controller": {"id": "example"}}), 1)
 
     def test_probe_failures_are_results_and_missing_units_fail(self) -> None:
@@ -1205,6 +1207,75 @@ class HealthTests(unittest.TestCase):
                     self.assertEqual(result, 1)
                     self.assertEqual(report["checks"][-1], {"id": "status_delivery", "status": "warning"})
                     self.assertNotIn("example.invalid", output.read_text())
+
+    def test_failed_resource_probes_do_not_report_empty_inventory(self) -> None:
+        managed = {"managed_unhealthy", "managed_inactive"}
+        cleanup = {"stale_container", "stale_network", "stale_volume"}
+        stale = cleanup | {"stale_image", "stale_build_cache"}
+        cases = (
+            ("", False, set()),
+            ("info", False, managed | stale),
+            ("ps", False, managed),
+            ("malformed", False, managed),
+            ("cleanup.sh", False, cleanup),
+            ("cleanup.sh", True, cleanup | {"stale_image"}),
+            ("images", False, {"stale_image"}),
+            ("buildx", False, {"stale_build_cache"}),
+        )
+        with tempfile.TemporaryDirectory() as directory, patch.object(os, "getloadavg", return_value=(0, 0, 0)), \
+                patch.object(health, "_disk", return_value=healthy_snapshot()["disks"]["root"]):
+            root = Path(directory)
+            (root / "proc").mkdir()
+            (root / "proc/meminfo").write_text("MemTotal: 100 kB\nMemAvailable: 75 kB\n")
+            for failure, retention, unavailable in cases:
+                with self.subTest(failure=failure, retention=retention):
+                    def run(args):
+                        probe = args[1] if args[0] == "docker" else Path(args[0]).name
+                        if probe == failure:
+                            return health.subprocess.CompletedProcess(args, 1, "private partial result", "")
+                        output = "yes" if probe == "timedatectl" else ""
+                        if probe == "ps" and failure == "malformed":
+                            output = '{"State":"running","Status":"Up"}\nprivate partial result'
+                        return health.subprocess.CompletedProcess(args, 0, output, "")
+
+                    values = {"CI_FLEET_CONTROLLER_STATE": "disabled", "CI_FLEET_HEALTH_BOOTSTRAP": "1"}
+                    if retention:
+                        values["CI_FLEET_DOCKER_STORAGE_RETENTION"] = "exclusive-fleet-daemon-v1"
+                    observed = health.collect_snapshot(values, root=root, run=run)
+                    report = health.evaluate(observed, health.Thresholds())
+                    checks = {row["id"]: row for row in report["checks"]}
+                    for name in managed | stale:
+                        if name in unavailable:
+                            self.assertEqual(checks[name], {"id": name, "status": "warning", "state": "unavailable"})
+                        else:
+                            self.assertEqual(checks[name]["status"], "ok")
+                    self.assertEqual(report["exit_code"], 2 if failure == "info" else int(bool(failure)))
+                    external = health.build_status_report(observed, report, generated_at=1_000)
+                    StatusReceiver.validate_report(external, observed["controller_id"])
+                    if failure and failure != "info":
+                        self.assertIn(external["error"]["code"], {f"health_{name}_unavailable" for name in unavailable})
+                    self.assertNotIn("private partial result", json.dumps([report, external]))
+
+    def test_partial_inventory_keeps_confirmed_container_failures_critical(self) -> None:
+        for state, status in (("running", "Up (unhealthy)"), ("restarting", "Restarting")):
+            row = json.dumps({"State": state, "Status": status})
+            partial = {"State": state} if state == "restarting" else {"Status": status}
+            for code, output in ((0, "malformed\n" + row), (0, row + "\nnull"), (1, row), (0, json.dumps(partial))):
+                with self.subTest(state=state, code=code, output=output):
+                    snapshot = healthy_snapshot()
+                    snapshot["managed"] = health._managed_resources(
+                        lambda args: health.subprocess.CompletedProcess(args, code, output, ""), docker_ok=True)
+                    report = health.evaluate(snapshot, health.Thresholds())
+                    check = next(c for c in report["checks"] if c["id"] == "managed_unhealthy")
+                    self.assertEqual(report["exit_code"], 2)
+                    self.assertEqual(check, {"id": "managed_unhealthy", "status": "critical", "state": "unavailable"})
+
+    def test_inventory_timeout_keeps_confirmed_failure_without_publishing_partial_counts(self):
+        timeout = health.subprocess.TimeoutExpired(["docker", "ps"], 30, output=b'{"State":"restarting","Status":"Restarting"}\n{')
+        with patch.object(health.subprocess, "run", side_effect=timeout):
+            managed = health._managed_resources(health._run, docker_ok=True)
+        self.assertTrue(managed.get("confirmed_failure"))
+        self.assertIsNone(managed["restarting"])
 
     def test_expired_active_resources_and_stopped_capacity_are_observable(self) -> None:
         cleanup = "KEEP container runner state=running expired=1 (routine cleanup never removes active containers)\nWOULD_REMOVE volume old expired=1\n"

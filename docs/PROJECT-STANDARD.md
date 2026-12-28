@@ -17,6 +17,8 @@ Check the plan with the [planner](../.github/actions/plan/plan.py) before
 dispatch. The [tests](../.github/actions/plan/test_plan.py) compare both sample
 aggregates with the expanded matrix. Adapt the same checks to your project.
 Keep existing test scripts behind the adapter when they already do the work.
+Every task must run in `full`, including those in `fast`. The planner checks
+the 256-job limit across all shards before expanding either group.
 
 ## Five-minute scheduling objective
 

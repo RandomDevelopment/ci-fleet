@@ -35,9 +35,8 @@ class TesterObserverTests(unittest.TestCase):
         self.root = Path(temporary.name)
         self.now = int(time.time())
         self.gid = os.getgid()
-        owner = patch.object(store, "OWNER_UID", os.getuid())
-        owner.start()
-        self.addCleanup(owner.stop)
+        self.enterContext(patch.object(store, "OWNER_UID", os.getuid()))
+        self.enterContext(patch.object(store, "INITIAL_GID", self.gid))
         self.state = self.root / snapshot.STATE.relative_to("/")
         self.evidence = self.state / "observation"
         self.environments = self.state / "environments"
@@ -137,7 +136,8 @@ class TesterObserverTests(unittest.TestCase):
             self.assertEqual(self.request(path, authenticated=False)[0], 401)
             self.assertEqual(self.request(path, method="HEAD"), (200, ""))
             self.assertEqual(self.request(path, method="POST")[0], 405)
-        for path in ("/jobs", "/api/v1/jobs", "/reset", "/remove", "/?environment=preview"):
+        for path in ("/jobs", "/api/v1/jobs", "/worker.css", "/api/v1/deployer", "/observer.css",
+                     "/reset", "/remove", "/?environment=preview"):
             self.assertEqual(self.request(path)[0], 404)
         status, body = self.request("/api/v1/tester")
         self.assertEqual(status, 200)

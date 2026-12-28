@@ -264,7 +264,7 @@ preflight_checkpoint_images "$release_dir" "$candidate_env"
     def test_opaque_manual_capture_preflight_drain_and_restoration_use_incumbent_source(self):
         self.shell(("release_tree_digest", "runtime_release_complete", "release_tree_permissions_trusted",
                     "current_runtime_release", "runtime_release_for_environment", "capture_current_pointer", "canonical_release_target",
-                    "portable_managed_images", "capture_legacy_image_ids", "load_checkpoint_images", "make_checkpoint",
+                    "portable_managed_images", "capture_legacy_image_ids", "load_checkpoint_images", "timer_activation_state", "make_checkpoint",
                     "checkpoint_images_reproducible", "preflight_checkpoint_images", "managed_image_objects_match",
                     "try_drain_current", "retag_checkpoint_image", "managed_image_mappings", "restore_reviewed_image_tags",
                     "managed_images_match", "prepare_disk_admission_export", "restore_checkpoint"), r"""
@@ -649,7 +649,8 @@ if portable_image_objects_match "$candidate_env"; then exit 1; fi
 
     def test_lkg_fetch_retains_parent_for_portable_and_opaque_image_policy(self):
         remote = (ROOT / "scripts/remote-reconcile.sh").read_text()
-        apply = re.search(r"^apply_lkg\(\) \{.*?^\}", remote, re.M | re.S).group()
+        fetch = re.search(r"^fetch_remote_config\(\) \(.*?^\)", remote, re.M | re.S).group()
+        apply = functions("report_installer_cleanup", "apply_lkg", source=remote)
         for portable in (False, True):
             with self.subTest(portable=portable), tempfile.TemporaryDirectory() as directory:
                 root = Path(directory)
@@ -699,16 +700,15 @@ validate_candidate_config_commit
 printf '{{"schema_version":1,"outcome":"applied"}}\\n' >&7
 """)
                 installer.chmod(0o700)
-                for token in (False, True):
-                    for depth in (1, 2):
-                        temporary = root / f"attempt-{token}-{depth}"
-                        temporary.mkdir()
-                        (temporary / "metadata.json").write_text(json.dumps({"config_ref": ref,
-                            "config_repository": "sample-org/fleet-config", "controller": "example-ci-01"}))
-                        if token:
-                            (temporary / "reconcile-token").write_text("fixture-only")
-                        function = apply.replace("--depth=2", f"--depth={depth}")
-                        script = "set -Eeuo pipefail\n" + function + f"""
+                for depth in (1, 2):
+                    temporary = root / f"attempt-{depth}"
+                    temporary.mkdir()
+                    (temporary / "metadata.json").write_text(json.dumps({"config_ref": ref,
+                        "config_repository": "sample-org/fleet-config", "controller": "example-ci-01"}))
+                    function = fetch.replace("--depth=2", f"--depth={depth}")
+                    script = "set -Eeuo pipefail\n" + function + "\n" + apply + f"""
+installed_config_repo=sample-org/fleet-config
+installed_controller=example-ci-01
 no_op=false
 explicit_ref=''
 lkg_dir={shlex.quote(str(temporary))}
@@ -727,11 +727,11 @@ git() {{
 }}
 apply_lkg
 """
-                        result = subprocess.run(["bash", "-c", script], capture_output=True, text=True,
-                                                env=os.environ | {"PYTHONDONTWRITEBYTECODE": "1"})
-                        self.assertEqual(result.returncode == 0, depth == 2, result.stderr)
-                        if depth == 1:
-                            self.assertIn("previous integrated configuration history is unavailable", result.stderr)
+                    result = subprocess.run(["bash", "-c", script], capture_output=True, text=True,
+                                            env=os.environ | {"PYTHONDONTWRITEBYTECODE": "1"})
+                    self.assertEqual(result.returncode == 0, depth == 2, result.stderr)
+                    if depth == 1:
+                        self.assertIn("previous integrated configuration history is unavailable", result.stderr)
 
     def test_callers_pass_both_pending_records_and_refuse_missing_parent_history(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -787,7 +787,7 @@ log_json() {{ :; }}
         fake_docker = re.search(r'^cat >"\$fake_bin/docker" <<\'EOF\'\n(.*?)^EOF$', fixture, re.M | re.S).group(1)
         self.assertEqual(len(re.findall(r"^activate_cross_ref_incumbent$", fixture, re.M)), 2)
         self.shell(("current_runtime_release", "runtime_release_for_environment", "capture_current_pointer",
-                    "capture_legacy_image_ids", "load_checkpoint_images", "make_checkpoint",
+                    "capture_legacy_image_ids", "load_checkpoint_images", "timer_activation_state", "make_checkpoint",
                     "portable_managed_images", "validate_candidate_config_commit"), setup + r"""
 root=$temporary/host
 tmp=$temporary
@@ -922,6 +922,178 @@ for maximum in 2 3; do
 done
 [[ $(grep -Fc -- "--check $cross_ref_old" "$root/calls") == 2 ]]
 """, portable=False)
+
+    def test_invalid_policy_marker_cannot_authorize_a_fresh_checkpoint(self):
+        self.shell(("pending_policy_checkpoint",), r"""
+testing=1
+network_policy_checkpoint=$temporary
+checkpoints_dir=$temporary/checkpoints
+marker=$temporary/docker-network-policy.json
+umask 077
+for value in 'null' '[]' '{"phase":[]}' '{"phase":null}' '{"phase":"unknown"}' '{"phase":"reapply-pending"}'; do
+  printf '%s\n' "$value" >"$marker"
+  status=0
+  pending_policy_checkpoint || status=$?
+  [[ $status == 2 ]] || { echo "invalid marker $value returned $status"; exit 1; }
+done
+for value in '{"phase":"rollback-complete"}' '{"verified_generation":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}'; do
+  printf '%s\n' "$value" >"$marker"
+  status=0
+  pending_policy_checkpoint || status=$?
+  [[ $status == 1 ]]
+done
+""")
+
+    def test_policy_result_never_overwrites_an_unverified_rollback(self):
+        converge = functions("perform_converge")
+        result = converge[converge.index("    if ((policy_status == 0)); then"):].split("\n  fi\n", 1)[0]
+        self.shell(("transaction_result_enabled", "write_transaction_result"), r"""
+exec 7>"$temporary/result"
+CI_FLEET_TRANSACTION_RESULT_FD=7
+docker_network_policy_matches() { return 0; }
+finish_policy() {
+""" + result + r"""
+}
+policy_status=21
+write_transaction_result rollback_unverified
+status=0
+finish_policy || status=$?
+[[ $status == 21 ]]
+[[ $(<"$temporary/result") == '{"schema_version":1,"outcome":"rollback_unverified"}' ]]
+exec 7>"$temporary/result"
+policy_status=2
+status=0
+finish_policy || status=$?
+[[ $status == 2 ]]
+[[ $(<"$temporary/result") == '{"schema_version":1,"outcome":"applied"}' ]]
+""")
+
+    def _policy_installer(self, body):
+        self.shell(("perform_converge", "network_policy_cleanup_pending", "docker_network_policy_matches",
+                    "docker_daemon_config_trusted", "drift_count", "managed_image_ids_configured"), r"""
+testing=1
+root_prefix=$temporary/host
+state_root=$root_prefix/state
+staging_paths=()
+mkdir -p "$state_root"
+export CI_FLEET_TESTING=1 CI_FLEET_ROOT_PREFIX=$root_prefix CI_FLEET_TEMP_DIR=$temporary
+network_policy_checkpoint=$state_root/policy
+docker_daemon_config=$root_prefix/daemon.json
+lock_file=$root_prefix/installer.lock
+exec 9>"$lock_file"
+export CI_FLEET_INSTALLER_LOCK_FD=9
+controller_id=fixture
+config_ref=fixture
+target_state=active
+current_link=$temporary/current
+manager_current=$temporary/manager
+printf 'CI_FLEET_DESIRED_STATE_SCHEMA=3\nCI_FLEET_CAPACITY_BUDGET=1\nCI_FLEET_CONFIGURED_MAX_RUNNERS=1\nCI_FLEET_MAX_RUNNERS=1\nCI_FLEET_MIN_RUNNERS=0\nCI_FLEET_CONTROLLER_STATE=active\n' >>"$candidate_env"
+printf '{"icc":false}\n' >"$docker_daemon_config"
+install -m 600 "$candidate_env" "$rendered_env"
+touch "$state_file"
+reject_isolated_host() { :; }
+controller_status() { :; }
+configuration_approval_required() { return 1; }
+observer_enabled() { return 1; }
+hydrate_candidate_images() { :; }
+release_matches() { :; }
+state_matches() { :; }
+runtime_matches() { :; }
+managed_images_match() { :; }
+systemd_matches() { :; }
+die() { printf '%s\n' "$*" >&2; exit 97; }
+capture_current_pointer() { exit 98; }
+umask 077
+recovery=$network_policy_checkpoint/recovery.stale
+marker=$network_policy_checkpoint/docker-network-policy.json
+mkdir -p "$recovery"
+printf 'prior\n' >"$recovery/prior-ci-fleet.env"
+printf '{}\n' >"$recovery/daemon.json.before"
+printf 'keep\n' >"$network_policy_checkpoint/unrelated"
+""" + body)
+
+    def test_installer_retries_committed_policy_cleanup_without_activation(self):
+        self._policy_installer(r"""
+mode=check
+drift_count
+[[ $DRIFT_COUNT == 1 && $DOCKER_NETWORK_POLICY_DRIFT == true ]]
+[[ -f $recovery/prior-ci-fleet.env && -f $recovery/daemon.json.before ]]
+mode=upgrade
+perform_converge
+[[ ! -e $recovery && ! -e $network_policy_checkpoint/docker-network-policy.json ]]
+[[ $(<"$network_policy_checkpoint/unrelated") == keep && $(<"$docker_daemon_config") == '{"icc":false}' ]]
+cmp -s "$candidate_env" "$rendered_env"
+mode=check
+drift_count
+[[ $DRIFT_COUNT == 0 ]]
+# A stale marker backup alone also needs cleanup. Independent drift must still reach activation.
+backup=$network_policy_checkpoint/.docker-network-policy.clear.abcdefgh
+printf '{}\n' >"$backup"
+drift_count
+[[ $DRIFT_COUNT == 1 && $DOCKER_NETWORK_POLICY_DRIFT == true && -f $backup ]]
+mode=upgrade
+state_matches() { return 1; }
+status=0
+(perform_converge) || status=$?
+[[ $status == 98 && ! -e $backup && $(<"$network_policy_checkpoint/unrelated") == keep ]]
+""")
+
+    def test_installer_cleans_verified_recovery_without_reapplying(self):
+        self._policy_installer(r"""
+cat >>"$candidate_env" <<'EOF'
+CI_FLEET_DOCKER_DEFAULT_ADDRESS_POOL_COUNT=1
+CI_FLEET_DOCKER_DEFAULT_ADDRESS_POOL_0_BASE=198.51.100.0/24
+CI_FLEET_DOCKER_DEFAULT_ADDRESS_POOL_0_SIZE=29
+CI_FLEET_DOCKER_NETWORKS_PER_RUNNER=1
+CI_FLEET_DOCKER_NETWORK_RESERVE_SUBNETS=1
+EOF
+install -m 600 "$candidate_env" "$rendered_env"
+printf '{"icc":false,"default-address-pools":[{"base":"198.51.100.0/24","size":29}]}\n' >"$docker_daemon_config"
+generation=$(sha256sum "$docker_daemon_config" | cut -d' ' -f1)
+printf '{"managed":true,"prior_present":false,"prior_mode":null,"prior_default_address_pools_present":false,"prior_default_address_pools":null,"verified_generation":"%s"}\n' "$generation" >"$marker"
+cp "$marker" "$temporary/committed"
+mode=check
+drift_count
+[[ $DRIFT_COUNT == 1 && $DOCKER_NETWORK_POLICY_DRIFT == true && -f $recovery/prior-ci-fleet.env ]]
+mode=install
+perform_converge
+[[ ! -e $recovery && $(<"$network_policy_checkpoint/unrelated") == keep ]]
+cmp -s "$marker" "$temporary/committed"
+[[ $(sha256sum "$docker_daemon_config" | cut -d' ' -f1) == "$generation" ]]
+mode=check
+drift_count
+[[ $DRIFT_COUNT == 0 ]]
+""")
+
+    def test_completed_rollback_does_not_skip_activation_for_unrelated_changes(self):
+        self._policy_installer(r"""
+mode=upgrade
+write_completed_marker() {
+  printf '{"managed":true,"prior_present":false,"prior_mode":null,"prior_default_address_pools_present":false,"prior_default_address_pools":null,"verified_generation":null,"phase":"rollback-complete"}\n' >"$marker"
+}
+write_completed_marker
+perform_converge
+[[ ! -e $marker && ! -e $recovery ]]
+write_completed_marker
+printf 'CI_FLEET_CONFIG_REF=%040d\n' 1 >>"$candidate_env"
+capture_current_pointer() { [[ $DOCKER_NETWORK_POLICY_DRIFT == false && ! -e $marker ]]; }
+current_runtime_release() { :; }
+install_release() { :; }
+portable_managed_images() { :; }
+pending_policy_checkpoint() { return 1; }
+make_checkpoint() { :; }
+build_candidate() { :; }
+require_commands() { :; }
+load_installed_controller_identity() { :; }
+drain_current() { echo drain >>"$temporary/events"; }
+run_candidate_preflight() { :; }
+activate_candidate() { echo activate >>"$temporary/events"; install -m 600 "$candidate_env" "$rendered_env"; }
+remove_capacity_history() { :; }
+remove_disk_admission_export() { :; }
+perform_converge
+[[ $(<"$temporary/events") == $'drain\nactivate' && $(<"$docker_daemon_config") == '{"icc":false}' ]]
+cmp -s "$candidate_env" "$rendered_env"
+""")
 
     def test_pending_checkpoint_fixture_rearms_restage_before_fsync_failure(self):
         fixture = (ROOT / "scripts/test-install-worker-controller.sh").read_text()
@@ -1144,7 +1316,7 @@ done
         preparation = uninstall[uninstall.index("  local candidate"):uninstall.index('  if [[ -n "$old_release" && -f "$rendered_env" ]]; then')]
         self.shell(("current_runtime_release", "runtime_release_for_environment", "release_tree_permissions_trusted",
                     "controller_status", "capture_current_pointer", "capture_legacy_image_ids", "load_checkpoint_images",
-                    "make_checkpoint", "latest_checkpoint", "canonical_release_target", "raw_pointer_target_exists",
+                    "timer_activation_state", "make_checkpoint", "latest_checkpoint", "canonical_release_target", "raw_pointer_target_exists",
                     "raw_link_target_path", "portable_managed_images", "preflight_checkpoint_images",
                     "checkpoint_images_reproducible", "managed_image_objects_match", "managed_image_mappings", "restore_reviewed_image_tags",
                     "retag_checkpoint_image", "managed_images_match", "prepare_disk_admission_export", "restore_checkpoint", "try_drain_current",

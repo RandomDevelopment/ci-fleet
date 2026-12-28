@@ -330,30 +330,20 @@ def git_revision_list(base: str | None, head: str, *, workspace: str = ".") -> l
     An unavailable explicit range fails closed. With no base, validate only
     HEAD, including single-commit histories without a parent.
     """
-    if base and base.strip():
-        spec = f"{base}..{head}"
-    else:
-        # Empty base (workflow_dispatch): validate only HEAD
-        spec = f"{head}^..{head}"
+    if not base or not base.strip():
+        resolved = subprocess.run(
+            ["git", "-C", workspace, "rev-parse", "--verify", "--end-of-options", f"{head}^{{commit}}"],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        return [resolved.stdout.strip()] if resolved.returncode == 0 else []
+    spec = f"{base}..{head}"
     result = subprocess.run(
         ["git", "-C", workspace, "rev-list", "--reverse", spec],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
     )
-    commits = [line for line in result.stdout.splitlines() if line.strip()]
-    if result.returncode == 0:
-        return commits
-    if base and base.strip():
+    if result.returncode:
         raise RuntimeError(f"unable to evaluate commit range '{spec}': {result.stderr.strip()}")
-    if not commits:
-        # Shallow clone or unavailable range: resolve the head alone.
-        resolved = subprocess.run(
-            ["git", "-C", workspace, "rev-parse", head],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-        )
-        sha = resolved.stdout.strip()
-        if sha and re.fullmatch(r"[0-9a-f]{40}", sha):
-            commits = [sha]
-    return commits
+    return result.stdout.splitlines()
 
 
 def commit_message(workspace: str, sha: str) -> str:

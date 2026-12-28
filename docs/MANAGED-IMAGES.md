@@ -68,6 +68,18 @@ crash-atomic pair; interrupted or mismatched state fails subsequent checks and
 requires checkpoint recovery. Completion markers still follow complete checkpoint
 capture.
 
+The [build helper](../scripts/build-managed-images.sh) removes its Buildx builder
+and checks that it is gone. A successful installer handoff retains the two staged
+tags in its manifest. Otherwise the helper checks for each staged tag and removes
+it if present. An unavailable inventory, failed removal or remaining resource
+causes the helper to report incomplete cleanup and exit with an error.
+
+The installer tracks the manifest before starting the helper. If a signal
+interrupts the handoff, the exit handler still checks the two staged tags.
+Both must match the expected image names and share a build UUID. The installer
+removes a tag only if it still points to the verified local image ID. Incomplete
+cleanup produces a warning and preserves the transaction's exit status.
+
 ## Recovery and retained images
 
 Image-free bootstrap recovery uses that host's protected captured old IDs. It
@@ -116,8 +128,8 @@ every final raw tag mapping or absence. Fresh no-install restoration and deferre
 prior controller-tag restoration retain their specific exact-ID checks.
 
 Use protected image proof and exact-object checks to verify retained images.
-The [health stale-resource helper](HEALTH-MONITORING.md#local-check) returns zero
-counts when its cleanup command fails. Health success alone cannot establish
+The [health check](HEALTH-MONITORING.md#local-check) warns and omits the
+affected counts when its cleanup command fails. Health success alone cannot establish
 usable image proof or native acceptance.
 
 ## Native acceptance remains separate

@@ -28,6 +28,9 @@ Upgrade readers before extending the published source set. An older producer
 can omit new evidence. Keep unsupported or missing observations distinct from
 a measured zero. A failed read may leave a last success with its original
 timestamp. Compare it with the verified installation before relying on it.
+A rendered policy that disagrees with the installed controller
+state, scale set, runner limit or capacity budget invalidates the previous
+configuration observation and its timestamps.
 
 A running process cannot establish listener readiness. Check the last
 successful poll. Key presence cannot establish authentication or owner
@@ -35,8 +38,9 @@ confirmation. Keep credential contents, raw health details and individual
 capacity samples out of the export.
 
 Compare applied policy, running revision, selected release and verified image
-bindings separately. Health helpers can substitute zero counts or a configured
-revision after a failed read. Treat missing evidence as unknown.
+bindings separately. If the controller status read fails, health can substitute
+zero runner counts and a configured revision. Failed managed and stale resource
+checks omit their counts. Treat missing evidence as unknown.
 
 The failure projection records blocked and unknown disk-admission decisions
 when demand calls for additional runners. It does not export disk measurements

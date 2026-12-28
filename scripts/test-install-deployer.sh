@@ -83,6 +83,15 @@ case "${1:-}" in
       ;;
     list-units)
       printf '%s\n' "${FAKE_SYSTEMD_LOADED_UNITS:-}"
+      if [[ -n ${FAKE_RECHECK_FAILURE:-} ]]; then
+        if [[ -e "$TMPDIR/recheck-$FAKE_RECHECK_FAILURE" ]]; then
+          case "$FAKE_RECHECK_FAILURE" in
+            inventory) exit 1 ;;
+            credential) chmod 0644 "$root/etc/ci-fleet-deployer/credentials/application.credential" ;;
+          esac
+        fi
+        : >"$TMPDIR/recheck-$FAKE_RECHECK_FAILURE"
+      fi
       [[ ${FAKE_SYSTEMD_LOADED_UNITS_EXIT:-0} == 0 ]] || { printf 'inventory inspection failed\n' >&2; exit "$FAKE_SYSTEMD_LOADED_UNITS_EXIT"; }
       ;;
   esac
@@ -392,9 +401,8 @@ EOF
   chmod 0600 "$approval" "$checkpoint"
 }
 write_request() {
-  write_evidence staging example-staging "$1" "$2"
-  cp "$approval" "$request"
-  chmod 0600 "$request"
+  write_evidence staging example-staging "$1" "${2:-}"
+  install -m 0600 "$approval" "$request"
 }
 write_production_gate() {
   cat >"$production_gate" <<EOF
@@ -448,7 +456,14 @@ write_evidence
 write_config
 config=$root/etc/ci-fleet-deployer/deployer.conf
 
+checkpoint_limit=$(printf '1%0127d' 0)
+sed -i "s/^CHECKPOINT_ID=.*/CHECKPOINT_ID=$checkpoint_limit/" "$checkpoint"
 FAKE_DF_REQUIRE_EXISTING=1 expect_failure 'installed deployer lock boundary is absent or unsafe' "$installer" --check --config "$config" >/dev/null
+for invalid_id in -invalid "${checkpoint_limit}0"; do
+  sed -i "s/^CHECKPOINT_ID=.*/CHECKPOINT_ID=$invalid_id/" "$checkpoint"
+  expect_failure 'checkpoint evidence is malformed' "$installer" --check --config "$config" >/dev/null
+done
+write_evidence
 
 printf 'PRODUCTION_AUTHORIZATION_EVIDENCE_PATH=%s\n' "$production_gate" >>"$config"
 expect_failure 'production authorization evidence is forbidden outside production' "$installer" --check --config "$config" >/dev/null
@@ -652,6 +667,8 @@ timer_failure=$(expect_failure 'next=retry-or-disable-observer' env FAKE_OBSERVE
   fail 'publisher timer failure hid partial enable or enabled boot links'
 expect_success env FAKE_DOCKER_UNAVAILABLE=1 "$installer" --enable-observer --ref "$observer_ref" >/dev/null
 [[ -f "$observer_package/scripts/deployer_observer.py" && -d "$observer_exports" ]] || fail 'observer package or export tree missing'
+FAKE_DOCKER_UNAVAILABLE=1 FAKE_SYSTEMD_LOADED_UNITS='ci-fleet-deployer-observer.socket loaded active' expect_success "$runtime" drain >/dev/null
+rm "$root/var/lib/ci-fleet-deployer/drained"
 expect_failure 'disable the deployer observer before uninstalling' "$installer" --uninstall --config "$config" >/dev/null
 expect_success env FAKE_DOCKER_UNAVAILABLE=1 "$installer" --disable-observer >/dev/null
 [[ ! -e "$observer_package" && ! -e "$observer_exports" && -f "$observer_access/backend-bearer" ]] ||
@@ -695,14 +712,10 @@ expect_success "$installer" --repair --config "$config" >/dev/null
 
 interrupted=$root/var/lib/ci-fleet-deployer/.transaction.interrupted
 mkdir -m 0700 "$interrupted" "$interrupted/units" "$interrupted/state"
-for name in install-state.json active-policy.conf; do
-  cp "$root/var/lib/ci-fleet-deployer/$name" "$interrupted/state/$name"
-  printf '%s\n' "$name" >>"$interrupted/state-present"
-done
+snapshot_state "$interrupted"
 for path in "$root"/etc/systemd/system/ci-fleet-deployer*; do
   name=${path##*/}; cp "$path" "$interrupted/units/$name"; printf '%s\n' "$name" >>"$interrupted/units-present"
 done
-printf '%s\n' "$(readlink "$root/opt/ci-fleet-deployer/current")" >"$interrupted/current-target"
 printf '%s\n' ci-fleet-deployer-health.timer ci-fleet-deployer-cleanup.timer >"$interrupted/timers-enabled"
 printf 'interrupted\n' >>"$root/var/lib/ci-fleet-deployer/install-state.json"
 printf 'interrupted\n' >>"$root/etc/systemd/system/ci-fleet-deployer.service"
@@ -758,11 +771,8 @@ expect_success "$installer" --check --config "$config" >/dev/null
 # A truncated or drifted transaction manifest must block before any recovery mutation.
 truncated_tx=$root/var/lib/ci-fleet-deployer/.transaction.truncated
 mkdir -m 0700 "$truncated_tx" "$truncated_tx/units" "$truncated_tx/state"
-for name in install-state.json active-policy.conf; do
-  cp "$root/var/lib/ci-fleet-deployer/$name" "$truncated_tx/state/$name"
-  printf '%s\n' "$name" >>"$truncated_tx/state-present"
-done
-sed -i '$d' "$truncated_tx/state-present"
+snapshot_state "$truncated_tx"
+sed -i '/^active-policy\.conf$/d' "$truncated_tx/state-present"
 state_before_truncated=$(find "$root/var/lib/ci-fleet-deployer" -mindepth 1 -maxdepth 1 -printf '%P %y\n' | sort | sha256sum)
 expect_failure 'transaction state manifest does not match its backup directory' "$installer" --repair --config "$config" >/dev/null
 [[ "$state_before_truncated" == "$(find "$root/var/lib/ci-fleet-deployer" -mindepth 1 -maxdepth 1 -printf '%P %y\n' | sort | sha256sum)" ]] || fail 'truncated transaction manifest mutated managed state'
@@ -1101,11 +1111,7 @@ unset FAKE_ADAPTER_FAIL_HEALTH_AFTER
 rm "$root/var/lib/ci-fleet-deployer/drained"
 upgrade=$(expect_success "$installer" --upgrade --config "$config")
 grep -Fq 'result=CHANGED' <<<"$upgrade" || fail 'upgrade did not activate new immutable artifact'
-python3 - "$approval" <<'PY'
-from pathlib import Path
-import sys
-p=Path(sys.argv[1]); p.write_text(p.read_text().replace('APPROVAL_ID=approval-20260808-1', 'APPROVAL_ID=approval-20260808-2'))
-PY
+write_evidence staging example-staging approval-20260808-2
 expect_success "$installer" --upgrade --config "$config" >/dev/null
 grep -Fq 'sha256:aaaaaaaa' "$root/var/lib/ci-fleet-deployer/last-known-good.json" || fail 'second undeployed upgrade replaced the deployed rollback point'
 
@@ -1738,15 +1744,7 @@ available_check=$(expect_success "$installer" --check --config "$config")
 grep -Fq 'rollback_available=no' <<<"$available_check" || fail 'release-missing retained pair still reported rollback_available=yes'
 install -m 0600 "$tmp/lkg-policy-release.saved" "$root/var/lib/ci-fleet-deployer/last-known-good-policy.conf"
 install -m 0600 "$tmp/lkg-state-release.saved" "$root/var/lib/ci-fleet-deployer/last-known-good.json"
-image='registry.example.invalid/example/app@sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
-write_evidence
-write_config
-expect_success "$installer" --upgrade --config "$config" >/dev/null
-image='registry.example.invalid/example/app@sha256:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
-write_evidence
-write_config
-expect_success "$installer" --upgrade --config "$config" >/dev/null
-expect_success "$installer" --check --config "$config" >/dev/null
+rebuild_retained_pair
 
 write_production_gate
 write_evidence production example-production
@@ -1913,7 +1911,58 @@ p=Path(sys.argv[1]); p.write_text(p.read_text().replace(next(x for x in p.read_t
 PY
 available_check=$(expect_success "$installer" --check --config "$config")
 grep -Fq 'rollback_available=no' <<<"$available_check" || fail 'out-of-directory retained credential still reported rollback_available=yes'
-install -m 0600 "$tmp/lkg-policy.saved" "$root/var/lib/ci-fleet-deployer/last-known-good-policy.conf"
+retained_policy=$root/var/lib/ci-fleet-deployer/last-known-good-policy.conf
+install -m 0600 "$tmp/lkg-policy.saved" "$retained_policy"
+sed -i "s|^CREDENTIAL_REF=.*|CREDENTIAL_REF=${credential%/*}/./${credential##*/}|" "$retained_policy"
+available_check=$(expect_success "$installer" --check --config "$config")
+grep -Fq 'rollback_available=no' <<<"$available_check" || fail 'noncanonical retained credential reported as usable'
+install -m 0600 "$tmp/lkg-policy.saved" "$retained_policy"
+# Keep the active inputs valid and pin the digest even when the retained adapter is oversized.
+request=$root/var/lib/ci-fleet-deployer/request.conf
+install -d -m 0700 "$ledger"
+consumption_before=$(find "$ledger" -type f -printf '%f\n' | sort)
+deploy_calls_before=$(grep -Fxc deploy "$FAKE_ADAPTER_LOG" || true)
+retained_state=$root/var/lib/ci-fleet-deployer/last-known-good.json
+retained_state_size=$(stat -c %s "$retained_state")
+# Space padding preserves valid JSON on both sides of the size limit.
+printf '%*s' "$((1024 * 1024 - retained_state_size))" '' >>"$retained_state"
+install -m 0600 /dev/null "$credential.retained"
+install -m 0700 "$adapter" "$adapter.retained"
+truncate -s 1M "$credential.retained" "$adapter.retained"
+sed -i -e "s|^CREDENTIAL_REF=.*|CREDENTIAL_REF=$credential.retained|" \
+  -e "s|^ADAPTER_PATH=.*|ADAPTER_PATH=$adapter.retained|" \
+  -e "s|^ADAPTER_SHA256=.*|ADAPTER_SHA256=$(sha256sum "$adapter.retained" | cut -d' ' -f1)|" "$retained_policy"
+available_check=$(expect_success "$installer" --check --config "$config")
+grep -Fq 'rollback_available=yes' <<<"$available_check" || fail 'retained files at the 1 MiB limit were rejected'
+expect_unusable_retained_input() {
+  local reason=$1 available_check
+  available_check=$(expect_success "$installer" --check --config "$config")
+  grep -Fq 'rollback_available=no' <<<"$available_check" || fail "$retained_file reported as usable despite $reason"
+  expect_failure "$reason" "$installer" --rollback --config "$config" >/dev/null
+  write_request retained-input-probe
+  expect_failure "$reason" "$runtime" deploy >/dev/null
+  write_evidence
+  [[ $(find "$ledger" -type f -printf '%f\n' | sort) == "$consumption_before" ]] || fail "invalid $retained_file consumed approval"
+  [[ $(grep -Fxc deploy "$FAKE_ADAPTER_LOG" || true) == "$deploy_calls_before" && ! -e $active ]] || fail "invalid $retained_file invoked deploy"
+}
+for retained_file in "$retained_state" "$credential.retained" "$adapter.retained"; do
+  ln "$retained_file" "$tmp/retained.link"
+  expect_unusable_retained_input 'must have exactly one link'
+  rm "$tmp/retained.link"
+  printf ' ' >>"$retained_file"
+  sed -i "s|^ADAPTER_SHA256=.*|ADAPTER_SHA256=$(sha256sum "$adapter.retained" | cut -d' ' -f1)|" "$retained_policy"
+  expect_unusable_retained_input 'exceeds 1 MiB'
+  truncate -s 1M "$retained_file"
+done
+truncate -s "$retained_state_size" "$retained_state"
+rm "$credential.retained" "$adapter.retained" "$request"
+install -m 0600 "$tmp/lkg-policy.saved" "$retained_policy"
+printf 'ROLLBACK_EXCLUSIVE_SERVICES=scheduler\n' >>"$retained_policy"
+sed -i "s|^DOCKER_SOCKET=.*|DOCKER_SOCKET=$root/run/other.sock|" "$retained_policy"
+available_check=$(expect_success "$installer" --check --config "$config")
+grep -Fq 'rollback_available=no' <<<"$available_check" || fail 'incompatible rollback sockets reported as usable'
+expect_failure 'incumbent policy DOCKER_SOCKET does not match rollback policy' "$installer" --rollback --config "$config" >/dev/null
+install -m 0600 "$tmp/lkg-policy.saved" "$retained_policy"
 available_check=$(expect_success "$installer" --check --config "$config")
 grep -Fq 'rollback_available=yes' <<<"$available_check" || fail 'restored retained pair was not reported rollback_available=yes'
 
@@ -1967,7 +2016,6 @@ import sys
 p=Path(sys.argv[1]); p.write_text(p.read_text().replace('APPROVAL_PROVIDER=manual-exact-head', 'APPROVAL_PROVIDER=github-environment') + 'APPROVAL_CAPABILITY_EVIDENCE_PATH='+sys.argv[2]+'\n')
 PY
 expect_success "$installer" --install --config "$config" >/dev/null
-request=$root/var/lib/ci-fleet-deployer/request.conf
 cp "$approval" "$request"
 chmod 0600 "$request"
 export CI_FLEET_DEPLOYER_CONFIG=$config CI_FLEET_DEPLOYER_REQUEST=$request
@@ -1988,6 +2036,15 @@ install -m 0600 "$tmp/config.staging" "$config"
 write_evidence staging example-staging
 cp "$approval" "$request"; chmod 0600 "$request"
 expect_failure 'usage: deployer-runtime.sh health|cleanup|deploy|drain' "$runtime" rollback >/dev/null
+role_adapter_calls=$(wc -l <"$FAKE_ADAPTER_LOG")
+for role_path in "$root/var/lib/ci-fleet-observer" "$root/etc/systemd/system/ci-fleet-observer.socket"; do
+  mkdir "$role_path"
+  for operation in health cleanup deploy drain; do
+    FAKE_DOCKER_UNAVAILABLE=1 expect_failure 'ordinary CI' "$runtime" "$operation" >/dev/null
+  done
+  [[ ! -e "$root/var/lib/ci-fleet-deployer/drained" ]] || fail 'worker observer state allowed a runtime drain'
+  rmdir "$role_path"
+done
 for role_path in "$root/etc/systemd/system/ci-fleet-capacity.service" "$root/etc/systemd/system/ci-fleet-capacity.timer" "$root/etc/systemd/system/ci-fleet-health.service" "$root/etc/systemd/system/actions.runner.drain-test.service" "$root/etc/ci-fleet-tester" "$root/etc/systemd/system/ci-fleet-status-receiver.service" "$root/opt/ci-fleet-status" "$root/var/lib/ci-fleet-status-installer"; do
   mkdir "$role_path"
   expect_failure 'is present' "$runtime" drain >/dev/null
@@ -1997,9 +2054,8 @@ for role_path in "$root/etc/systemd/system/ci-fleet-capacity.service" "$root/etc
   fi
   rmdir "$role_path"
 done
-role_adapter_calls=$(wc -l <"$FAKE_ADAPTER_LOG")
 for inventory in FAKE_SYSTEMD_UNIT_FILES FAKE_SYSTEMD_LOADED_UNITS; do
-  for unit in ci-fleet-capacity.service ci-fleet-capacity.timer ci-fleet-health.service ci-fleet-tester-health.service actions.runner.example.service ci-fleet-status-receiver.service; do
+  for unit in ci-fleet-capacity.service ci-fleet-capacity.timer ci-fleet-health.service ci-fleet-tester-health.service actions.runner.example.service ci-fleet-status-receiver.service ci-fleet-observer-publish.timer; do
     export "$inventory=$unit enabled"
     for operation in health cleanup deploy drain; do expect_failure 'is present' "$runtime" "$operation" >/dev/null; done
     [[ ! -e "$root/var/lib/ci-fleet-deployer/drained" ]] || fail 'mixed-role runtime inventory published a drain marker'
@@ -2107,6 +2163,28 @@ expect_failure 'legacy replay ledger requires operator reconciliation' "$runtime
 [[ $(find "$ledger" -type f -printf '%f %m %s\n' | sort) == "$legacy_before" ]] || fail 'legacy replay rejection changed consumed markers'
 rm -rf "$ledger"
 expect_success "$runtime" deploy >/dev/null
+# A pending consumption can only be recovered after role admission.
+install -m 0600 "$approval" "$request"
+pending=${ledger%/*}/pending-consumption.json
+pending_audit=${ledger%/*}/audit.log
+pending_marker=$ledger/approval-$(printf pending-role-test | sha256sum | cut -d' ' -f1)
+python3 - "$pending" "$pending_audit" <<'PY'
+import json, re, sys
+from pathlib import Path
+pending, audit = map(Path, sys.argv[1:])
+line = next(line for line in audit.open() if ' result=consumed ' in line)
+line = re.sub(r' approval=\S+', ' approval=pending-role-test', line)
+pending.write_text(json.dumps(dict(schema_version=1, audit_offset=audit.stat().st_size, line=line)))
+pending.chmod(0o600)
+PY
+pending_before=$(sha256sum "$pending" "$pending_audit")
+FAKE_DOCKER_PS='foreign|controller|example-controller' expect_failure 'unrelated Docker workload is present' "$installer" --rollback --config "$config" >/dev/null
+[[ ! -e $pending_marker && -f $pending && $(sha256sum "$pending" "$pending_audit") == "$pending_before" ]] || fail 'mixed-role rollback changed approval consumption state'
+FAKE_SYSTEMD_LOADED_UNITS='ci-fleet-observer.socket loaded' expect_failure 'ordinary CI observer service is present' "$runtime" deploy >/dev/null
+[[ ! -e $pending_marker && -f $pending && $(sha256sum "$pending" "$pending_audit") == "$pending_before" ]] || fail 'mixed-role deploy changed approval consumption state'
+expect_failure 'deployment request was already completed' "$runtime" deploy >/dev/null
+[[ -f $pending_marker && ! -e $pending ]] || fail 'admitted deploy did not recover pending consumption'
+grep -Fq ' approval=pending-role-test ' "$pending_audit" || fail 'admitted deploy did not audit recovered consumption'
 # Mutable approval fields must not let a completed identity run again.
 deploy_calls_before=$(grep -Fxc deploy "$FAKE_ADAPTER_LOG" || true)
 sed -i 's/APPROVED_AT=2026-08-08T20:00:00Z/APPROVED_AT=2026-08-08T20:00:01Z/' "$approval"
@@ -2116,13 +2194,7 @@ mv "$root/var/lib/ci-fleet-deployer/last-request.conf" "$tmp/completed-replay.sa
 expect_failure 'deployment request was already consumed' "$runtime" deploy >/dev/null
 [[ $(grep -Fxc deploy "$FAKE_ADAPTER_LOG" || true) == "$deploy_calls_before" ]] || fail 'changed timestamp reused a consumed approval'
 mv "$tmp/completed-replay.saved" "$root/var/lib/ci-fleet-deployer/last-request.conf"
-write_evidence staging example-staging
-python3 - "$approval" <<'PY'
-from pathlib import Path
-import sys
-p=Path(sys.argv[1]); p.write_text(p.read_text().replace('APPROVAL_ID=approval-20260808-1', 'APPROVAL_ID=approval-20260808-2').replace('APPROVED_AT=2026-08-08T20:00:00Z', 'APPROVED_AT=2026-08-08T20:01:00Z'))
-PY
-cp "$approval" "$request"; chmod 0600 "$request"
+write_request approval-20260808-2 2026-08-08T20:01:00Z
 python3 - "$config" <<'PY'
 from pathlib import Path
 import sys
@@ -2136,13 +2208,7 @@ for name in sys.argv[1:]:
 PY
 expect_failure 'deployment request has an invalid approval time' "$runtime" deploy >/dev/null
 compgen -G "$root/var/lib/ci-fleet-deployer/.active-policy.*" >/dev/null && fail 'rejected request left a stale policy snapshot'
-write_evidence staging example-staging
-python3 - "$approval" <<'PY'
-from pathlib import Path
-import sys
-p=Path(sys.argv[1]); p.write_text(p.read_text().replace('APPROVAL_ID=approval-20260808-1', 'APPROVAL_ID=approval-20260808-3').replace('APPROVED_AT=2026-08-08T20:00:00Z', 'APPROVED_AT=2026-08-08T20:02:00Z'))
-PY
-cp "$approval" "$request"; chmod 0600 "$request"
+write_request approval-20260808-3 2026-08-08T20:02:00Z
 python3 - "$request" <<'PY'
 from pathlib import Path
 import sys
@@ -2153,19 +2219,44 @@ cp "$approval" "$request"; chmod 0600 "$request"
 mv "$checkpoint" "$checkpoint.saved"
 deploy_calls_before=$(grep -Fxc deploy "$FAKE_ADAPTER_LOG" || true)
 expect_failure 'checkpoint evidence must be a regular file' "$runtime" deploy >/dev/null
-[[ $(grep -Fxc deploy "$FAKE_ADAPTER_LOG" || true) == "$deploy_calls_before" ]] || fail 'deployment ran without checkpoint evidence'
 mv "$checkpoint.saved" "$checkpoint"
+for invalid_id in -invalid "${checkpoint_limit}0"; do
+  sed -i "s/^CHECKPOINT_ID=.*/CHECKPOINT_ID=$invalid_id/" "$checkpoint"
+  expect_failure 'checkpoint evidence is malformed' "$runtime" deploy >/dev/null
+done
+[[ $(grep -Fxc deploy "$FAKE_ADAPTER_LOG" || true) == "$deploy_calls_before" ]] || fail 'deployment ran without checkpoint evidence'
+sed -i "s/^CHECKPOINT_ID=.*/CHECKPOINT_ID=$checkpoint_limit/" "$checkpoint"
 mv "$capability" "$capability.saved"
 deploy_calls_before=$(grep -Fxc deploy "$FAKE_ADAPTER_LOG" || true)
 expect_failure 'GitHub capability evidence must be a regular file' "$runtime" deploy >/dev/null
 [[ $(grep -Fxc deploy "$FAKE_ADAPTER_LOG" || true) == "$deploy_calls_before" ]] || fail 'deployment ran without GitHub capability evidence'
 mv "$capability.saved" "$capability"
 deploy_calls_before=$(grep -Fxc deploy "$FAKE_ADAPTER_LOG" || true)
+# Each failure occurs after the runtime has prepared the new snapshot.
+deployed_before_signal=$(readlink "$deployed_current")
+incumbent_before=$(sha256sum "$deployed_current"/{policy.conf,state.json})
+ledger_before=$(find "$ledger" -type f -printf '%f\n' | sort)
+for failure in inventory credential consumption; do
+  case $failure in
+    inventory) FAKE_RECHECK_FAILURE=inventory expect_failure 'systemd loaded-unit inventory failed' "$runtime" deploy >/dev/null ;;
+    credential)
+      FAKE_RECHECK_FAILURE=credential expect_failure 'credential file has unsafe owner or mode' "$runtime" deploy >/dev/null
+      chmod 0600 "$credential" ;;
+    consumption)
+      ln "$root/var/log/ci-fleet-deployer/audit.log" "$tmp/audit.link"
+      expect_failure 'deployment consumption record is not durable' "$runtime" deploy >/dev/null
+      rm "$tmp/audit.link" ;;
+  esac
+  [[ $(find "${deployed_current%/*}" -maxdepth 1 -name '.snapshot.*' | wc -l) == 1 ]] || fail "$failure failure leaked a prepared snapshot"
+  [[ $(readlink "$deployed_current") == "$deployed_before_signal" && $(sha256sum "$deployed_current"/{policy.conf,state.json}) == "$incumbent_before" ]] || fail "$failure failure changed the incumbent snapshot"
+  [[ ! -e "$active" && $(grep -Fxc deploy "$FAKE_ADAPTER_LOG" || true) == "$deploy_calls_before" ]] || fail "$failure failure reached dispatch"
+  [[ $(find "$ledger" -type f -printf '%f\n' | sort) == "$ledger_before" ]] || fail "$failure failure consumed the request"
+done
 # A signal arriving after adapter success must not abort publication: the
 # approval is consumed and the application change is applied, so the runtime
 # masks INT/TERM until the new snapshot pointer and audit record are durable.
-deployed_before_signal=$(readlink "$deployed_current")
 CI_FLEET_DEPLOYER_TEST_SIGNAL_SELF=TERM expect_success "$runtime" deploy >/dev/null
+grep -Fq "checkpoint=$checkpoint_limit authorized_by=none gate=none result=consumed" "$root/var/log/ci-fleet-deployer/audit.log" || fail 'consumption omitted a valid 128-character checkpoint ID'
 [[ $(grep -Fxc deploy "$FAKE_ADAPTER_LOG" || true) == $((deploy_calls_before + 1)) ]] || fail 'signaled runtime did not reach the adapter'
 [[ -L "$deployed_current" && $(readlink "$deployed_current") != "$deployed_before_signal" ]] || fail 'masked signal prevented deployed pointer publication'
 [[ ! -e "$active" ]] || fail 'completed deployment left the active operation marker'
@@ -2428,12 +2519,7 @@ chmod 0600 "$request"
 expect_failure 'deployment request was already completed' "$runtime" deploy >/dev/null
 cp "$root/var/lib/ci-fleet-deployer/last-request.conf" "$tmp/request-a"
 cp "$approval" "$tmp/approval-a"
-python3 - "$approval" <<'PY'
-from pathlib import Path
-import sys
-p=Path(sys.argv[1]); p.write_text(p.read_text().replace('APPROVAL_ID=approval-20260808-1', 'APPROVAL_ID=approval-20260808-2').replace('APPROVED_AT=2026-08-08T20:00:00Z', 'APPROVED_AT=2026-08-08T20:01:00Z'))
-PY
-cp "$approval" "$request"; chmod 0600 "$request"
+write_request approval-20260808-2 2026-08-08T20:01:00Z
 expect_success "$runtime" deploy >/dev/null
 cp "$tmp/approval-a" "$approval"; chmod 0600 "$approval"
 cp "$tmp/request-a" "$request"; chmod 0600 "$request"
@@ -2504,9 +2590,7 @@ grep -Eq 'approval=audit-state-delete-attempt .*result=failed phase=adapter stat
 runtime_attempt=0
 runtime_request() {
   runtime_attempt=$((runtime_attempt + 1))
-  write_evidence staging example-staging
-  sed -i "s/APPROVAL_ID=approval-20260808-1/APPROVAL_ID=runtime-recovery-$runtime_attempt/" "$approval"
-  install -m 0600 "$approval" "$request"
+  write_request "runtime-recovery-$runtime_attempt"
 }
 ledger=$root/var/log/ci-fleet-deployer/consumed-requests
 for outcome in success failure; do
@@ -2683,7 +2767,8 @@ p.write_text(re.sub(r'(?m)^CORE_REF=.*$', 'CORE_REF=' + core, p.read_text()) + '
 st = json.loads(s.read_text()); st['core_ref'] = core; s.write_text(json.dumps(st, indent=2, sort_keys=True) + '\n')
 PY
 chmod 0600 "$root/var/lib/ci-fleet-deployer/last-known-good-policy.conf" "$root/var/lib/ci-fleet-deployer/last-known-good.json"
-expect_failure 'retained last-known-good core release does not support rollback exclusive-service policy keys' "$installer" --rollback --config "$config" >/dev/null
+unsupported=$(expect_failure 'retained last-known-good core release does not support rollback exclusive-service policy keys' "$installer" --rollback --config "$config")
+grep -Fq 'rollback_available=no' <<<"$unsupported" || fail 'core missing stop policy support reported as usable'
 install -m 0600 "$tmp/lkg-compat-policy.saved" "$root/var/lib/ci-fleet-deployer/last-known-good-policy.conf"
 install -m 0600 "$tmp/lkg-compat-state.saved" "$root/var/lib/ci-fleet-deployer/last-known-good.json"
 rm -rf "$old_release"
