@@ -1058,18 +1058,22 @@ def _sample_values(sample: Any, timestamp: int, *, retention_seconds: int = 7 * 
             if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9._-]+", name) or type(value) is not int or value < 0:
                 return None
             values[f"host_{kind}_{name}"] = [value]
-    runner_count = 0
+    if runners:
+        values["runner_cpu_percent"] = cpu_values = []
+        values["runner_memory_used_bytes"] = used_values = []
+        values["runner_memory_limit_bytes"] = limit_values = []
     for runner in runners:
-        if not isinstance(runner, dict) or set(runner) != {"cpu_percent", "memory_used_bytes", "memory_limit_bytes"}:
+        if not isinstance(runner, dict) or runner.keys() != {"cpu_percent", "memory_used_bytes", "memory_limit_bytes"}:
             return None
-        if type(runner["cpu_percent"]) not in (int, float) or not math.isfinite(runner["cpu_percent"]) or runner["cpu_percent"] < 0:
+        cpu, used, limit = runner["cpu_percent"], runner["memory_used_bytes"], runner["memory_limit_bytes"]
+        if type(cpu) not in (int, float) or not math.isfinite(cpu) or cpu < 0:
             return None
-        if any(type(runner[name]) is not int or runner[name] < 0 for name in ("memory_used_bytes", "memory_limit_bytes")):
+        if type(used) is not int or used < 0 or type(limit) is not int or limit < 0:
             return None
-        runner_count += 1
-        for name, value in runner.items():
-            values.setdefault(f"runner_{name}", []).append(value)
-    return sample["pool"], values, runner_count
+        cpu_values.append(cpu)
+        used_values.append(used)
+        limit_values.append(limit)
+    return sample["pool"], values, len(runners)
 
 
 def capacity_report(path: Path, *, now: int | None = None) -> dict[str, Any]:
