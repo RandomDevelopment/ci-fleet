@@ -737,14 +737,16 @@ if [[ ${1:-} == -C && ${3:-} == fetch ]]; then
   else
     printf '%s\n' "${!#}" >>"$FETCH_AUDIT"
     [[ $url == https://github.com/example-org/private-config.git && $GIT_TERMINAL_PROMPT == 0 ]]
-    [[ $(stat -c %a "$GIT_ASKPASS") == 700 && -z ${GIT_TRACE_CURL:-} ]]
-    [[ $(stat -c %a "${GIT_ASKPASS%/*}/reconcile-token") == 600 ]]
+    [[ $(stat -c %a "$HOME/git-credential") == 600 && -z ${GIT_TRACE_CURL:-} ]]
+    [[ $(stat -c %a "$HOME/reconcile-token") == 600 ]]
     [[ $(fixture-git -C "$2" config --get http.followRedirects) == false ]]
     dir=$2
     fill() { printf 'url=%s\n\n' "$1" | fixture-git -C "$dir" credential fill; }
     credentials=$(fill "$url")
     [[ $credentials == *username=x-access-token* && $credentials == *password=fixture-token* ]]
-    if fill https://x-access-token@example.invalid/example-org/private-config.git ||
+    if fill http://github.com/example-org/private-config.git ||
+       fill https://other@github.com/example-org/private-config.git ||
+       fill https://x-access-token@example.invalid/example-org/private-config.git ||
        fill https://x-access-token@github.com/example-org/other.git; then exit 1; fi
     printf '%s\n\n' "$credentials" | fixture-git -C "$2" credential approve
     [[ ! -e $HOME/.git-credentials ]]
@@ -754,7 +756,7 @@ if [[ ${1:-} == -C && ${3:-} == fetch ]]; then
       exit 1
     fi
   fi
-elif [[ -n ${GIT_ASKPASS:-} ]]; then
+elif [[ -n ${GIT_ASKPASS:-} || -n ${CI_FLEET_FETCH_REPO:-} ]]; then
   exit 1
 fi
 exec fixture-git "$@"

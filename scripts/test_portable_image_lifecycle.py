@@ -930,18 +930,33 @@ network_policy_checkpoint=$temporary
 checkpoints_dir=$temporary/checkpoints
 marker=$temporary/docker-network-policy.json
 umask 077
-for value in 'null' '[]' '{"phase":[]}' '{"phase":null}' '{"phase":"unknown"}' '{"phase":"reapply-pending"}'; do
+fields='"prior_default_address_pools":null,"prior_default_address_pools_present":false,"prior_mode":null,"prior_present":false'
+managed='"managed":true,'$fields
+generation=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+for value in 'null' '[]' '{}' '{"phase":[]}' '{"phase":null}' '{"phase":"unknown"}' '{"phase":"reapply-pending"}' \
+    '{"phase":"rollback-complete"}' "{\"managed\":false,$fields}" \
+    "{$managed,\"verified_generation\":\"invalid\"}" "{$managed,\"verified_generation\":null}" \
+    "{$managed,\"phase\":\"rollback-complete\",\"verified_generation\":\"$generation\"}"; do
   printf '%s\n' "$value" >"$marker"
   status=0
   pending_policy_checkpoint || status=$?
   [[ $status == 2 ]] || { echo "invalid marker $value returned $status"; exit 1; }
 done
-for value in '{"phase":"rollback-complete"}' '{"verified_generation":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}'; do
+for value in "{$managed}" "{$managed,\"phase\":\"rollback-complete\",\"verified_generation\":null}" \
+    "{$managed,\"verified_generation\":\"$generation\"}"; do
   printf '%s\n' "$value" >"$marker"
   status=0
   pending_policy_checkpoint || status=$?
   [[ $status == 1 ]]
 done
+rm "$marker"
+status=0
+pending_policy_checkpoint || status=$?
+[[ $status == 1 ]]
+python3() { return 1; }
+status=0
+pending_policy_checkpoint || status=$?
+[[ $status == 2 ]]
 """)
 
     def test_policy_result_never_overwrites_an_unverified_rollback(self):

@@ -17,8 +17,9 @@ Long-lived credentials, such as a GitHub App private key, belong only in the fle
 The controller should use that credential to generate short-lived just-in-time runner configuration. Job runner containers must not receive the long-lived key.
 
 Remote reconciliation keeps the installation token in a mode-`0600` file
-inside its private temporary directory. A fetch-only `GIT_ASKPASS` helper
-answers Git's HTTPS prompts for the installed GitHub repository. This applies
+inside its private temporary directory. Git runs a fetch-only credential
+helper through `/bin/sh` so temporary files can stay non-executable. It
+answers only HTTPS requests for the installed GitHub repository. This applies
 to normal checks, drained recovery and rollback. Fetches disable credential
 stores, redirects and tracing. The approval verifier reads the token on
 standard input. The script removes the directory on exit.

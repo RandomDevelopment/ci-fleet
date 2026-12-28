@@ -1220,14 +1220,13 @@ docker_network_policy_matches() {
 import hashlib
 import json
 import os
-import re
 import stat
 import sys
 from pathlib import Path
 
 environment, daemon_path, marker_path, scripts_path, expected_owner, checkpoint_dir, root_prefix, purpose = sys.argv[1:]
 sys.path.insert(0, scripts_path)
-from desired_state import parse_env, render_docker_daemon_config, validate_ipv4_interface_cidr, validate_docker_address_pools
+from desired_state import parse_env, render_docker_daemon_config, validate_completed_network_checkpoint
 
 values = parse_env(Path(environment), allow_unknown=True)
 managed = "CI_FLEET_DOCKER_DEFAULT_ADDRESS_POOL_COUNT" in values
@@ -1273,61 +1272,22 @@ try:
     ):
         raise ValueError
     marker = json.load(open(marker_path, encoding="utf-8"))
+    validate_completed_network_checkpoint(marker)
     if not managed:
-        raise SystemExit(0 if isinstance(marker, dict) and marker.get("phase") == "rollback-complete" else 1)
+        raise SystemExit(0 if marker.get("phase") == "rollback-complete" else 1)
     daemon_meta = os.lstat(daemon_path)
     if not stat.S_ISREG(daemon_meta.st_mode) or stat.S_ISLNK(daemon_meta.st_mode):
         raise ValueError
     daemon_bytes = Path(daemon_path).read_bytes()
     daemon = json.loads(daemon_bytes)
     desired = render_docker_daemon_config(values)
-    required = {
-        "managed",
-        "prior_default_address_pools",
-        "prior_default_address_pools_present",
-        "prior_mode",
-        "prior_present",
-        "verified_generation",
-    }
-    bip = {"bip_managed", "prior_bip", "prior_bip_present"}
     desired_bip = "bip" in desired
-    marker_bip = bip <= set(marker) if isinstance(marker, dict) else False
     if (
-        not isinstance(marker, dict)
-        or set(marker) != required | (bip if marker_bip else set())
-        or marker["managed"] is not True
-        or marker_bip != desired_bip
-    ):
-        raise ValueError
-    if marker_bip:
-        if marker["bip_managed"] is not True or not isinstance(marker["prior_bip_present"], bool):
-            raise ValueError
-        if marker["prior_bip_present"]:
-            validate_ipv4_interface_cidr(marker["prior_bip"], path="checkpoint prior bip")
-        elif marker["prior_bip"] is not None:
-            raise ValueError
-    if not isinstance(marker["prior_present"], bool) or not isinstance(marker["prior_default_address_pools_present"], bool):
-        raise ValueError
-    if marker["prior_default_address_pools_present"]:
-        if not marker["prior_present"]:
-            raise ValueError
-        validate_docker_address_pools(marker["prior_default_address_pools"], path="checkpoint prior default address pools")
-    elif marker["prior_default_address_pools"] is not None:
-        raise ValueError
-    mode = marker["prior_mode"]
-    if marker["prior_present"]:
-        if not isinstance(mode, str) or not re.fullmatch(r"[0-7]{3,4}", mode):
-            raise ValueError
-    elif mode is not None:
-        raise ValueError
-    generation = marker["verified_generation"]
-    if (
-        not isinstance(generation, str)
-        or not re.fullmatch(r"[0-9a-f]{64}", generation)
+        desired_bip != ("bip_managed" in marker)
         or not isinstance(daemon, dict)
         or daemon.get("default-address-pools") != desired.get("default-address-pools")
         or (desired_bip and daemon.get("bip") != desired["bip"])
-        or hashlib.sha256(daemon_bytes).hexdigest() != generation
+        or hashlib.sha256(daemon_bytes).hexdigest() != marker.get("verified_generation")
     ):
         raise ValueError
 except (OSError, ValueError, TypeError, json.JSONDecodeError):
@@ -1692,20 +1652,23 @@ repair_pending_checkpoint_authority() {
 }
 
 pending_policy_checkpoint() {
-  local expected_owner=0
+  local expected_owner=0 status=0
   [[ "$testing" != 1 ]] || expected_owner=$(id -u)
-  python3 - "$network_policy_checkpoint" "$checkpoints_dir" "$expected_owner" <<'PY'
+  python3 - "$network_policy_checkpoint" "$checkpoints_dir" "$expected_owner" "$repo_root/scripts" <<'PY' || status=$?
 import json
 import os
 import stat
 import sys
+
+sys.path.insert(0, sys.argv[4])
+from desired_state import validate_completed_network_checkpoint
 
 policy_dir, checkpoints_dir, expected_owner = sys.argv[1], sys.argv[2], int(sys.argv[3])
 marker_path = os.path.join(policy_dir, "docker-network-policy.json")
 try:
     marker_meta = os.lstat(marker_path)
 except FileNotFoundError:
-    raise SystemExit(1)
+    raise SystemExit(3)
 except OSError:
     raise SystemExit(2)
 if (
@@ -1723,7 +1686,11 @@ except (OSError, ValueError, RecursionError):
 if not isinstance(marker, dict):
     raise SystemExit(2)
 if "phase" not in marker or marker["phase"] == "rollback-complete":
-    raise SystemExit(1)
+    try:
+        validate_completed_network_checkpoint(marker)
+    except (TypeError, ValueError):
+        raise SystemExit(2)
+    raise SystemExit(3)
 if marker["phase"] not in ("first-apply-pending", "reapply-pending", "removal-pending"):
     raise SystemExit(2)
 try:
@@ -1777,6 +1744,12 @@ except (OSError, ValueError):
     raise SystemExit(2)
 print(target)
 PY
+  # Only a known absent or completed checkpoint permits a new build.
+  case $status in
+    0) return 0 ;;
+    3) return 1 ;;
+    *) return 2 ;;
+  esac
 }
 
 timer_activation_state() {

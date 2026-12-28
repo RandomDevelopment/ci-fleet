@@ -309,13 +309,16 @@ fetch_remote_config() (
   for variable in "${!GIT_@}"; do
     [[ "$variable" == GIT_ALLOW_PROTOCOL ]] || unset "$variable"
   done
+  unset SSH_ASKPASS
   export HOME="$temp_dir" LC_ALL=C GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null GIT_TERMINAL_PROMPT=0
   export GIT_CONFIG_COUNT=3 GIT_CONFIG_KEY_0=credential.helper GIT_CONFIG_VALUE_0=
   export GIT_CONFIG_KEY_1=credential.useHttpPath GIT_CONFIG_VALUE_1=true
   export GIT_CONFIG_KEY_2=http.followRedirects GIT_CONFIG_VALUE_2=false
   git init -q --template= "$fetch_dir" || return 1
   # Fetch blobs now so validation and checkout never need the token.
-  GIT_ASKPASS="$temp_dir/git-askpass" CI_FLEET_FETCH_REPO="$installed_config_repo" \
+  # shellcheck disable=SC2016 # Git's shell must expand HOME after parsing the command.
+  GIT_CONFIG_COUNT=4 GIT_CONFIG_KEY_3=credential.helper GIT_CONFIG_VALUE_3='!/bin/sh "$HOME/git-credential"' \
+    CI_FLEET_FETCH_REPO="$installed_config_repo" \
     git -C "$fetch_dir" fetch -q --depth=2 "https://github.com/${installed_config_repo}.git" "$ref" >/dev/null 2>&1 || return 1
   git -C "$fetch_dir" rev-parse 'FETCH_HEAD^{commit}' || die "cannot resolve FETCH_HEAD"
 )
@@ -621,15 +624,23 @@ else
 fi
 
 install -m 0600 /dev/null "$temp_dir/reconcile-token"
-cat >"$temp_dir/git-askpass" <<'SH'
-#!/bin/sh
-case "$1" in
-  "Username for 'https://github.com/${CI_FLEET_FETCH_REPO}.git': ") printf '%s\n' x-access-token ;;
-  "Password for 'https://x-access-token@github.com/${CI_FLEET_FETCH_REPO}.git': ") cat "${0%/*}/reconcile-token" ;;
-  *) exit 1 ;;
-esac
+cat >"$temp_dir/git-credential" <<'SH'
+protocol= host= path= username=x-access-token
+while IFS='=' read -r key value && [ -n "$key" ]; do
+  case "$key" in
+    protocol) protocol=$value ;;
+    host) host=$value ;;
+    path) path=$value ;;
+    username) username=$value ;;
+  esac
+done
+[ "$1" = get ] && [ "$protocol" = https ] && [ "$host" = github.com ] &&
+  [ "$path" = "$CI_FLEET_FETCH_REPO.git" ] && [ "$username" = x-access-token ] || exit 0
+printf 'username=x-access-token\npassword='
+cat "$HOME/reconcile-token"
+printf '\n'
 SH
-chmod 0700 "$temp_dir/git-askpass"
+chmod 0600 "$temp_dir/git-credential"
 
 attempt=0
 while ((attempt < max_attempts)); do
