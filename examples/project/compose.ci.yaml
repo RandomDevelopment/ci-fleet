@@ -1,5 +1,10 @@
 name: "${COMPOSE_PROJECT_NAME:?COMPOSE_PROJECT_NAME is required}"
 
+x-run-labels: &run-labels
+  io.randomdevelopment.ci-fleet.repository: "${GITHUB_REPOSITORY:-}"
+  io.randomdevelopment.ci-fleet.run-id: "${GITHUB_RUN_ID:-}"
+  io.randomdevelopment.ci-fleet.run-attempt: "${GITHUB_RUN_ATTEMPT:-}"
+
 services:
   test:
     build:
@@ -11,11 +16,12 @@ services:
     depends_on:
       database:
         condition: service_healthy
+    labels: *run-labels
     networks:
       - ci
 
   database:
-    image: postgres:16
+    image: postgres:16@sha256:8c56a5f8982cf54400049fdfa1887ac6c3894f9a3c2e1c96646a69a7b9751084
     environment:
       POSTGRES_DB: app
       POSTGRES_USER: ci
@@ -27,6 +33,7 @@ services:
       retries: 30
     tmpfs:
       - /var/lib/postgresql/data
+    labels: *run-labels
     networks:
       - ci
 

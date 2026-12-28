@@ -208,6 +208,10 @@ class SnapshotSourceTests(unittest.TestCase):
             docker.return_value.identity.return_value = daemon
             self.assertEqual(sources._image_verification(state, values, 2),
                              {"observed_at": 123, "revision": engine, "architecture": "amd64"})
+            with patch.object(time, "monotonic", side_effect=[100, 105]), \
+                    self.assertRaisesRegex(sources.SourceError, "source_timeout"):
+                sources._image_verification(state, values, 5)
+            docker.assert_called_with(deadline=105)
             docker.return_value.identity.return_value = {**daemon, "id": "replaced-daemon"}
             with self.assertRaises(sources.SourceError) as caught:
                 sources._image_verification(state, values, 2)
@@ -293,12 +297,26 @@ class SnapshotSourceTests(unittest.TestCase):
             self.assertEqual(sources._docker_status(timeout_seconds=2), {})
 
     def test_exact_output_limit_is_accepted_and_excess_is_rejected(self) -> None:
-        count = sources.MAX_SOURCE_BYTES - len('{"x":""}')
+        count = 65536 - len('{"x":""}')
         program = f"import sys; sys.stdout.write('{{\"x\":\"' + 'a' * {count} + '\"}}')"
         with self.reader(program):
             result = sources._docker_status(timeout_seconds=2)
         self.assertEqual(len(result["x"]), count)
-        self.assert_reader_error("source_too_large", f"print('a' * {sources.MAX_SOURCE_BYTES})")
+        self.assert_reader_error("source_too_large", "print('a' * 65536)")
+        with patch.object(subprocess, "Popen") as launch:
+            with self.assertRaisesRegex(sources.SourceError, "source_invalid"):
+                sources._docker_status(timeout_seconds=5.01)
+            launch.assert_not_called()
+
+    def test_capacity_history_limits_and_deadline(self) -> None:
+        self.assertEqual(sources.MAX_HISTORY_BYTES, 128 << 20)
+        for count, error in ((26000, "not_found"), (26001, "source_too_large")):
+            with self.subTest(count=count), self.assertRaisesRegex(sources.SourceError, error):
+                sources.capacity_aggregate(b"{}\n" * count, "example", 100)
+        for elapsed, error in ((14.99, "not_found"), (15, "source_timeout")):
+            with self.subTest(elapsed=elapsed), patch.object(time, "monotonic", side_effect=[0, elapsed]):
+                with self.assertRaisesRegex(sources.SourceError, error):
+                    sources.capacity_aggregate(b"{}\n", "example", 100)
 
     def test_invalid_stdout_json_is_rejected_without_details(self) -> None:
         for output in ('{"x":1,"x":2}', '{"x":NaN}', '{"x":Infinity}', '{"x":1e999}', '[]', 'private error text'):

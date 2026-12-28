@@ -20,71 +20,25 @@ be combined with `--ref`.
 
 ## Allowed scope
 
-- Installed metadata, the installed Git-authored baseline and the candidate must
-  all identify the same drained controller. Active and disabled candidates are
-  rejected; metadata alone cannot turn an active authored baseline into drained.
-- The candidate must preserve the complete controller and fleet policy, including
-  configured minimum/maximum capacity (not merely effective drained capacity),
-  resources, pool budget, routing, network, reporting and organization policy.
-  This is a generic unchanged-policy rule, not a special one-runner exception.
-- Engine repository and full engine ref must match installed state and the current
-  runtime marker. This mode cannot promote or downgrade the runtime engine.
-- The only permitted fleet-document addition is reviewed `managed_images` for
-  the unchanged current engine. Existing image identities cannot be replaced or
-  removed, and unrelated engines cannot be added. Installer image publication,
-  validation and health checks are not bypassed.
-- An existing LKG must identify the installed drained baseline. An older active or
-  otherwise different LKG blocks recovery rather than becoming a rollback target.
-  Do not edit metadata to evade this rule. Resolve missing or conflicting recovery
-  evidence through a separately reviewed installation/recovery procedure.
+Use this path only for the same drained controller, unchanged engine and
+unchanged policy. You may add reviewed `managed_images` for that engine.
+The installed metadata, Git baseline and any last-known-good record must
+agree. Stop on conflicting evidence and arrange a separate recovery review.
 
 ## Validation, failure and recovery
 
-The manager fetches the requested commit and checks its exact identity, then
-fetches the installed baseline from the same repository. Both remain local to the
-transaction. Default-branch state is not rewritten. Existing host approval and
-required-check policy remain fail-closed; a commit not accepted by that policy
-cannot use this command as a bypass.
+The [recovery tests](../scripts/test_explicit_recovery.py) cover candidate
+validation, installer receipts, readback, fresh health and recovery after
+interrupted writes. Even the installed commit goes through full validation.
 
-Candidate validation, strict template validation, secret scanning and installer
-checks still execute under the existing shared installer lock. Even a request
-for the already-installed commit takes the validation/installer/full-health path;
-there is no early convergence shortcut. Success requires an `applied` transaction
-receipt, installed identity/runtime readback, state-aware full local health and
-LKG persistence with readback. Probe delivery is suppressed as in normal reconcile.
+After any nonzero exit, keep admission on hold. Inspect the protected
+reconciliation state and installer diagnostics. Verify the attempted and
+restored revisions independently. A nonzero exit alone cannot establish
+rollback. A storage failure may leave a nonterminal record. Ordinary
+health still treats a recorded failure or rollback as critical.
 
-Rejected policy and pre-transaction failures do not apply a fallback or overwrite
-an accepted LKG. Unknown or unverified installer outcomes remain failures: do not
-infer safe rollback from a nonzero exit alone. Final health rejection restores
-only the verified same-engine drained baseline through the existing installer
-LKG path. LKG write failure is not suppressed or reported as success; explicit
-recovery attempts drained-baseline restoration and returns failure. If candidate
-metadata was written before readback failed, the manager atomically restores the
-retained verified baseline record **before** the installer's live approval and
-checkpoint checks; it never synthesizes a replacement recovery identity. A fresh
-health report and matching process exit are required for each probe (0 for
-healthy/maintenance, 1 for warning, 2 for unhealthy). Missing output, stale output,
-execution failure or inconsistent exit/status cannot verify rollback. A rollback
-whose health is not drained maintenance/warning is not reported verified.
-After a confirmed LKG restoration, the manager must persist and read back a
-nonterminal reconciliation record identifying the rejected desired commit and
-the restored applied commit before the fresh rollback probe. This isolates the
-current transaction's failure from that probe without suppressing independent
-host-health checks or advancing the last-success timestamp. A missing or
-unverified record cannot authorize rollback success. The final transaction still
-reports failure or `rolled_back`; ordinary health continues to treat those
-terminal outcomes as critical, even after a healthy restoration. Terminal
-`rolled_back` publication must itself pass write/readback verification before
-any rollback completion indication. If it fails, the manager attempts one
-checked `failed` record retaining the attempted and restored identities. If that
-fallback is also unverified, it stops explicitly for operator intervention and
-emits no completion indication. Storage failure can leave a nonterminal record;
-this is unverified state, not a claim that ordinary health is durably critical.
-Write/readback verification is not a power-loss durability guarantee.
-Inspect the protected reconcile state and installer diagnostics after every
-nonzero exit. Failed recovery must remain held; admission needs separate review
-and authorization. This command does not establish active-pilot evidence,
-isolation proof or permission to publish otherwise unapproved images.
+Opening admission requires separate evidence and authorization. Recovery
+does not approve an active pilot, image publication or a change of engine.
 
 ## Accept an already installed recovery baseline
 

@@ -30,14 +30,14 @@ Review `/etc/apt/apt.conf.d/50unattended-upgrades` and confirm only the intended
 
 ## Fleet timers
 
-`scripts/install-worker-controller.sh` installs and enables all three timer pairs:
+Check the installed timers against the [unit tests](../scripts/test_health.py).
+The worker uses separate schedules for [health](HEALTH-MONITORING.md),
+[capacity](CAPACITY-TELEMETRY.md), cleanup, drift and reconciliation.
+Drift compares installed state with the pinned commit. Reconciliation can
+apply a newly approved configuration.
 
-- `ci-fleet-health.timer` runs the complete [fleet health contract](HEALTH-MONITORING.md);
-- `ci-fleet-cleanup.timer` removes expired inactive fleet-owned resources, empty networks in the configured Docker default address pools, and admitted disposable storage;
-- `ci-fleet-drift.timer` compares the installation with the exact pinned configuration commit without applying changes;
-- `ci-fleet-reconcile.timer` fetches the latest reviewed desired-state commit from the private repository over authenticated HTTPS and applies it automatically.
-
-Run each service manually once before relying on its timer:
+Test health and drift first. Preview cleanup with the same protected
+environment as the applying service.
 
 ```bash
 sudo systemctl start ci-fleet-health.service
@@ -60,7 +60,7 @@ reviewing its candidates, run `sudo systemctl start ci-fleet-cleanup.service`.
 Storage removal is disabled unless reviewed schema-v3 controller policy contains:
 
 ```json
-"docker_storage_retention": {"exclusive_fleet_daemon": true}
+{"docker_storage_retention": {"exclusive_fleet_daemon": true}}
 ```
 
 First activate an engine advertising `docker_storage_retention`, then introduce
@@ -234,73 +234,25 @@ resources.
 
 ## Network reclamation
 
-The cleanup service reads the default address pools from its rendered
-`/etc/ci-fleet/ci-fleet.env`. The documented dry-run loads that file through
-systemd, exactly as the applying service does. Without rendered pool values,
-cleanup uses only the existing fleet-label expiry rule. Pool reclamation removes
-a network with zero attached containers once it is at least ten minutes old
-and every allocated subnet lies inside those pools, including project Compose
-networks without fleet ownership or expiry labels. It does not infer ownership
-from a project name or require a changed desired-state commit.
+Use the [managed dry-run](#fleet-timers) to review the rendered address pools.
+An empty network in those pools can be removed after ten minutes even without
+fleet labels. Keep persistent networks out of those pools. Outside them,
+explicit instance and expiry labels still matter.
 
-The fixed ten-minute grace is twice the ordinary job timeout and protects the
-gap between network creation and container attachment. Cleanup preserves fresh
-networks and networks whose `Created` timestamp is missing, invalid, lacks a
-timezone, or lies in the future. Explicit fleet-label expiry cleanup keeps its
-existing age policy.
+The [cleanup tests](../scripts/test_cleanup_networks.py) cover the creation
+grace period, subnet boundaries, protected networks, stopped containers and
+attachment races. The [proxy tests](../controller/docker_socket_proxy_test.go)
+cover the shared maintenance lock. Route every ordinary job through the proxy.
 
-Cleanup always preserves `ci-fleet_default`, networks with the controller's
-`com.docker.compose.project=ci-fleet` identity, and the daemon's default bridge.
-It preserves networks with any attached container, including stopped containers.
-It reports unlabeled networks outside the configured pools without deleting them.
-Mixed allocations and networks without allocation information do not qualify for
-pool reclamation. Existing instance-scoped expiry cleanup still applies to other
-fleet-labeled networks.
+For HTTP 413 on `/build`, reduce the context with `.dockerignore`. Allow up to
+2 GiB of temporary space for the [two concurrent uploads](../controller/docker_socket_proxy_build_test.go).
 
-Cleanup checks network endpoints and all container references with
-`docker ps -aq` with filters for both the exact network ID and name, including
-stopped and created containers. It repeats those checks before each individual
-`docker network rm`. Docker's endpoint check alone cannot protect a container
-created between inspection and removal, so ordinary fleet Docker requests use
-an independent `docker-socket-proxy` Compose service. The controller starts only
-after that service is healthy. The proxy has no GitHub credentials. It gates
-container creation, network connection, and other operations that can introduce
-container references through `/run/lock/ci-fleet/docker-maintenance.lock`.
-Cleanup holds that same lock exclusively while it inspects and removes networks.
-The proxy retains its shared lock until Docker completes a dispatched mutation,
-including when the caller disconnects. Nested raw socket bind requests are
-redirected to the proxy socket without project-specific changes.
-
-For `/build`, the proxy accepts contexts up to 1 GiB and spools at most two
-uploads concurrently, bounding temporary context storage to 2 GiB. Larger
-contexts receive HTTP 413; use `.dockerignore` to exclude unnecessary files.
-Additional uploads wait for a slot and can cancel while waiting. Spool files
-are unlinked before writing, so a proxy crash leaves no context files behind.
-The proxy closes each spool and releases its slot when the upload to Docker
-ends, while retaining the maintenance lock until the build response completes.
-
-Before removal, cleanup waits up to ten minutes for runnable noncontroller
-containers to finish. It releases the exclusive lock between checks so jobs can
-finish their Docker work. It requires two idle checks separated by one second.
-It never pauses or removes active work. It exempts only current-protocol
-controller and proxy containers with the expected shared-directory mount and
-Docker endpoint. Older controllers and unknown active workloads defer cleanup.
-The applying service also takes the installer lock nonblockingly. An active
-installer, including uninstall's inherited lock, produces `DEFER` without
-network deletion. The service has a fifteen-minute start timeout.
-
-Proxy mutations and raw cleanup removals create empty, durable markers under
-`/run/lock/ci-fleet/inflight/<boot-id>/` and `removals/<boot-id>/` before dispatch.
-Markers contain no request bodies or credentials. A complete response clears
-the marker. A failed connection before any upstream connection is acquired also
-clears that request's marker, because Docker received no request. A killed
-process or uncertain response preserves it. Cleanup defers
-while a current-boot or unknown marker remains, and the proxy refuses new
-reference mutations while an unresolved cleanup-removal marker remains.
-Restarting the proxy or controller does not clear uncertainty. A host reboot
-changes the kernel boot ID; cleanup may then clear older boot directories and
-recover capacity automatically. Never delete current-boot markers to bypass
-this guard.
+An active installer, an unknown workload or an unresolved Docker request can
+defer cleanup. Inspect the protected `inflight/<boot-id>/` and
+`removals/<boot-id>/` directories under `/run/lock/ci-fleet/`.
+Restarting a container cannot resolve an uncertain operation. Never delete
+current-boot markers. On an authorized host reboot the new boot ID lets
+cleanup distinguish earlier requests.
 
 This coordination applies to an isolated ordinary Docker/Compose fleet. It
 does not make direct host-root Docker requests outside the proxy atomic.
@@ -313,14 +265,8 @@ explicit-path clients. Such clients and nested socket-file mounts can retain an
 old inode across a proxy restart, which can interrupt their job. Controller-only
 restarts leave the independent proxy running.
 
-Cleanup rechecks the network after a confirmed removal failure and retries a
-clean network once.
-Repeated transient endpoint conflicts defer that network and let later cleanup
-candidates proceed. Other persistent Docker errors fail the cleanup service;
-uncertain transport failures also preserve the removal marker.
-Cleanup never invokes `docker network prune` or `docker system prune`. The controller's
-low-water gate remains a backstop while the hourly timer restores leaked
-subnet capacity.
+Repeated endpoint conflicts defer the affected network. Investigate persistent
+errors in the cleanup service and check the [controller admission signal](HEALTH-MONITORING.md).
 
 ## Reboot procedure
 

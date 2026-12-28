@@ -103,10 +103,10 @@ acquire_lifecycle_lock() {
 
 reject_other_roles() {
   local path inventory_kind inventory_status inventory unit
-  for path in "$(root_path /etc/ci-fleet)" "$(root_path /var/lib/ci-fleet)" "$(root_path /opt/ci-fleet/current)" "$(root_path /opt/ci-fleet/manager/current)" \
-    "$(root_path /etc/ci-fleet-deployer)" "$(root_path /var/lib/ci-fleet-deployer)" "$(root_path /var/lib/ci-fleet-deployer-container-credentials)" "$(root_path /opt/ci-fleet-deployer)" \
-    "$(root_path /etc/ci-fleet-status)" "$(root_path /var/lib/ci-fleet-status)" \
-    "$(root_path /opt/ci-fleet-status)" "$(root_path /var/lib/ci-fleet-status-installer)" \
+  for path in "$root_prefix/etc/ci-fleet" "$root_prefix/var/lib/ci-fleet" "$root_prefix/opt/ci-fleet/current" "$root_prefix/opt/ci-fleet/manager/current" \
+    "$root_prefix/etc/ci-fleet-deployer" "$root_prefix/var/lib/ci-fleet-deployer" "$root_prefix/var/lib/ci-fleet-deployer-container-credentials" "$root_prefix/opt/ci-fleet-deployer" \
+    "$root_prefix/etc/ci-fleet-status" "$root_prefix/var/lib/ci-fleet-status" \
+    "$root_prefix/opt/ci-fleet-status" "$root_prefix/var/lib/ci-fleet-status-installer" \
     "$systemd_dir"/ci-fleet-deployer* "$systemd_dir"/ci-fleet-health* "$systemd_dir"/ci-fleet-cleanup* \
     "$systemd_dir"/ci-fleet-reconcile* "$systemd_dir"/ci-fleet-drift* "$systemd_dir"/ci-fleet-capacity* "$systemd_dir"/ci-fleet-status-receiver* "$systemd_dir"/ci-fleet-observer* "$systemd_dir"/actions.runner*; do
     [[ ! -e $path && ! -L $path ]] || die 'another ci-fleet host role is present'
@@ -127,22 +127,24 @@ reject_other_roles() {
 }
 
 reject_unit_dropins() {
-  local unit directory dropin kind
+  local unit directory dropin kind path
   if (($# == 0)); then set -- "${units[@]}"; fi
   for unit; do
     kind=${unit##*.}
     for directory in /etc/systemd/system /run/systemd/system /usr/lib/systemd/system /lib/systemd/system; do
       for dropin in "$unit.d" "$kind.d" "ci-.$kind.d" "ci-fleet-.$kind.d" "ci-fleet-tester-.$kind.d" "ci-fleet-tester-observer-.$kind.d"; do
-        [[ ! -e $(root_path "$directory")/$dropin && ! -L $(root_path "$directory")/$dropin ]] || die 'unmanaged tester systemd drop-ins are forbidden'
+        path=$root_prefix$directory/$dropin
+        [[ ! -e $path && ! -L $path ]] || die 'unmanaged tester systemd drop-ins are forbidden'
       done
     done
   done
 }
 
 reject_tmpfiles_overrides() {
-  local directory name=${1:-$tmpfiles_conf}
+  local directory path name=${1:-$tmpfiles_conf}
   for directory in /etc/tmpfiles.d /run/tmpfiles.d /usr/local/lib/tmpfiles.d; do
-    [[ ! -e $(root_path "$directory")/$name && ! -L $(root_path "$directory")/$name ]] || die 'unmanaged tester tmpfiles overrides are forbidden'
+    path=$root_prefix$directory/$name
+    [[ ! -e $path && ! -L $path ]] || die 'unmanaged tester tmpfiles overrides are forbidden'
   done
 }
 

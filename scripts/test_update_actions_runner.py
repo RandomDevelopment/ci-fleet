@@ -363,6 +363,15 @@ class PullRequestTests(unittest.TestCase):
         gh = """
         gh() {
           if [[ "$1" == api && "$*" != *--paginate* ]]; then return 1; fi
+          # The dependency updater has no assignment or review-request step.
+          if [[ $1 == pr ]]; then
+            local arg
+            for arg in "$@"; do
+              case "$arg" in
+                -a*|-r*|--*assignee*|--*reviewer*) echo "unexpected notification flag" >&2; return 1 ;;
+              esac
+            done
+          fi
           case "$1 $2" in
             "api repos/example/fleet/pulls")
               [[ "$*" == *state=open* && "$*" == *base=main* ]] || return 1

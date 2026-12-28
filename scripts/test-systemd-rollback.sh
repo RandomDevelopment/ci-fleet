@@ -35,6 +35,7 @@ mv() {
   command mv "$@"
 }
 systemd-run() {
+  [[ " $* " == *' --property=TimeoutStartSec=15min '* ]] || fail 'deferred restore has the wrong time budget'
   [[ " $* " == *' --property=Before=ci-fleet-reconcile.service '* ]] || fail 'deferred restore does not block a new reconciliation'
   [[ ${fail_dispatch:-false} != true ]] || return 1
   while [[ "$1" != /bin/bash ]]; do shift; done
