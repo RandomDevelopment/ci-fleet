@@ -1,19 +1,7 @@
 # Migrating Existing CI
 
-Existing CI must be transformed incrementally. Do not replace a working required workflow with an unproven shared workflow.
-
-## Migration flow
-
-```mermaid
-flowchart TD
-    A["Inventory existing CI"] --> B["Classify job privileges"]
-    B --> C["Containerize project validation"]
-    C --> D["Add standard CI entrypoint"]
-    D --> E["Run experimental workflow"]
-    E --> F["Run old and new in parallel"]
-    F --> G["Switch required checks"]
-    G --> H["Retire old runners"]
-```
+Keep the current required workflow until the project passes the
+[cutover checklist](COMPLIANCE-CHECKLIST.md).
 
 ## Step 1: Inventory without changes
 
@@ -67,11 +55,10 @@ revision in the trusted private repository.
 
 ## Step 7: Parallel validation
 
-For each successful pair on the same commit, save both complete GitHub
-Actions jobs responses for the selected attempts. Combine paginated
-`jobs` arrays and keep the original `total_count`. From the fleet checkout,
-check the [parallel workflow](../examples/workflows/parallel-ci.yml.example)
-against the project's plan at that revision.
+Save both complete Actions jobs exports for each successful pair.
+Combine pages in `jobs` and retain the original `total_count`.
+Run the [comparison](../.github/actions/plan/compare.py) with the
+project plan from the same revision.
 
 ```bash
 python3 .github/actions/plan/compare.py /project/scripts/ci/plan.json old.json parallel.json

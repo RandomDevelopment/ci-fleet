@@ -1,31 +1,9 @@
 # Experimental deployment prototype
 
-This is a reviewable deployment unit, not authorization to register a runner. Phase 2 validation builds it without credentials. A later issue must explicitly authorize GitHub App creation and the first live scale set.
-
-The manual build/start commands below describe the historical prototype. Current
-portable managed engines require installer-derived runtime IDs and protected
-content proof. Use [adding a host](ADDING-A-HOST.md) and
-[managed images](MANAGED-IMAGES.md) for current installation. Do not apply the
-historical commands to a portable runtime source.
-
-## Host shape
-
-One Docker host may run one controller and many single-use runner containers, up to the configured CPU and memory capacity. Additional hosts use the identical Compose files with a unique `CI_FLEET_INSTANCE` and unique `CI_FLEET_SCALE_SET_NAME`; compatible hosts share `CI_FLEET_LABELS` so GitHub can route matching jobs across the fleet.
-
-```mermaid
-flowchart LR
-  subgraph H1[Docker host home-ci-01]
-    C1[controller] --> R1[runner job A]
-    C1 --> R2[runner job B]
-  end
-  subgraph H2[Docker host vps-ci-01]
-    C2[controller] --> R3[runner job C]
-  end
-  Q[shared routing label] --> S1[unique scale set home-ci-01]
-  Q --> S2[unique scale set vps-ci-01]
-  S1 --> C1
-  S2 --> C2
-```
+The original prototype predates portable managed images. Use the
+[host runbook](ADDING-A-HOST.md) and [image procedure](MANAGED-IMAGES.md)
+for current installations. Do not run the historical commands on a
+portable runtime.
 
 Start conservatively with `MIN=0` and `MAX=1` on one isolated host. Raise concurrency only after observing CPU, memory, disk, network, port, and cache behavior.
 

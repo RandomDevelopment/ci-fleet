@@ -12,15 +12,8 @@ sudo cat /var/lib/ci-fleet/health/latest.json
 
 Exit codes are `0` for healthy or intentional maintenance, `1` for warning, and `2` for unhealthy. The JSON schema is versioned and the latest result is replaced atomically. It contains controller identity, desired lifecycle state, status, timestamp, and redacted check results only.
 
-See the [health evaluator](../scripts/health.py) for the current checks
-and the [health tests](../scripts/test_health.py) for expected outcomes.
-
-If Docker inventory, cleanup preview, image listing or Buildx inspection
-fails, the affected resource checks report a warning with
-`state: unavailable` and omit the counts. A successful empty inventory
-reports zero. A Docker outage or a confirmed unhealthy or restarting
-container remains critical even when the inventory is incomplete. If the signed status report
-selects an unavailable count as its error, the code ends in `_unavailable`.
+Treat unavailable inventory as unknown. Confirm Docker and container
+health separately. See [health tests](../scripts/test_health.py).
 
 Missing portable managed-image proof blocks cleanup accounting. Health and
 cleanup cannot repair that proof. Installed drift reports
@@ -28,8 +21,6 @@ cleanup cannot repair that proof. Installed drift reports
 Use separately authorized installer preparation for fresh proof, then rerun the
 checks. Health success alone does not establish image content or native acceptance.
 See [managed image verification](MANAGED-IMAGES.md).
-
-It reports but never prunes, restarts, or repairs resources. Project source, logs, environment values, tokens, and private keys are never included.
 
 Local health covers the reported host and controller checks. Installer
 `CHECK_OK` and reconciliation `converged` cover their local desired/applied
@@ -54,8 +45,6 @@ thresholds below still control host alerts.
 
 ## Threshold overrides and hooks
 
-Defaults are intentionally conservative: disk and inode warning/critical at 80/90%, available memory warning/critical at 15/8%, sustained swap use under five-minute memory pressure warning/critical at 25/50%, per-CPU fifteen-minute load warning/critical at 1.0/1.5, and controller restart warning at 3.
-
 Load limits must be finite and nonnegative. Set the warning limit below the
 critical limit. Put optional overrides in `/etc/ci-fleet/monitoring.env`,
 owned by root with mode `0600`.
@@ -77,9 +66,9 @@ CI_FLEET_HEALTH_STATUS_URL=https://status.example.invalid/v1/status
 CI_FLEET_HEALTH_STATUS_KEY_FILE=/etc/ci-fleet/secrets/status-reporting.key
 ```
 
-The backup hook must be an absolute, executable, root-owned file that is not group- or world-writable. Its output is discarded; only its exit status is reported. Status delivery requires HTTPS and a unique 32-128 byte root-owned key file with mode `0600`. The installer never creates, prints, commits, or removes host-local monitoring credentials, so rollback preserves them. Delivery failures are warnings and never block runners or reconciliation.
-
-See [authenticated controller status reporting](STATUS-REPORTING.md) for the v1 schema, request authentication, receiver, retention, API, and threat model.
+Review [backup hook permissions](../scripts/health.py) and provision
+[reporting credentials](STATUS-RECEIVER-DEPLOYMENT.md#one-time-secret-provisioning-boundary)
+separately. Delivery failures require investigation even when jobs continue.
 
 ## External missed-report detection
 

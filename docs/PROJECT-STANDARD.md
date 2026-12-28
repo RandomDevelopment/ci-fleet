@@ -12,13 +12,9 @@ Document how to run both local aggregates and a representative shard.
 ./scripts/ci/run.sh unit --shard 1/4
 ```
 
-Use the [schema](../examples/project/scripts/ci/plan.schema.json) in your editor.
-Check the plan with the [planner](../.github/actions/plan/plan.py) before
-dispatch. The [tests](../.github/actions/plan/test_plan.py) compare both sample
-aggregates with the expanded matrix. Adapt the same checks to your project.
-Keep existing test scripts behind the adapter when they already do the work.
-Every task must run in `full`, including those in `fast`. The planner checks
-the 256-job limit across all shards before expanding either group.
+Adapt the [planner tests](../.github/actions/plan/test_plan.py) to your
+[plan schema](../examples/project/scripts/ci/plan.schema.json) and adapter.
+Reuse existing project test scripts.
 
 ## Five-minute scheduling objective
 
@@ -48,17 +44,10 @@ python3 -I /trusted/ci-fleet/.github/actions/plan/plan.py --plan scripts/ci/plan
 python3 -I /trusted/ci-fleet/.github/actions/plan/plan.py --plan scripts/ci/plan.json --group full
 ```
 
-The job checker enforces a literal timeout of 1 to 5 minutes on jobs that
-run steps. Keep the full five minutes on task-matrix jobs. Use literal ASCII
-names for workflow fields, job IDs, job fields and strategy fields. The
-checker rejects duplicate names even when their case differs. It also
-rejects `strategy.max-parallel`. A matrix value can still come from the planner.
-
-Job-level `uses` accepts a local path such as `./.github/workflows/test.yml`
-or an external workflow pinned to a full, nonzero lowercase commit SHA.
+Start with the [parallel example](../examples/workflows/parallel-ci.yml.example).
 The checker reads only the supplied files. Review called workflows, step
-action pins, permissions, runner selection and project-specific task budgets
-separately. Keep hosted exceptions and privileged jobs under separate policy.
+action pins, runner selection and secret use separately. Keep hosted
+exceptions and privileged jobs under separate policy.
 
 ## Host independence
 
@@ -83,11 +72,9 @@ for diagnostic labels and the evidence needed to stop a workload.
 
 ## Workflow permissions
 
-Use [read-only workflow settings](../scripts/test_workflow_tag_validation.py).
-Review which revisions can reach the runner group. Treat pull requests as
-untrusted until repository policy establishes otherwise. Forks get no write
-token or secrets. Pass only named test secrets when necessary. Keep values
-out of images, caches, logs and artifacts.
+Review which revisions can reach the runner group. Treat pull requests
+as untrusted until repository policy establishes otherwise. Forks get
+no secrets. Check logs, images, caches and artifacts for leaked values.
 
 Use separate groups and hosts for publication, repository changes, deployment
 and internal access. Project inputs must never select privileged groups.

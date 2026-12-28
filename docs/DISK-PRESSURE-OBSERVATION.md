@@ -1,79 +1,20 @@
 # Disk pressure: observation and evidence gaps
 
-Status: current-source inventory and **non-normative proposal**, reviewed against
-engine `a56fad2c47bf6b3f80e839af69615a2b42fc1461`. This document adds no producer,
-snapshot field, collector, UI, threshold, or host authorization. The proposed
-[#166](https://github.com/RandomDevelopment/ci-fleet/issues/166) admission producer
-and its enforcement guarantees require separate implementation and review.
-For the #166 implementation, see [disk-pressure job admission](DISK-ADMISSION.md).
-This base-pinned inventory records the earlier evidence and the boundaries of the
-existing snapshot and outbound report contracts.
+The original [#166](https://github.com/RandomDevelopment/ci-fleet/issues/166)
+proposal used engine `a56fad2c47bf6b3f80e839af69615a2b42fc1461`.
+Use [disk admission](DISK-ADMISSION.md) for current behavior.
 
 ## Reuse the existing evidence
 
-[PR #73](https://github.com/RandomDevelopment/ci-fleet/pull/73) merged local capacity
-telemetry; [PR #128](https://github.com/RandomDevelopment/ci-fleet/pull/128) merged the
-protected snapshot foundation. Do not recreate either collector.
+Check the [local admission decision](DISK-ADMISSION.md#local-status) for
+each filesystem. Use the measurement time, even if publication is recent.
+Count shared filesystems once. Check [capacity history](CAPACITY-TELEMETRY.md)
+for observed load. It cannot tell you how much disk a new job can use.
 
-| Existing source | What it establishes | What it does not establish |
-| --- | --- | --- |
-| [`controller/status.go`](../controller/status.go), `controllerStatus` | Controller identity, software version, current/busy/maximum counts and status generation time | Disk admission, listener readiness, or why capacity is restricted |
-| [`scripts/health.py`](../scripts/health.py), `collect_capacity_snapshot` / `record_capacity` | Active-runner samples: host CPU/memory/swap, root/Docker used bytes and inodes, anonymous runner CPU/memory | Available bytes, filesystem capacity history, workspace/spool mapping, I/O latency, PSI, or job attribution |
-| [`scripts/endpoint_snapshot.py`](../scripts/endpoint_snapshot.py), `project_controller` / `project_health` | Allowlisted counts/version and reviewed-maximum comparison, controlled health check IDs/severities, original source timestamps | Admission details, raw health helper values, capacity history, cleanup receipts or overall readiness |
-| [`scripts/cleanup_storage.py`](../scripts/cleanup_storage.py), `cleanup_storage` | Bounded maintenance report and rounded filesystem utilization where inspection succeeds | A durable structured cleanup outcome, net reclaimed bytes, or current admission state |
-
-The [snapshot v1 contract](ENDPOINT-SNAPSHOTS.md#snapshot-version-1) remains
-unchanged: readiness-related sources and capacity history are unsupported.
-`project_controller` deliberately projects only its approved fields; a new
-`disk_admission` field in controller output would **not** automatically reach a
-snapshot consumer. A future extension needs an explicitly reviewed versioning,
-projection, readback-validation and old-export compatibility decision. Prefer the
-existing privileged bounded status read (five seconds, 64 KiB) for future snapshot
-consumption unless a reviewed decision replaces it; never give the read-only
-consumer Docker access or access to private source stores. Outbound
-[status-report v1](STATUS-REPORTING.md) is a different contract and is unchanged.
-
-## Proposed admission observation semantics
-
-These are proposed requirements and open questions for #166 review, not a JSON
-schema or a claim about current SDK job-acquisition enforcement. Names such as
-`disk_admission` and `blocked_since` are illustrative, not reserved fields. The
-controller owns the admission decision; measurement may originate in a separately
-reviewed bounded host export. Measurement and decision ownership are distinct,
-and both must preserve the actual measurement time:
-
-- Separate component decision (`ready`, `blocked`, `unknown`) from source
-  availability and freshness. Disk `ready` does not override drain, maintenance,
-  network, authentication or listener restrictions, or establish worker readiness.
-- Use a controlled reason, actual measurement timestamp, and effective restriction
-  and recovery condition. Status-file publication time must not refresh a cached
-  measurement. A `blocked_since` value means an observed transition only; if no
-  durable continuity exists across restart, do not invent one.
-- Report capacity and available bytes for every monitored filesystem, not a single
-  unexplained aggregate. Use only approved role labels (proposed: workspace,
-  Docker, spool); group roles proved to share a filesystem without exporting
-  device identifiers, mount paths or addresses. Never sum aliases. Failure to
-  resolve a role is unknown, not permission to substitute another filesystem.
-- Available means bytes usable by the measured workload context, not simply total
-  minus used bytes. Define the producer's filesystem accounting and percentage
-  formula explicitly. Preserve missing byte values as absent/null, never zero;
-  actual measured zero remains a valid low-space result. Do not infer inode
-  admission from a byte check; scope and recovery rules require their own decision.
-- Recovery fields should expose the effective reviewed conditions and comparison
-  semantics, not recommend new numeric policy. Require fresh evidence for every
-  monitored role and the producer's hysteresis before claiming disk recovery.
-  Inspection failure and stale evidence cannot count as recovery.
-- Keep missing/unsupported producer evidence, failed/malformed inspection, stale
-  last-known evidence, and a current producer `unknown` distinguishable. Future
-  timestamps or uncertain clock ordering cannot establish freshness. Preserve
-  original observation time on retained evidence; never relabel historical
-  `ready` as current after a failed read.
-
-The existing snapshot reader already separates availability from derived
-freshness and treats controller evidence as stale after 120 seconds. That is not
-a proposed admission-probe TTL: a future extension must evaluate the embedded
-measurement time too, with a producer-supported bound. Do not change current
-reporting rates or claim durable diagnostics from the current status file.
+[Worker snapshots](ENDPOINT-SNAPSHOTS.md#snapshot-version-1) and
+[outbound reports](STATUS-REPORTING.md) have separate readers. Review
+version compatibility and redaction before extending either. Keep the
+observer independent of Docker and private stores.
 
 ## Cleanup is independent evidence
 

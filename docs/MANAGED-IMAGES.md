@@ -14,38 +14,12 @@ checkpoint IDs unchanged.
 
 ## Portable content verification
 
-For portable sources, the root installer proves both roles before publishing
-any tag, installing runtime environment, draining or activating a controller.
-It inspects a candidate tag once, obtains immutable full Docker ID R, and exports
-by full R without a platform filter. Classic R equals C. A containerd R can be an
-original manifest or singleton index whose selected manifest binds C. The export's
-`index.json` is a generated wrapper. Its hash is not the original root identity.
-The verifier hashes original config bytes and authenticates the original
-R-to-manifest-to-C descriptor chain, source revision and exact Linux architecture.
-Inspect JSON serialization and config-ID lookups are not content proof.
-
-Use a single runnable platform per role. The
-[identity tests](../tests/test_managed_image_identity.py) cover descriptor
-chains, tar boundaries, corrupt layers and incomplete responses.
-This verification does not replay the root filesystem.
-
-`CI_FLEET_CONTROLLER_IMAGE_DIGEST` and `CI_FLEET_RUNNER_IMAGE_DIGEST` retain C.
-The installer derives `CI_FLEET_CONTROLLER_RUNTIME_IMAGE_ID` and
-`CI_FLEET_RUNNER_RUNTIME_IMAGE_ID` only after both roles pass. These are rendered
-fields, never host configuration inputs. Canonical tags, Compose controller and
-proxy startup, controller runner inspection and runner creation use R. Reviewed
-labels retain C. The controller receives no root proof, store socket or new secret.
-It checks that R resolves exactly with its own source revision and Linux platform.
-
-Versioned `managed_image_bindings` in protected `install-state.json` binds the
-engine, architecture, role, C/R/manifest, daemon ID, store and software identity.
-It retains authenticated small original descriptor bytes, config hash and approved
-source/platform metadata. It saves no raw config or image Env. Checkpoints copy
-that metadata with their original environment and raw tag/live image maps.
-Warm checks rehash retained descriptors and inspect exact R without exporting
-layers. They may reuse the same proof for a separately approved configuration
-commit selecting identical content. Candidate fields and metadata are hydrated
-before exact environment/state comparisons.
+Use a single runnable platform per role. The [verifier](../scripts/managed_image_identity.py)
+binds the original config digest C to the full local Docker ID R.
+On containerd these can differ. Preserve the reviewed digest in policy
+and the verified local ID for launch. Neither a tag nor the generated
+export index identifies the original content. See the
+[identity tests](../tests/test_managed_image_identity.py).
 
 Missing, untrusted or stale proof fails read-only checks and defers storage
 removal. Controlled `--upgrade` preparation can create fresh proof before mutation.
@@ -54,31 +28,11 @@ bound identities and immutable objects remain unchanged. Warm proof trusts the
 daemon's content-addressed store. It cannot detect hostile root/store replacement
 that copies all bound identities.
 
-Preparation captures the incumbent checkpoint before required builds.
-Opaque runtime sources validate candidate Compose before checkpoint capture.
-Portable sources validate Compose after both image bindings pass, following any
-required builds under checkpoint coverage. Neither source drains or publishes
-canonical tags after failed Compose validation. Builds use
-private temporary tags. Both roles must pass before publication; post-build host
-checks and drain still precede canonical tags. Matching verified objects are
-reused despite tag drift. Failed preparation preserves incumbent runtime and tags.
-Activation publishes environment and binding metadata inside the existing recovery
-transaction before runtime health checks. Independent file renames are not a
-crash-atomic pair; interrupted or mismatched state fails subsequent checks and
-requires checkpoint recovery. Completion markers still follow complete checkpoint
-capture.
-
-The [build helper](../scripts/build-managed-images.sh) removes its Buildx builder
-and checks that it is gone. A successful installer handoff retains the two staged
-tags in its manifest. Otherwise the helper checks for each staged tag and removes
-it if present. An unavailable inventory, failed removal or remaining resource
-causes the helper to report incomplete cleanup and exit with an error.
-
-The installer tracks the manifest before starting the helper. If a signal
-interrupts the handoff, the exit handler still checks the two staged tags.
-Both must match the expected image names and share a build UUID. The installer
-removes a tag only if it still points to the verified local image ID. Incomplete
-cleanup produces a warning and preserves the transaction's exit status.
+Use checkpoint recovery after an interrupted update leaves inconsistent
+environment and binding metadata. Check temporary tags and builder
+cleanup independently of the install result. See the
+[build tests](../scripts/test-managed-image-build.sh) and
+[lifecycle tests](../scripts/test_portable_image_lifecycle.py).
 
 ## Recovery and retained images
 
@@ -108,24 +62,10 @@ A missing, mismatched or unsafe compatible source refuses before drain. Establis
 trusted source through controlled preparation or use reviewed reinstall recovery;
 retained image objects alone do not supply executable recovery source.
 
-Storage protection reads a checkpoint's authenticated `release-target` when
-present, including historical manager source locations. It does not require a
-never-installed canonical release for that checkpoint. Current source lookup also
-supports protected historical runtime context. Pointer paths, ownership,
-permissions, source revision and capability declarations must agree. Portable
-sources still require protected bindings; absent raw tags stay absent and opaque
-IDs remain exact. Unavailable or untrusted source/proof defers removal.
-
-Old opaque-ID reconstruction still requires the checkpoint release's
-`reproducible_managed_images` capability and its own build helper and tool pins.
-It completes before drain and is attempted at most once. Pre-enforcement images
-have mutable inputs and must never be rebuilt as an alleged match. Lost legacy
-objects fail with `ROLLBACK_IMAGE_REINSTALL_REQUIRED`. Retained objects are
-retagged without Buildx. Unversioned checkpoints require matching existing tags;
-they do not retag or rebuild. Captured raw tag and live IDs remain exact identities for preflight. Inherited
-installed restoration later republishes reviewed tags, so it does not guarantee
-every final raw tag mapping or absence. Fresh no-install restoration and deferred
-prior controller-tag restoration retain their specific exact-ID checks.
+Supply the exact historical release source for opaque checkpoints.
+Never rebuild mutable legacy inputs as an alleged match. If recovery
+reports `ROLLBACK_IMAGE_REINSTALL_REQUIRED`, use reviewed reinstall
+recovery. Verify retained IDs separately from mutable tags.
 
 Use protected image proof and exact-object checks to verify retained images.
 The [health check](HEALTH-MONITORING.md#local-check) warns and omits the
@@ -134,13 +74,6 @@ usable image proof or native acceptance.
 
 ## Native acceptance remains separate
 
-Initial protocol limits are 128 KiB reads, 1 MiB per metadata/config object,
-8 MiB retained metadata, 4096 members, 8 GiB per role, JSON depth 32 and 1 MiB final
-zero padding. The local transport uses API 1.52 and a 180-second overall pair
-budget. Docker may prepare an export until that shared deadline before sending
-its first byte. Connections, metadata responses and gaps after an export starts
-retain 30-second inactivity limits. Starting the second role never resets the
-pair deadline. These are bounds, not measured native capacity.
 Cold export transfers every layer and classic Docker may need temporary disk.
 Measure both-role duration and peak disk on supervised disposable classic and
 containerd workers, with empty and populated stores. Prove native export ending,

@@ -89,19 +89,8 @@ and authorization decisions in private policy.
 
 ## Engine and template rollouts
 
-The [standalone configuration template](https://github.com/RandomDevelopment/ci-fleet-config-template)
-has its own reviewed changes and releases. Assess every engine feature for
-template support and operator-guidance impact, including host features that
-require adoption documentation without new schema fields. When affected, the
-responsible contributor or agent automatically creates or reuses a matching
-open template issue by engine merge or release, whichever happens first. Follow
-the [search, issue-content, and PR checklist procedure](CONTRIBUTING.md#configuration-template-follow-up).
-Link that issue in the engine PR and completion report, or explain why the
-template needs no change. Failed tracking remains outstanding rollout work.
-
-Template compatibility tests establish compatibility with their pinned reviewed
-engine baseline. They do not prove that the template supports every feature on
-the latest engine. Keep these milestones separate:
+Follow the [template procedure](CONTRIBUTING.md#configuration-template-follow-up).
+Assess compatibility against the reviewed engine revision.
 
 | Milestone | Required evidence |
 | --- | --- |

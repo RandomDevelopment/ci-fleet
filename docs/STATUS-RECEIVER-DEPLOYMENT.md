@@ -11,12 +11,10 @@ Use a small always-on VM or LXC separate from every runner controller: 2 vCPU,
 from the live hypervisor inventory immediately before creation; repository state
 is not inventory evidence.
 
-The receiver host has no Docker socket, runner credentials, deployment
-credentials, or inbound connection to a controller. The Python application binds
-only to `127.0.0.1:8080`; an existing reverse proxy terminates HTTPS. Controllers
-submit outbound HTTPS. The read API is authenticated and has no mutation route.
-
-The receiver installer rejects deployer host state and units from installed paths, systemd unit-file inventory and loaded-unit inventory. Vendor, runtime and transient deployer units block admission too. An inventory query failure blocks installation, upgrade, check and rollback.
+Use a dedicated receiver with no Docker socket, fleet credentials or inbound
+route to a controller. Expose only the
+HTTPS proxy. Verify [role separation](../scripts/test-install-status-receiver.sh)
+before activation.
 
 ## Install from a reviewed commit
 
@@ -156,13 +154,3 @@ Rollback restores the selected release's application files and systemd unit. It
 preserves `auth.json`, keys, read token, database, reverse-proxy configuration,
 and journal policy. Reverse-proxy or schema changes require their own reviewed
 compatibility and rollback plan.
-
-## Test coverage
-
-`scripts/test-install-status-receiver.sh` exercises clean install, idempotent
-rerun, upgrade, check, and rollback in an isolated root. Receiver tests cover
-restart/key reload, incorrect secret permissions, authentication, controller
-isolation, replay/freshness, request and payload bounds, strict schema/redaction,
-retention, loopback binding, and read-only routes. Health and installer tests
-cover warning-only reporter outages, disabled SSH reporting, and preservation of
-runner lifecycle during delivery failure.

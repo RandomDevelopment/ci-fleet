@@ -236,15 +236,8 @@ The [endpoint observation design](ENDPOINT-UI-DESIGN.md#access-on-port-80) appli
 Before enablement, provision the approved HTTPS gateway and a separate backend read bearer. Authorize only operators permitted to read every test environment on this host. The gateway strips client authentication and identity headers and injects its own backend bearer. Keep the gateway's browser session on HTTPS. Under the root-owned mode-`0700` directory `/etc/ci-fleet-tester/observer`, provision these root-owned mode-`0600` files:
 
 - `backend-bearer` holds the 43 ASCII characters of a base64url-encoded 32-byte random value, with padding omitted and no trailing newline. Keep the gateway's copy in its own credential store.
-- `gateway.json` records the operator-approved gateway configuration. Its exact values are shown below.
-
-```json
-{
-  "operator_access": "authenticated-authorized-https",
-  "upstream": "loopback-backend-bearer",
-  "client_authentication_headers": "stripped"
-}
-```
+- Record [gateway assertions](../examples/observer/gateway.json) in `gateway.json`
+  only after verifying the approved gateway.
 
 From the checkout matching the reviewed active tester revision, enable observation:
 

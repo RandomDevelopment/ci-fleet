@@ -30,14 +30,9 @@ runners must supply the pinned version. The direct reference pair and managed
 rebuilds use that client with the pinned BuildKit v0.35.2 backend.
 The harness records tool versions. Missing tools, skipped tests and interrupted
 checks fail the run. Do not use an active fleet, application or signing host.
-The `--disposable-host` flag acknowledges this execution requirement; a filesystem
-check in both profiles also rejects standard controller, tester, deployer,
-status-receiver and signing-authority installation paths, installer metadata,
-and systemd unit markers. Signing paths include `/etc/ci-fleet-signing`,
-`/var/lib/ci-fleet-signing` and `/srv/ci-fleet-signing`. Any surviving directory,
-file or dangling symlink blocks candidate execution, including partial bootstrap
-or removal. That check cannot detect an unusually installed role, so the operator
-must verify the machine's role.
+Verify the machine's role before using `--disposable-host`. The
+[executor](../scripts/local_validation_executor.py) can miss a nonstandard
+installation.
 
 Configuration runs need the same prepared Linux/systemd worker, Bash, Git,
 Python 3.11 or later, ShellCheck and OpenSSL. The trusted launcher requires root;
@@ -54,46 +49,16 @@ sudo python3 -I /trusted/ci-fleet/scripts/local_validation_executor.py \
   --prepare --disposable-host
 ```
 
-Preparation installs the committed executor and its revision/hash manifest under
-`/usr/local/lib/ci-fleet-validation` and creates a locked job account. It refuses
-an existing job account with a shared primary group or supplementary group
-memberships. Ordinary stages recheck that restriction before execution. It refuses
-uncommitted executor code. Consumers require the exact independently reviewed
-installed revision. There is no daemon, timer, fleet registration or signing
-credential. The entire worker remains disposable;
-rebuild it with the same reviewed prerequisites when lost. Do not run this setup
-on a fleet, application or signing host. The core configuration profile covers
-only the embedded configuration contract. Standalone-template and private-adopter
-suites additionally retain their own policy, updater, compatibility and release
-checks. Do not substitute the smaller core profile for those suites.
+Keep the worker disposable. The embedded configuration checks cover only
+the core contract. Run the standalone template and private adopter suites
+separately for their own policy, updater, compatibility and release checks.
 
 Populate complete repository history and tags before running. Policy is an
 independently reviewed engine commit, not a merge base chosen by the candidate.
 For trusted acceptance, run the orchestrator itself from that trusted checkout.
-All orchestrator Git commands discard inherited `GIT_*` overrides and ignore
-replacement objects, legacy graft files, and global or system Git configuration.
-Identity, tree and ancestry checks use the actual stored objects. Validation
-stages receive the same Git restrictions in their credential-free environment.
-Git and image/package downloads require network access when not already cached.
-The suite never registers a runner and needs no fleet credential. Existing
-installer/systemd/recovery fixtures use fake services and isolated filesystem
-roots. Installer fixtures that mutate Git history or reviewed files use their own
-repository copies, preserving the candidate checkout and its Git metadata.
-They do not prove deployment on a real prepared host.
-
-Installer fixture preparation seeds four historical engine commits before
-installing synthetic Git transport. The pre-proxy engine is
-`791a15b8c474c6f1053237ff0b86b6b37cf0ac92`. The other pins are pre-health
-`af9c0c13cd12866ce75dd6c43a4cda01915507e1`, pre-telemetry
-`8bd27a2e7451806a1e37f79a15eeb7c677a12c3e`, and pre-adapter
-`003de44f7e27d7bfe5bb753098efb6eb5f9712f1`. It prefers available original-source
-objects; a missing object requires a canonical pinned fetch during that admitted
-preparation phase. It verifies each requested commit without changing the selected
-HEAD. Subsequent installed synthetic-engine fetches use only the prepared local
-fixture repository, retaining canonical origin metadata. There is no runtime
-network fallback. The historical inputs cover the pre-proxy upgrade and
-rollback, compatibility refusals, and removal. The fixtures use simulated
-Docker and systemd and leave live fleets untouched.
+Use a credential-free execution environment. Allow network access for
+uncached Git, image and package downloads. Local fixtures cannot prove
+deployment on a prepared host.
 
 ## Complete engine command
 
@@ -142,20 +107,12 @@ and policy. See [validation tests](../scripts/test_local_validation.py) for
 ancestry, release tags, mutation detection and environment isolation.
 The [pinned scanner](../scripts/scan_committed_secrets.py) checks the entire
 proposed history, including material removed before the final commit.
-The scanner checks every path in each proposed tree and always includes the
-selected head, even for an empty range. It uses one Git batch reader per
-range and caches matching line numbers for up to 1,024 blob IDs per invocation.
-The scanner works as a single file extracted from the trusted revision. It
-discards inherited Git settings and ignores replacement refs, grafts and global
-or system configuration even when run directly.
 
 These checks prevent persistent substitution between stages. They do not
 sandbox candidate code with root or Docker access, detect a file changed and
 restored within one stage, or protect the orchestrator and system tools from a
 hostile root process. Source programs require independent review and supervised
 execution on the disposable machine. Keep the signing authority elsewhere.
-Trusted inline Python drivers use isolated mode so candidate modules cannot
-replace the standard-library imports that dispatch commit and history checks.
 
 Each stage has a log, timestamps, result and SHA-256 log digest in `result.json`.
 The report records commit, tree, base, main, suite, profile, policy revision,
@@ -185,18 +142,10 @@ new command markers merely because the candidate changed.
 
 ### Task logs, concurrency and matching-result reuse
 
-The fixture stage runs the named groups in `scripts/validation_tasks.py`.
-Every group produces a complete `tasks/<name>.log`, a JSON result with its exit
-code, duration and log hash, and an entry in `tasks/result.json`. The stage log
-and live console receive bounded diagnostic records. Ordinary output stays in
-the complete task log. Thirty-second running records distinguish a quiet active
-stage from a completed result; they do not prove that a test will finish.
-
-The [scheduler](../scripts/validation_tasks.py) limits concurrency using
-the worker's [available resources](../scripts/validation_resources.py).
-Keep host-changing fixtures exclusive. The [registry checks](../scripts/test_validation_tasks.py)
-reject unreachable tests. Register a new test directly or call it from
-an existing suite.
+Use `tasks/result.json` to locate the full log for each fixture group.
+Review the [task registry](../scripts/validation_tasks.py) and
+[resource limits](../scripts/validation_resources.py) before increasing
+concurrency. Keep host-changing fixtures exclusive.
 
 After investigating a failure and verifying task cleanup, a caller can repeat
 the same complete command with a new `--output` and
@@ -214,36 +163,10 @@ For focused diagnosis, run `python3 scripts/validation_tasks.py --task NAME
 --output /protected/path/to/task-result` on the isolated execution machine.
 This selects a fixture group only and is incomplete acceptance evidence.
 
-The container stage builds one direct runner/controller pair with the pinned
-managed BuildKit backend and controlled arguments. It reuses that pair for the
-APT cache comparison. When a branch changes `scripts/discover_managed_images.py`
-relative to its merge base with `origin/main`, the full suite also runs the
-native discovery comparison on its pinned main revision. It builds both roles
-twice, checks the retained archives and removes the temporary evidence. The
-offline tests cover the public origin and approval checks separately.
-Only known documentation-only changes can omit the
-expensive managed-pair comparison; all other inputs, unknown paths and initial
-history include it. The report records this selection; `apt-cache-commands.log` retains the package
-and image command output and timings without command arguments. Container builds,
-package reuse, outage, leakage, inert-runner and cleanup checks still run.
-The CLI's default per-stage deadline, configured job ceilings, required-check
-names and timeout/cancellation cleanup remain unchanged.
-
-The CLI defaults to 1,800 seconds per stage. The complete engine command above
-explicitly sets 10,800 seconds to cover the measured fixture corpus. The shared
-`scripts/local_validation_executor.py` creates a unique system-manager transient
-service per stage. `RuntimeMaxSec` enforces its deadline; `KillMode=control-group`
-includes descendants that detach or double-fork. `ExitType=cgroup` keeps the
-service alive through descendant cleanup. The client asks the manager to stop
-the unit when its recorded main process exits; it reads manager state, never
-walks or signals a process tree. A shell exiting on TERM cannot cut short its
-child's resource-cleanup helpers. Systemd sends TERM, allows 60 seconds for cleanup, and
-uses KILL if necessary. A leader exiting zero cannot hide forced cleanup.
-Cancellation stops only that invocation's unit and waits for cleanup.
-An early cancellation retries the stop request until the new unit is visible.
-Cancellation before service startup may prevent the completion hook from running.
-It still reports cancellation after the empty-cgroup check and never accepts a
-result; successful validation always requires the completion receipt.
+Inspect `apt-cache-commands.log` for image and package timings. Check the
+[stage plan](../scripts/local_validate.py) to see which comparisons ran.
+The complete command allows 10,800 seconds per stage. Leave time for
+systemd to stop the whole control group after a timeout.
 
 Use the installed executor matching `--policy`. Set `--executor-revision`
 only for an independently selected configuration baseline. The
@@ -301,22 +224,9 @@ sudo python3 /trusted/ci-fleet/scripts/local_validate.py \
   --output /results/config-run
 ```
 
-This runs conventional-commit policy, trusted committed-history secret scanning,
-syntax checks, pinned-policy rejection tests against public fixtures, strict
-source validation against the base's prior configuration and rollout evidence,
-reference configurations and initializer positive/negative checks. The strict
-validator and its reference schema come from the independently pinned engine, so candidate validator changes cannot waive host policy. Source
-policy tests are exercised as engine/template development, while initialized
-configuration runs use the pinned public fixtures. It reads prior files from Git
-blobs, not from mutable temporary files belonging to another run. Initialized adopters
-must pass strict policy; public fictional fixtures remain non-strict in the
-engine's embedded-template tests.
-
-The configuration stage parses each shell script under `scripts/` separately
-with Bash, runs ShellCheck and compiles all Python scripts there. These checks
-include subdirectories. Script discovery errors fail the stage. Every nonzero
-base must contain a committed `fleet.json`. A missing file fails validation
-even if the current configuration passes its static checks.
+Use an independently reviewed [validation policy](../scripts/validate-configuration.sh).
+For initialized adopters, run strict validation against the actual predecessor
+and its rollout evidence.
 
 A merged or squash commit must obtain its own full configuration result with
 its first parent as base and `--reviewed-head` naming the original reviewed head.
@@ -339,62 +249,17 @@ For the checks in each profile, see the [stage plan](../scripts/local_validate.p
 [engine checks](../scripts/validate.sh) and [template checks](../scripts/validate-template.sh)
 at the pinned policy revision.
 
-The `ci-fleet tests, image builds and cleanup` workflow at
-`.github/workflows/build.yml` calls the full local entry point and reports
-`Run the full ci-fleet validation suite` as its required check. It also runs the
-separate conventional-commit check. It replaced the retired `validate.yml`
-producer. Keep the retired workflow disabled; switching producers does not
-cancel its existing runs.
+Keep the retired workflow disabled. Before publishing a runner change, set
+and verify `CI_FLEET_VALIDATION_RUNNER` for the approved disposable worker.
+The [hosted workflow](../.github/workflows/build.yml) can start immediately.
+Check the workflow ID, revision, base and actual job assignment. Reject old
+queued work. Use one-job runners and remove registrations afterward.
+See the [budget decision](DESIGN-DECISIONS.md#engine-integration-validation-budget).
 
-Before publishing the reviewed workflow change, set and read back
-`CI_FLEET_VALIDATION_RUNNER` for the approved disposable worker. A new producer
-can start immediately on publication without an enable step. Publish on the
-existing PR branch; its `synchronize` event uses the PR merge ref and emits
-checks for that candidate. Do not dispatch the new producer before GitHub recognizes it. Manual
-dispatch requires a workflow known to GitHub, and the default-branch file is
-required for initial discovery. Verify the new workflow ID and path, source,
-base, merge SHA and actual job assignment before admitting a disposable worker.
-The new producer does not authorize an old queued run or weaken branch protection.
-
-Both engine jobs select the runner label in repository variable
-`CI_FLEET_VALIDATION_RUNNER`, defaulting to `ubuntu-latest` when unset.
-To avoid hosted minutes, set it to a unique label on an operator-approved,
-disposable self-hosted Linux worker before enabling or dispatching validation.
-Run only reviewed source on that worker. Use one-job runners, remove their
-registrations afterward, and keep validation paused if no approved worker is
-available. The worker still needs the tools, systemd and isolation described
-above. This selection does not change required check names.
-The [hosted workflow](../.github/workflows/build.yml) sets the job and
-stage deadlines. See the [measurements behind the budget](DESIGN-DECISIONS.md#engine-integration-validation-budget).
-
-The APT acceptance build client stays alive until fixture cleanup; it has no
-separate 30-minute expiry that can interrupt the managed image builds.
-
-Its existing trusted-main commit and secret policy guards remain separate during staging.
-Manual branch dispatches use the merge base with freshly fetched main for both
-commit-message validation and scanning every proposed committed tree. Manual
-tags use the current-main release baseline. A first release without a prior
-baseline still scans all reachable history. Removed secrets within the proposed
-range remain failures; unrelated integrated history does not replace that range.
-
-Engine PR runs
-use a per-PR concurrency group, and both jobs skip events for closed PRs. Open
-PR title and target-base edits still rerun validation without cancelling main
-push validation. Hosted PR jobs
-execute the proposed suite from the checked-out revision, as before; trusted
-local acceptance instead pins an independently reviewed suite outside the
-candidate. Protection migration remains separately gated. The embedded template
-convenience job is named `hosted-validation` and is default-off. Set repository
-variable `CI_FLEET_HOSTED_VALIDATION=true` and set `CI_FLEET_VALIDATOR_REVISION`
-to an independently reviewed full supporting engine commit to enable it. Its PR
-runs use the target base SHA as both base and main, and validate the PR title
-passed as a quoted argument. For PR events, the optional job requires an open PR.
-Title or target-base edits rerun validation while the PR is open. Closed PR edits
-skip the job. Concurrency groups include the event name and PR number or ref, so
-a merged PR edit reporting the main ref cannot cancel main push validation. Push
-runs use the source SHA as main and retain the event's base, including the zero
-sentinel for an initial push. The standalone template must adopt the same
-behavior under #32.
+Hosted PR jobs run the proposed suite. For independent acceptance, pin
+the reviewed suite outside the candidate checkout. Use the
+[template workflow](../templates/config-repository/.github/workflows/validate.yml)
+only after reviewing its validator revision and runner policy.
 
 The optional job never emits the old `validate` check context, including when
 disabled. A skipped optional job must not satisfy a required `validate` check.

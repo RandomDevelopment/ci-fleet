@@ -2,33 +2,21 @@
 
 ## Rule
 
-Do not commit plaintext secrets to this repository or to a separate private Git repository. Git history is not a secret manager.
-
-The committed history scanner and configuration validator reject files with a
-`.keystore` extension, regardless of letter case or file contents. Keep keystores
-outside Git.
+Keep secrets outside Git, including private repositories. See the
+[history scanner](../scripts/scan_committed_secrets.py) for known patterns.
 
 ## Secret classes
 
 ### Controller credentials
 
-Long-lived credentials, such as a GitHub App private key, belong only in the fleet controller or an external secret manager.
-
-The controller should use that credential to generate short-lived just-in-time runner configuration. Job runner containers must not receive the long-lived key.
-
-Remote reconciliation keeps the installation token in a mode-`0600` file
-inside its private temporary directory. Git runs a fetch-only credential
-helper through `/bin/sh` so temporary files can stay non-executable. It
-answers only HTTPS requests for the installed GitHub repository. This applies
-to normal checks, drained recovery and rollback. Fetches disable credential
-stores, redirects and tracing. The approval verifier reads the token on
-standard input. The script removes the directory on exit.
+Keep the App key on the [controller](../deploy/compose.yaml) or in a
+secret manager. Review [reconciliation tests](../scripts/test_remote_reconcile.py)
+before changing how Git receives its short-lived token.
 
 ### Workflow secrets
 
-Project test or integration secrets belong in GitHub repository or environment secrets owned by the calling project. Reusable workflows should accept only explicitly declared secrets.
-
-Normal validation should use no secret when possible. Deployment credentials must not be available to the normal shared validation pool.
+Use project-owned test secrets only when necessary. Keep deployment
+credentials away from shared validation jobs.
 
 ### Deployment credentials
 
@@ -59,10 +47,6 @@ Provision 32 random bytes as 43 unpadded base64url ASCII characters without a tr
 The gateway strips browser-supplied authentication headers and injects the backend bearer. Every observer request requires it, including loopback requests. Keep it separate from controller, reporting, deployment and receiver credentials. Browsers and ordinary jobs receive no copy; credentials, authorization headers and query strings never enter logs.
 
 Rotation revokes the old observer value before activating the new gateway copy. A temporary observation outage is acceptable. Committed disablement, uninstall or unsupported downgrade removes observer-owned metadata but retains operator-owned access policy and provisioning files for explicit disposition. Removing the service does not by itself revoke the bearer. Retire or revoke both provisioning copies through the authorized credential process before retiring their operator policy.
-
-The [controller service](../deploy/compose.yaml) and
-[secret isolation test](../scripts/test_validation_images.py) define the
-Compose secret mount.
 
 ## Public examples
 

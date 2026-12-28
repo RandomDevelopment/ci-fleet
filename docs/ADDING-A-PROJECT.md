@@ -2,31 +2,14 @@
 
 Use this runbook to authorize a trusted private project to consume an existing ci-fleet.
 
-## Outcome
-
-Project onboarding does not change, rebuild, restart, or re-register any fleet host or worker container. Generic runners learn the repository only when GitHub assigns a job.
-
-A project is onboarded in three control planes:
-
-1. the project repository supplies its Docker test contract and workflow;
-2. private fleet configuration declares policy and expected capability;
-3. GitHub runner-group access authorizes the repository.
-
-Repository names are never baked into the public runner image, controller image, host environment, or individual ephemeral runner.
+Authorize the repository through its workflow, private fleet policy and
+GitHub runner group. Leave the hosts and runner images unchanged.
 
 ## 1. Confirm the trust boundary
 
-The shared validation pool is for trusted private repositories only. A job with Docker access is host-root-equivalent.
-
-Do not authorize:
-
-- public repositories;
-- untrusted fork pull-request code;
-- deployment or internal-management jobs;
-- repository-writing or release jobs;
-- a project whose maintainers are not trusted for the shared Docker-host boundary.
-
-Use separate runner groups and hosts for privileged or differently trusted workloads.
+Each project can control the shared Docker host. Admit only trusted private
+repositories and revisions. Use separate groups and hosts for release,
+repository writes, deployment and internal management.
 
 ## 2. Verify selected repository access
 

@@ -1,46 +1,10 @@
 # How to add a fleet host
 
-Use this runbook to add a virtual machine, physical computer, remote-site machine, or VPS to an existing ci-fleet installation.
-
-Controller installation, checks and rollback, including bootstrap last-known-good restoration, reject deployer host state and deployer units in systemd unit-file or loaded-unit inventories, including vendor, runtime and transient units. An unavailable inventory blocks admission. The guard runs before configuration authentication or adoption can materialize host credentials. Use a separate host for deployment.
-
 ## Outcome
 
-A host is a generic, location-independent Docker appliance. Configure it once. It must not contain repository names, project runtimes, project secrets, or project-specific test logic.
-
-Each controller has a unique instance and scale-set name. Compatible controllers share the same routing label and runner group, so GitHub can route queued work to any available location.
-
-| Setting | Per host | Shared by compatible hosts |
-| --- | --- | --- |
-| `CI_FLEET_INSTANCE` | Unique | No |
-| `CI_FLEET_SCALE_SET_NAME` | Unique | No |
-| `CI_FLEET_LABELS` | No | Yes |
-| `CI_FLEET_RUNNER_GROUP` | No | Yes |
-| Capacity and resource limits | Usually | No |
-| GitHub organization | No | Yes |
-| Repository allowlist | Never stored here | GitHub runner-group policy |
-
-Example:
-
-```dotenv
-# Home
-CI_FLEET_INSTANCE=home-ci-01
-CI_FLEET_SCALE_SET_NAME=docker-ci-home-ci-01
-CI_FLEET_LABELS=docker-ci
-CI_FLEET_RUNNER_GROUP=trusted-private-ci
-
-# Remote building
-CI_FLEET_INSTANCE=warehouse-ci-01
-CI_FLEET_SCALE_SET_NAME=docker-ci-warehouse-ci-01
-CI_FLEET_LABELS=docker-ci
-CI_FLEET_RUNNER_GROUP=trusted-private-ci
-
-# VPS
-CI_FLEET_INSTANCE=vps-ci-01
-CI_FLEET_SCALE_SET_NAME=docker-ci-vps-ci-01
-CI_FLEET_LABELS=docker-ci
-CI_FLEET_RUNNER_GROUP=trusted-private-ci
-```
+Use a dedicated Docker host. Give each controller a unique instance and
+scale-set name. Share the group and routing label across compatible hosts.
+See the [multi-host configuration](../templates/config-repository/examples/multi-host/fleet.json).
 
 ## 1. Choose the host and failure boundary
 

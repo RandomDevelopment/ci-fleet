@@ -1,10 +1,8 @@
 # Disk-pressure job admission
 
-The controller checks disk headroom before advertising capacity to GitHub,
-acquiring a job offer, and creating a runner. While blocked, it polls with a
-maximum capacity of zero and continues processing job starts, completions,
-and cleanup. It leaves existing runners alone. The configured maximum takes
-effect again after the disk check recovers. See [issue #166](https://github.com/RandomDevelopment/ci-fleet/issues/166).
+If jobs stop arriving, check local disk status before restarting the
+controller. A disk block still allows active jobs to finish.
+See the [admission tests](../controller/disk_admission_test.go).
 
 ## Limits and recovery
 
@@ -58,21 +56,10 @@ and [outbound status reports](STATUS-REPORTING.md) use their existing schemas.
 
 ## Measurement and installation
 
-The existing capacity timer attempts a disk sample every 30 seconds, including
-when the worker has no runners. Capacity history still records active-runner
-samples. The host sampler reads Docker's data root and the backing filesystems
-for the standard runner workspace and Docker proxy upload spool. It supports
-the local `overlay2` driver and the containerd `overlayfs` snapshotter, including
-a snapshotter on a separate filesystem. An unsupported driver, an unexpected
-mount, or a failed inspection yields unknown evidence for affected roles.
-
-The manager prepares a root-owned export. Compose mounts only that directory,
-read-only, into the controller. The export includes the controller identity and
-kernel boot ID to reject evidence from another controller or boot. Controller
-status contains neither the boot ID nor host paths. The controller rejects
-measurements over 75 seconds old or dated in the future. Sample timing depends
-on the host and sampler completion. An in-flight poll or acquisition can race
-a change in headroom.
+The [host sampler](../scripts/disk_admission_sample.py) measures the runner
+workspace, Docker data and upload spool, even on an idle host. Check the
+[admission reader](../controller/disk_admission.go) for freshness and identity
+checks. A change in headroom can race an in-flight acquisition.
 
 Use a manager that supports the disk export before selecting a runtime that
 requires it. Initial health and timer startup can succeed before the first

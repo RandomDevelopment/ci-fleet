@@ -15,18 +15,10 @@ installing either runtime on it.
 
 ## How it works
 
-1. A GitHub runner group limits access to selected private repositories.
-   Workflows request a shared label such as `docker-ci`, so adding a host
-   requires no workflow changes.
-2. A controller with available capacity starts a one-job runner. The runner
-   checks out the project and runs a task from its [test plan](examples/project/scripts/ci/plan.json).
-3. The [project entrypoint](examples/project/scripts/ci/run.sh) removes the
-   resources for that run, task and shard. The controller removes the runner.
-
-The [parallel workflow example](examples/workflows/parallel-ci.yml.example)
-shows how to split a suite into independent jobs. Each ordinary task has a
-five-minute timeout. Budget up to four minutes for tests and leave the rest
-for checkout, container startup and reporting.
+GitHub routes work by [runner group](docs/ADDING-A-PROJECT.md) and label.
+The [controller](docs/CONTROLLER-DESIGN.md) starts a runner for one job.
+See the [parallel workflow](examples/workflows/parallel-ci.yml.example)
+and [project adapter](examples/project/scripts/ci/run.sh) for sharding and cleanup.
 
 ## Operator guides
 

@@ -14,10 +14,5 @@ shard index and total. Run both aggregates and the lint shard locally before
 trying the [manual workflow](../workflows/experimental-smoke.yml.example).
 Use the [cutover checklist](../../docs/COMPLIANCE-CHECKLIST.md) for migration.
 
-## Existing Dockerized projects
-
-Do not rewrite established orchestration merely to match the example. Add the standard `scripts/ci/run.sh` adapter and delegate to the existing tested Docker suite.
-
-## Projects using host runtimes
-
-Move dependency installation, compilation, tests, and smoke validation into `Dockerfile.test`. The shared runner must not need the project's language runtime.
+Keep working Docker orchestration behind the adapter. Move any host runtime
+requirements into the [test image](Dockerfile.test).
