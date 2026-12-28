@@ -23,7 +23,7 @@ establishes which template revision and event identities are approved.
 ## Package and run
 
 The trusted packaging step needs Git and Python 3.11 or newer. The example
-runner uses Bash, GNU coreutils, Docker Engine with BuildKit
+runner uses Bash, GNU coreutils, `setsid` from util-linux, Docker Engine with BuildKit
 and Compose. Run it on an approved
 [disposable worker](../../docs/LOCAL-VALIDATION.md#tools-and-execution-boundary).
 Replace the example paths with your protected checkouts. Keep the package
@@ -55,7 +55,7 @@ complete history. Keep the ordinary job deadline in the calling workflow.
 
 Each run uses a distinct Compose project. The wrapper removes only that
 project's containers, volumes and local images. On cancellation it gives
-the Compose client two seconds to stop before forcing it to exit. Allow
+the Compose process group two seconds to stop before forcing it to exit. Allow
 another 32 seconds for cleanup. A cleanup failure fails a successful check
 and preserves any earlier failure status. A hard kill can
 interrupt cleanup. Use the recorded project name and

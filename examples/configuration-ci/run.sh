@@ -20,7 +20,13 @@ cleanup() {
   local status=$? down=0
   trap - EXIT INT TERM
   if [[ -n "$pid" ]]; then
-    kill "$pid" 2>/dev/null || true
+    if kill -TERM -- "-$pid" 2>/dev/null; then
+      sleep 2
+      kill -KILL -- "-$pid" 2>/dev/null || true
+    else
+      # Cancellation can arrive before setsid creates the group.
+      kill -KILL "$pid" 2>/dev/null || true
+    fi
     wait "$pid" 2>/dev/null || true
   fi
   timeout --kill-after=2s 30s "${compose[@]}" down --remove-orphans --volumes --rmi local || down=$?
@@ -31,8 +37,7 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 run_compose() {
-  # Leave the job deadline to the caller, but cap the wait after TERM.
-  timeout --kill-after=2s 0 "${compose[@]}" "$@" &
+  setsid "${compose[@]}" "$@" &
   pid=$!
   local status=0
   wait "$pid" || status=$?
