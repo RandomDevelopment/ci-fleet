@@ -118,10 +118,19 @@ class BundleTests(unittest.TestCase):
         self.assertEqual(job["user"], "1000:1000")
         self.assertEqual(job["cap_drop"], ["ALL"])
         self.assertEqual(job["security_opt"], ["no-new-privileges:true"])
-        for key in ("cpus", "mem_limit", "pids_limit"):
-            self.assertIn(key, job)
-        self.assertEqual(len(job["volumes"]), 1)
-        self.assertTrue(job["volumes"][0]["read_only"])
+        self.assertEqual(job["cpus"], 1)
+        self.assertEqual(job["mem_limit"], "1g")
+        self.assertEqual(job["pids_limit"], 128)
+        self.assertCountEqual(job["tmpfs"], [
+            "/work:rw,noexec,nosuid,nodev,uid=1000,gid=1000,size=512m",
+            "/tmp:rw,noexec,nosuid,nodev,size=128m",
+        ])
+        mount, = job["volumes"]
+        self.assertEqual(mount["type"], "bind")
+        self.assertEqual(mount["source"], "${CONFIGURATION_INPUT:?use run.sh}")
+        self.assertEqual(mount["target"], "/input")
+        self.assertTrue(mount["read_only"])
+        self.assertFalse(mount["bind"]["create_host_path"])
 
     def test_compose_cleanup_on_success_and_failure(self):
         result = self.package(base="0" * 40)
@@ -137,7 +146,14 @@ for op in build run down; do
     echo "$COMPOSE_PROJECT_NAME $op" >> "$LOG"
     case "$op" in
       build) exit "$BUILD_STATUS" ;;
-      run) exit "$RUN_STATUS" ;;
+      run)
+        if [[ $RUN_STATUS == cancel ]]; then
+          trap '' TERM
+          kill -TERM "$WRAPPER_PID"
+          sleep 6
+          echo "$COMPOSE_PROJECT_NAME stuck" >> "$LOG"
+        fi
+        exit "$RUN_STATUS" ;;
       down) [[ "$*" == *"--volumes"* ]] && exit "$DOWN_STATUS" ;;
     esac
   fi
@@ -146,12 +162,13 @@ exit 11
 """)
         docker.chmod(0o755)
         seen = set()
-        for build, run, down, expected in ((0, 0, 0, 0), (3, 0, 0, 3), (0, 4, 5, 4), (0, 0, 7, 7)):
+        for build, run, down, expected in ((0, 0, 0, 0), (3, 0, 0, 3), (0, 4, 5, 4), (0, 0, 7, 7),
+                                           (0, "cancel", 5, 143)):
             log.write_text("")
             env = dict(os.environ, PATH=str(self.tmp) + os.pathsep + os.defpath, LOG=str(log),
                        BUILD_STATUS=str(build), RUN_STATUS=str(run), DOWN_STATUS=str(down))
-            result = subprocess.run([str(RUNNER / "run.sh"), str(self.output)], cwd=self.repo, env=env,
-                                    capture_output=True, text=True, timeout=15)
+            command = ["bash", "-c", 'export WRAPPER_PID=$$; exec "$@"', "bash", RUNNER / "run.sh", self.output]
+            result = subprocess.run(command, cwd=self.repo, env=env, capture_output=True, text=True, timeout=15)
             self.assertEqual(result.returncode, expected, result.stderr)
             commands = [line.split() for line in log.read_text().splitlines()]
             self.assertEqual([op for _, op in commands], ["build", "down"] if build else ["build", "run", "down"])

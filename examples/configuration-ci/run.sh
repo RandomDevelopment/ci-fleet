@@ -23,7 +23,7 @@ cleanup() {
     kill "$pid" 2>/dev/null || true
     wait "$pid" 2>/dev/null || true
   fi
-  "${compose[@]}" down --remove-orphans --volumes --rmi local || down=$?
+  timeout --kill-after=2s 30s "${compose[@]}" down --remove-orphans --volumes --rmi local || down=$?
   if (( status == 0 )); then status=$down; fi
   exit "$status"
 }
@@ -31,7 +31,8 @@ trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
 run_compose() {
-  "${compose[@]}" "$@" &
+  # Leave the job deadline to the caller, but cap the wait after TERM.
+  timeout --kill-after=2s 0 "${compose[@]}" "$@" &
   pid=$!
   local status=0
   wait "$pid" || status=$?

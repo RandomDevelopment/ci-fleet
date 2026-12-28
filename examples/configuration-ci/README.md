@@ -1,8 +1,9 @@
 # Check a configuration commit in isolation
 
-Use this optional example to test a private configuration with a reviewed
-public template checker. Keep existing checks, private rules and release
-gates in place. This example has no deployment or signing authority.
+Use this optional example for a configuration that retains the v1.0.0
+template release record and compatibility file. Keep existing checks,
+private rules and release gates in place. This example has no deployment
+or signing authority.
 
 ## Select the inputs
 
@@ -22,7 +23,9 @@ establishes which template revision and event identities are approved.
 ## Package and run
 
 The trusted packaging step needs Git and Python 3.11 or newer. The example
-runner uses Bash, standard Linux utilities, Docker Engine and Compose.
+runner uses Bash, GNU coreutils, Docker Engine with BuildKit
+and Compose. Run it on an approved
+[disposable worker](../../docs/LOCAL-VALIDATION.md#tools-and-execution-boundary).
 Replace the example paths with your protected checkouts. Keep the package
 outside any Git repository, on the machine that owns the Docker daemon.
 
@@ -51,8 +54,10 @@ clone and runs only the pinned checker. Size the temporary storage for the
 complete history. Keep the ordinary job deadline in the calling workflow.
 
 Each run uses a distinct Compose project. The wrapper removes only that
-project's containers, volumes and local images. A cleanup failure fails a
-successful check and preserves any earlier failure status. A hard kill can
+project's containers, volumes and local images. On cancellation it gives
+the Compose client two seconds to stop before forcing it to exit. Allow
+another 32 seconds for cleanup. A cleanup failure fails a successful check
+and preserves any earlier failure status. A hard kill can
 interrupt cleanup. Use the recorded project name and
 [ownership labels](../../docs/HOST-MAINTENANCE.md#workload-leftovers-and-activation-proof)
 to investigate before removing leftovers.
