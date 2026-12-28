@@ -249,9 +249,11 @@ For the checks in each profile, see the [stage plan](../scripts/local_validate.p
 [engine checks](../scripts/validate.sh) and [template checks](../scripts/validate-template.sh)
 at the pinned policy revision.
 
-Keep the retired workflow disabled. Before publishing a runner change, set
-and verify `CI_FLEET_VALIDATION_RUNNER` for the approved disposable worker.
-The [hosted workflow](../.github/workflows/build.yml) can start immediately.
+Keep the retired workflow disabled. The [hosted workflow](../.github/workflows/build.yml)
+can start immediately and defaults to `ubuntu-latest`. Before publishing
+a runner change, set and verify `CI_FLEET_VALIDATION_RUNNER` with a unique
+label for the approved disposable worker. Run only reviewed source on a
+self-hosted worker. Pause validation if no approved worker is available.
 Check the workflow ID, revision, base and actual job assignment. Reject old
 queued work. Use one-job runners and remove registrations afterward.
 See the [budget decision](DESIGN-DECISIONS.md#engine-integration-validation-budget).

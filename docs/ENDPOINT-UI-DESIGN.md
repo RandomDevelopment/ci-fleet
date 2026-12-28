@@ -9,7 +9,9 @@ actions and raw logs outside this service.
 ## Access on port 80
 
 Provision an independent HTTPS gateway before enabling the loopback
-[listener](../host/systemd/ci-fleet-observer.socket). Authorize only
+[listener](../host/systemd/ci-fleet-observer.socket). Run the gateway
+on the observer host or use a separately approved encrypted connection
+that terminates there. Leave any existing listener in place. Authorize only
 operators who may read all endpoint metadata. Keep browser sessions and
 access logs at the gateway. Follow the [credential procedure](SECRETS.md#endpoint-observer-access).
 Never put credentials in URLs, logs or browser responses. Bootstrap's
