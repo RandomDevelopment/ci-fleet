@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set +x
 set -Eeuo pipefail
+export PYTHONDONTWRITEBYTECODE=1
 umask 077
 
 usage() {

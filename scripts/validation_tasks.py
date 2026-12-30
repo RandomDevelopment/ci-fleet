@@ -65,6 +65,7 @@ TASKS = [
     ('quickstart', ['python3', 'scripts/test_quickstart.py'], False),
     ('github-bootstrap', ['scripts/test-bootstrap-github.sh'], True),
     ('bootstrap-syntax', ['scripts/test-bootstrap-syntax.sh'], False),
+    ('bytecode-guards', ['python3', 'scripts/test_bytecode_guards.py'], False),
     ('commit-policy', ['python3', 'scripts/test_validate_commits.py'], False),
     ('workflow-policy', ['python3', 'scripts/test_workflow_tag_validation.py'], False),
     ('status-schema', ['python3', '-m', 'json.tool', 'schemas/status-report-v1.json'], False),
