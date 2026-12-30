@@ -31,6 +31,7 @@ group restricted to selected private repositories.
 | Set up a controller identity | [GitHub App setup](docs/GITHUB-APP-SETUP.md) |
 | Connect a repository to an existing fleet | [Add a project](docs/ADDING-A-PROJECT.md) and [project CI standard](docs/PROJECT-STANDARD.md) |
 | Add capacity at another location | [Add a host](docs/ADDING-A-HOST.md) |
+| Inspect runner activity, recent jobs and health | [Worker web UI](docs/WORKER-VIEWS.md) and [fleet overview](docs/FLEET-OVERVIEW.md) |
 | Upgrade or roll back a controller | [Identify your installed baseline](https://github.com/RandomDevelopment/ci-fleet-config-template/blob/main/docs/UPDATING.md#start-from-your-baseline) and [follow the controller procedure](docs/DESIRED-STATE.md#check-upgrade-roll-back-and-remove) |
 | Run a test environment on a dedicated host | [Tester host](docs/TESTER-HOST.md) |
 | Verify an authorized staging deployment and rollback | [First staging deployment](docs/STAGING-QUICKSTART.md) |
