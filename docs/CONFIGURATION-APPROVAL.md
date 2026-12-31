@@ -48,6 +48,13 @@ reject older formal-only engines before mutation or rollback restoration. Verify
 compatible checkpoints and last-known-good recovery before activating the opt-in.
 Remove the field before a separately authorized downgrade to a formal-only engine.
 
+The verifier accepts the shorter integration help text only on a version 1
+receipt. A later collapsed activity summary must show a completed review
+and include matching version 1 state with no findings or security review.
+Both the receipt and the summary must resolve to the current PR head.
+A summary alone cannot approve. Older verifiers may reject these formats
+even when they advertise `configuration_codex_reviews`.
+
 If the [verifier](../scripts/verify_config_approval.py) cannot establish
 a current independent decision, keep the running controller and recovery
 baseline. Obtain a fresh qualifying review. Never copy a bot receipt.
