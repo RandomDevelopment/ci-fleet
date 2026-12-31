@@ -198,7 +198,7 @@ def overview_page(inventory, grace, reports, now, notice):
   a {{color: #1f426d; background: white; padding: .45rem .9rem; border: 1px solid #acb9ca;
       border-radius: .35rem; font-weight: 600}}
   .context {{margin: 1rem 0; max-width: 70ch}}
-  .notice {{padding: .75rem 1rem; background: white; border-left: .25rem solid #53677f}}
+  .notice {{padding: .75rem 1rem; background: white}}
   .grid {{display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%, 29rem),1fr));
           align-items: start; gap: 1rem}}
   article {{background: white; border: 1px solid #d8dfe8; border-radius: .55rem; overflow-wrap: anywhere}}
