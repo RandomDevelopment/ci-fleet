@@ -15,7 +15,7 @@ Use this index to find ci-fleet concepts, requirements, examples, and step-by-st
 | Understand the whole system | [Architecture](ARCHITECTURE.md) |
 | Understand how ephemeral runners are created | [Runner controller design](CONTROLLER-DESIGN.md) |
 | Decide whether it fits my infrastructure | [Architecture](ARCHITECTURE.md) and the root [README](../README.md) |
-| Try the experimental implementation safely | [Live pilot runbook](LIVE-PILOT.md) |
+| Run an isolated one-job pilot | [Live pilot runbook](LIVE-PILOT.md) |
 | Add another Docker host, VM, computer, or VPS | [Adding a host](ADDING-A-HOST.md) |
 | Install an isolated deployed-application test host | [Test-environment host](TESTER-HOST.md) |
 | Manage controller configuration from Git | [Git-authored controller desired state](DESIRED-STATE.md) |
@@ -33,7 +33,7 @@ Use this index to find ci-fleet concepts, requirements, examples, and step-by-st
 | Review accepted implementation scope | [Design decisions](DESIGN-DECISIONS.md) |
 | Run private CI or deployment for a public project | [Public projects, private delivery, and private configuration](PUBLIC-PRIVATE-CONFIGURATION.md) |
 | Prepare a commit or pull request | [Contributing to ci-fleet](CONTRIBUTING.md) |
-| Review current priorities | [Roadmap](ROADMAP.md) |
+| Check verified milestones and open work | [Roadmap](ROADMAP.md) |
 
 The public configuration template has its own [first-install README](https://github.com/RandomDevelopment/ci-fleet-config-template#install-your-first-ci-controller) and versioned upgrade guide. See the [template navigation update](https://github.com/RandomDevelopment/ci-fleet-config-template/pull/56).
 

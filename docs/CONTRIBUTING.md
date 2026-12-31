@@ -26,6 +26,17 @@ Review changes to the [fleet schema](../templates/config-repository/fleet.schema
 [installer CLI](../scripts/install-worker-controller.sh), [systemd commands](../host/systemd/ci-fleet-reconcile.service)
 and [task matrix](../.github/actions/plan/plan.py) for compatibility.
 
+## Project status
+
+If a PR changes what operators can use or completes a milestone, update
+the [roadmap](ROADMAP.md) in that PR. Link public evidence and say what it
+proves. For pending work, link a tracking issue and state what closes it.
+Reviewers should check those claims against the implementation and the
+recorded results. Keep private adoption evidence in the adopting repository.
+
+Use the README for supported uses and limits. Link to the roadmap for
+progress instead of repeating milestones or phase labels.
+
 ## Configuration template follow-up
 
 For each rollout, assess schema, desired state, initializer, validation,
@@ -65,9 +76,9 @@ Tag-push validation detects violations after publication; it does not prevent
 an authorized writer from creating a tag. Review workflow changes along with
 other PR code. Ordinary CI remains read-only.
 
-Do not tag a release to force a version number. This repository is pre-1.0;
-avoid `1.0.0` until the controlled migration and compliance checklist
-(`docs/COMPLIANCE-CHECKLIST.md`) are complete.
+Do not tag a release to force a version number. This repository is pre-1.0.
+Avoid `1.0.0` until reviewers accept the [initial CI migrations](ROADMAP.md#initial-ci-migrations)
+and both projects complete the [cutover checklist](COMPLIANCE-CHECKLIST.md).
 
 ## Validation
 

@@ -17,6 +17,7 @@ project for each item. Passing the fleet's example tests alone is insufficient.
 
 ## Access
 
+- [ ] Verify that runners and jobs receive no [controller credentials](SECRETS.md#controller-credentials).
 - [ ] Verify effective permissions and runner access on untrusted revisions.
       Check that inputs cannot select privileged groups. Inspect named test
       secrets for leaks in logs, artifacts, caches and images. Forks get no secrets.
@@ -28,7 +29,7 @@ project for each item. Passing the fleet's example tests alone is insufficient.
 - [ ] Run the [manual check](../examples/workflows/experimental-smoke.yml.example)
       in the authorized project. [Compare both runs](MIGRATING-EXISTING-CI.md#step-7-parallel-validation) on identical commits.
       Resolve differences in results and artifacts.
-- [ ] Record test-minutes, wall time, shard durations and resource use.
+- [ ] Record test-minutes, wall time, shard durations, disk usage and other resource use.
       Verify the five-minute ceiling under realistic load.
 - [ ] Test rollback and retain the previous runners through the observation period.
 
