@@ -6,10 +6,30 @@ The [endpoint UI design](ENDPOINT-UI-DESIGN.md) defines the access and
 isolation boundary. The managed worker installer can enable the packaged
 observer after capability rollout and gateway preparation.
 
+## Open a worker
+
+Open the worker's approved HTTPS gateway at `/`. The controller ID below
+the page title identifies the worker. Each observer shows one worker. Use
+the [fleet overview](FLEET-OVERVIEW.md) to compare signed reports from
+multiple workers. If the worker has no gateway or observer, follow the
+[setup procedure](#enable-and-check-the-observer).
+
+With JavaScript enabled, the page normally refreshes every 15 seconds.
+It waits while the tab is hidden or focus is inside the observations.
+Choose **Pause refresh** to keep the current page in place while you
+read a report. **Refresh now** fetches the latest observations even while
+paused. Choose **Resume refresh** or navigate to a new page to restore
+automatic refresh. Without JavaScript, reload the page to update it.
+
 ## What the views show
 
-- **Overview.** Applied lifecycle and policy, busy and current runners,
-  configured and reviewed limits, reported problems, and observation times.
+- **Overview.** The meter shows the share of current runners that are busy.
+  It appears only with fresh counts and at least one current runner.
+  The health summary counts passed checks and lists warnings and failures.
+  The **Recent jobs** table lists up to five records by last observation
+  time for the installed scale set. Open Jobs for more records and gaps.
+  The policy and measurement sections show lifecycle, configured and
+  reviewed limits, and observation times.
   The effective configuration can record an intentional drain or disablement.
   Snapshot v1 has no live admission decision or gate reason for maintenance,
   disk, network reserve, authentication, or inspection. Check results and
@@ -189,8 +209,10 @@ bypass host permissions.
 
 ## Verification
 
-Run `python3 scripts/test_endpoint_ui.py` for protected temporary export
-and HTTP integration tests. The `endpoint-ui` group in
+Run `python3 scripts/test_endpoint_ui.py` on a disposable, isolated host
+for protected temporary export and HTTP integration tests. Run
+`node tests/worker_refresh.mjs` to check the refresh controls and retry
+timing. The `endpoint-ui` group in
 [local validation](LOCAL-VALIDATION.md) records test durations and output.
 The controller installer fixture covers enabled and disabled lifecycle,
 retry, rollback, and removal. Live gateway and outage acceptance and
