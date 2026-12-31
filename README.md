@@ -40,7 +40,7 @@ prerequisites and stop conditions.
 
 ## Project status
 
-Managed workers run read-only CI for trusted private repositories.
+Use managed workers for read-only CI in [trusted private repositories](docs/ADDING-A-PROJECT.md#1-confirm-the-trust-boundary).
 [Reviewed schema-v3 configuration](docs/DESIRED-STATE.md) selects the engine
 revision, routing and capacity. The [roadmap](docs/ROADMAP.md) records what
 has been verified and which checks remain open.

@@ -2,16 +2,17 @@
 
 ## Initial CI migrations
 
-Both original projects switched automatic validation to ci-fleet. The
-2026-12-31 review confirmed the routing on both default branches. The
-fleet planner accepted both projects' Fast and Full task plans.
+**Cutover review remains open.** The [2026-12-31 audit](https://github.com/RandomDevelopment/ci-fleet/issues/279)
+found automatic fleet validation on both original projects' default branches.
+The fleet planner accepted their Fast and Full task plans. The audit could
+not confirm that both previous CI paths remain available for rollback.
+Without a working fallback, a fleet outage could block validation.
 
-[Issue #279](https://github.com/RandomDevelopment/ci-fleet/issues/279) tracks
-the remaining review. Job budgets, separation of privileged work and
-tested CI rollback still need evidence before sign-off. Close the issue
-when reviewers accept both projects' [cutover checklists](COMPLIANCE-CHECKLIST.md),
-including the parallel results on matching commits. Record the decision
-here and keep the detailed evidence in each adopting repository.
+Reviewers need the full [cutover checklist](COMPLIANCE-CHECKLIST.md) for
+each project. This includes parallel results on matching commits, job
+budgets, isolation of privileged work, cleanup and a successful CI rollback
+test. Keep the evidence in each adopting repository. Merge the acceptance
+decision into this roadmap before closing #279.
 
 ## Verified milestones
 
@@ -33,6 +34,14 @@ here and keep the detailed evidence in each adopting repository.
 - Get separate approval for each [new host](ADDING-A-HOST.md) or
   [capacity increase](CAPACITY-PROMOTION.md). Verify isolation, resource
   limits, cleanup, draining and recovery on the target host.
+
+## Distributed capacity
+
+The single-controller test did not establish equivalent operation on a
+second host. [Issue #280](https://github.com/RandomDevelopment/ci-fleet/issues/280)
+tracks verification of demand-based scaling, rolling updates and failure
+recovery on two independently provisioned workers. Record the outcome
+here once operators verify deployment, draining and recovery on both.
 
 ## Separate decisions
 

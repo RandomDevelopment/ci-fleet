@@ -29,10 +29,14 @@ and [task matrix](../.github/actions/plan/plan.py) for compatibility.
 ## Project status
 
 If a PR changes what operators can use or completes a milestone, update
-the [roadmap](ROADMAP.md) in that PR. Link public evidence and say what it
-proves. For pending work, link a tracking issue and state what closes it.
-Reviewers should check those claims against the implementation and the
-recorded results. Keep private adoption evidence in the adopting repository.
+the [roadmap](ROADMAP.md) in that PR. For a decision outside a PR, including
+a reopened review, submit a roadmap update. Merge the update before closing
+the tracking issue.
+
+Link the evidence and say what it proves. For a private review, link a public
+summary and keep the details in the adopting repository. For pending work,
+link a tracking issue and state what closes it. Reviewers should check those
+claims against the implementation and recorded results.
 
 Use the README for supported uses and limits. Link to the roadmap for
 progress instead of repeating milestones or phase labels.
@@ -77,8 +81,9 @@ an authorized writer from creating a tag. Review workflow changes along with
 other PR code. Ordinary CI remains read-only.
 
 Do not tag a release to force a version number. This repository is pre-1.0.
-Avoid `1.0.0` until reviewers accept the [initial CI migrations](ROADMAP.md#initial-ci-migrations)
-and both projects complete the [cutover checklist](COMPLIANCE-CHECKLIST.md).
+Before the first stable release at `1.0.0` or above, confirm the roadmap
+records reviewer acceptance of the [initial CI migrations](ROADMAP.md#initial-ci-migrations)
+and both projects' completed [cutover checklists](COMPLIANCE-CHECKLIST.md).
 
 ## Validation
 

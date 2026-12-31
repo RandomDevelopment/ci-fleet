@@ -22,7 +22,7 @@ Use this index to find ci-fleet concepts, requirements, examples, and step-by-st
 | Create the controller GitHub App identity | [GitHub App setup](GITHUB-APP-SETUP.md) |
 | Add a private project to the shared runner pool | [Adding a project](ADDING-A-PROJECT.md) |
 | Convert an existing GitHub Actions workflow | [Migrating existing CI](MIGRATING-EXISTING-CI.md) |
-| Make a project compliant | [Project CI standard](PROJECT-STANDARD.md) and [compliance checklist](COMPLIANCE-CHECKLIST.md) |
+| Make a project compliant | [Project CI standard](PROJECT-STANDARD.md) and [cutover checklist](COMPLIANCE-CHECKLIST.md) |
 | Split tests across parallel workers | [Project CI standard](PROJECT-STANDARD.md) and the [parallel workflow example](../examples/workflows/parallel-ci.yml.example) |
 | Configure automatic updates and cleanup | [Host maintenance](HOST-MAINTENANCE.md) and [reproducible managed images](MANAGED-IMAGES.md) |
 | Install or operate a dedicated deployment host | [Deployer host installation](DEPLOYER-HOST.md) |
@@ -55,7 +55,7 @@ These pages are normative for compatible projects and hosts:
 
 - [Project CI standard](PROJECT-STANDARD.md)
 - [Migration procedure](MIGRATING-EXISTING-CI.md)
-- [Compliance checklist](COMPLIANCE-CHECKLIST.md)
+- [Project cutover checklist](COMPLIANCE-CHECKLIST.md)
 - [Host maintenance standard](HOST-MAINTENANCE.md)
 - [Fleet health monitoring](HEALTH-MONITORING.md)
 - [Authenticated controller status reporting](STATUS-REPORTING.md)

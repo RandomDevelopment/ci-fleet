@@ -117,34 +117,43 @@ for text in app_safety_contract:
 assert "LOCAL_PEMS=" not in raw_app_setup
 assert "declare -a" not in raw_app_setup
 
+
+def check_guide_links(index, guides):
+    # Consume fences, comments and code spans in source order so their delimiters cannot overlap.
+    prose = re.sub(
+        r"""
+        ^[ ]{0,3}(?P<fence>(?P<marker>`|~)(?P=marker){2,})[^\n]*\n
+            .*?(?:^[ ]{0,3}(?P=fence)(?P=marker)*[ \t]*$|\Z)
+        | ^(?:[ ]{4}|[ ]{0,3}\t)[^\n]*
+        | <!--.*?(?:-->|\Z)
+        | (?<!`)(?P<ticks>`+)(?!`)
+            (?:(?!\n(?:[ \t]*\n|[ ]{0,3}(?:[-+*]|\d+[.)])[ \t])).)*?
+            (?<!`)(?P=ticks)(?!`)
+        """,
+        " ",
+        index.read_text(encoding="utf-8"),
+        flags=re.DOTALL | re.MULTILINE | re.VERBOSE,
+    )
+    linked = set()
+    for line in prose.splitlines():
+        for match in LINK.finditer(line):
+            brackets = (match.start(), match.start(1) - 2)
+            if any(re.search(r"(?<!\\)\\(?:\\\\)*$", line[:bracket]) for bracket in brackets):
+                continue
+            target = urlsplit(destination(match.group(1)))
+            if not target.scheme and not target.netloc:
+                linked.add((index.parent / unquote(target.path)).resolve())
+
+    missing = sorted(path.name for path in guides - linked)
+    assert not missing, f"{index.relative_to(root)} is missing links to: {', '.join(missing)}"
+
+
 index = root / "docs/README.md"
 tracked = subprocess.check_output(["git", "ls-files", "-z", "--", ":(glob)docs/*.md"], cwd=root)
 guides = {root / path.decode() for path in tracked.split(b"\0") if path} - {index}
-# Consume fences, comments and code spans in source order so their delimiters cannot overlap.
-prose = re.sub(
-    r"""
-    ^[ ]{0,3}(?P<fence>(?P<marker>`|~)(?P=marker){2,})[^\n]*\n
-        .*?(?:^[ ]{0,3}(?P=fence)(?P=marker)*[ \t]*$|\Z)
-    | ^(?:[ ]{4}|[ ]{0,3}\t)[^\n]*
-    | <!--.*?(?:-->|\Z)
-    | (?<!`)(?P<ticks>`+)(?!`)
-        (?:(?!\n(?:[ \t]*\n|[ ]{0,3}(?:[-+*]|\d+[.)])[ \t])).)*?
-        (?<!`)(?P=ticks)(?!`)
-    """,
-    " ",
-    index.read_text(encoding="utf-8"),
-    flags=re.DOTALL | re.MULTILINE | re.VERBOSE,
-)
-linked = set()
-for line in prose.splitlines():
-    for match in LINK.finditer(line):
-        brackets = (match.start(), match.start(1) - 2)
-        if any(re.search(r"(?<!\\)\\(?:\\\\)*$", line[:bracket]) for bracket in brackets):
-            continue
-        target = urlsplit(destination(match.group(1)))
-        if not target.scheme and not target.netloc:
-            linked.add((index.parent / unquote(target.path)).resolve())
+check_guide_links(index, guides)
 
-missing = sorted(path.name for path in guides - linked)
-assert not missing, f"docs/README.md is missing links to: {', '.join(missing)}"
+readme = root / "README.md"
+assert "project-status" in anchors(readme), "preserve the public #project-status link"
+check_guide_links(readme, {root / "docs/ROADMAP.md", root / "docs/COMPLIANCE-CHECKLIST.md"})
 print("quickstart_contract=PASS")
