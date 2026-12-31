@@ -474,6 +474,57 @@ class CodexApprovalTests(unittest.TestCase):
                     " What shall we delve into next?", sentence)
                 self.check()
 
+    def short_receipt(self):
+        short = CODEX_HELP_FIXTURE.split("Codex can also answer")[0] + "\n</details>"
+        return ("<!-- codex-review-receipt:v1 -->\n\nCodex Review: Didn't find any major issues. :tada:\n\n"
+                f"**Reviewed commit:** `{HEAD[:10]}`\n\n{short}")
+
+    def test_short_help_requires_a_versioned_clean_receipt(self):
+        body = self.short_receipt()
+        self.comment["body"] = body
+        self.check()
+        for changed in (body.split("\n\n", 1)[1],
+                        body.replace("otherwise it will react with 👍.", "review failed."),
+                        body.replace("</details>", "Additional finding</details>")):
+            with self.subTest(body=changed), self.assertRaises(Rejected):
+                self.comment["body"] = changed
+                self.check()
+
+    def test_collapsed_summary_requires_clean_state_and_a_separate_receipt(self):
+        state = {"code_review": {"commit_sha": HEAD, "status": "completed", "has_any_findings": False,
+                                 "has_unresolved_findings": False},
+                 "security_review": {"commit_sha": None, "status": None, "has_any_findings": None,
+                                     "has_unresolved_findings": None}}
+        marker = '<!-- codex-review-state:v1 ' + json.dumps(state) + ' -->'
+        body = (
+            '<!-- codex-pull-request-review-summary -->\n' + marker + '\n\n'
+            '<details>\n<summary><strong>Codex Review Summary</strong>: ✅ Completed</summary>\n\n'
+            'This comment shows the latest Codex review activity on this pull request.\n\n'
+            '| Review | Status | Commit | Review trigger |\n| --- | --- | --- | --- |\n'
+            '| 📝 **Code Review** | ✅ **Completed** <relative-time datetime="2026-01-01T00:01:01.123456Z">'
+            f'2026-01-01T00:01:01.123456Z</relative-time> | `{HEAD[:7]}` | Manual request |\n\n'
+            + CODEX_SUMMARY_HELP_FIXTURE + '\n\n</details>')
+        summary = dict(self.comment, databaseId=999, createdAt="2026-01-01T00:00:00Z",
+                       lastEditedAt="2026-01-01T00:01:02Z", body=body)
+        self.pr["comments"]["nodes"].append(summary)
+        self.data[f"{PREFIX}/commits/{HEAD[:7]}"] = {"sha": HEAD}
+        self.check()
+        self.comment["body"] = self.short_receipt()
+        self.check()
+        for changed in (body.replace(marker, ""), body.replace(marker, marker + "\n" + marker),
+                        body.replace('"has_any_findings": false', '"has_any_findings": true'),
+                        body.replace('"status": null', '"status": "running"'),
+                        body.replace(HEAD, "4" * 40), body.replace("Completed</summary>", "Failed</summary>"),
+                        body.replace("**Completed**", "**Running**"), body.replace("00:01:01", "00:00:59"),
+                        body.replace("</summary>", "</summary> Warning"), body.removesuffix("</details>")):
+            with self.subTest(body=changed), self.assertRaises(Rejected):
+                summary["body"] = changed
+                self.check()
+        summary["body"] = body
+        self.pr["comments"]["nodes"] = [summary]
+        with self.assertRaises(Rejected):
+            self.check()
+
     def test_completed_activity_refresh_does_not_replace_clean_decision(self):
         summary = dict(self.comment, databaseId=999, createdAt="2026-01-01T00:00:00Z",
                        lastEditedAt="2026-01-01T00:01:02Z", body=(

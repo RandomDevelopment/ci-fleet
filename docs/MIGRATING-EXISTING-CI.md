@@ -23,9 +23,11 @@ The original workflow remains authoritative during this step.
 
 Verify organization runner administration and runner-group access, including fork
 workflow access to secrets and write tokens. Before migration, verify each host's
-security updates, firewall and network policy, recovery procedure, draining,
-monitoring and disk-pressure response through [host enrollment](ADDING-A-HOST.md)
-and [host maintenance](HOST-MAINTENANCE.md).
+security updates, firewall and network policy, [draining and monitoring](HOST-MAINTENANCE.md)
+and [disk admission and recovery limits](DISK-ADMISSION.md#limits-and-recovery).
+Verify the [recovery plan](ADDING-A-HOST.md#3-record-recovery-and-network-readiness),
+including a backup for a recoverable host or a rebuild procedure for a
+disposable one.
 
 ## Step 2: Classify every job
 
@@ -71,13 +73,18 @@ Keep the old path until you can explain every difference.
 
 ## Step 8: Cut over read-only checks
 
-Only after parallel validation:
+Before changing required checks, get approval for the target repository.
+Reviewers must accept the parallel results, the completed
+[cutover checklist](COMPLIANCE-CHECKLIST.md), the rollback test and the
+cutover plan.
 
-1. add the shared workflow as a required check;
-2. observe successful runs;
-3. remove the old check from required status;
-4. preserve the old workflow and runner temporarily for rollback;
-5. retire project-specific validation runners after the observation period.
+1. Add the shared workflow as a required check alongside the existing one.
+2. Keep both checks required until reviewers accept the successful runs
+   and approve cutover. Then remove the old check from required status.
+3. Keep the old workflow and runner available for rollback throughout the
+   observation period.
+4. After that period, get separate approval before retiring project-specific
+   validation runners.
 
 ## Step 9: Migrate privileged jobs separately
 

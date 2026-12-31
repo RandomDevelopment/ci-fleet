@@ -1,85 +1,63 @@
 # Roadmap
 
-Current phase: controlled migration. The isolated one-job pilot passed on 2026-07-15, and reviewed schema-v3 desired state is accepted for managed ordinary-CI controller lifecycle on isolated fleet hosts. [Accepted design decisions](DESIGN-DECISIONS.md) define the authorized scope and remaining gates. This roadmap does not establish current host state or completion of downstream migrations.
+## Initial CI migrations
 
-## Phase 0: Discovery
+**Cutover review remains open.** The [2026-12-31 audit](https://github.com/RandomDevelopment/ci-fleet/issues/279)
+found automatic fleet validation on both original projects' default branches.
+The fleet planner expanded the Fast and Full groups in both projects'
+plan files. The audit could not confirm that both previous CI paths
+remain available for rollback. Without a working fallback, a fleet outage
+could block validation.
 
-Completed: initial read-only audit of two existing projects and their runner VMs.
+Reviewers need the full [cutover checklist](COMPLIANCE-CHECKLIST.md) for
+each project. This includes parallel results on matching commits, job
+budgets, separate routing and credentials for privileged work, cleanup and
+a successful CI rollback test. Keep the evidence in each adopting repository.
+Merge the acceptance decision into this roadmap before closing #279.
 
-Before each migration, verify:
+## Verified milestones
 
-- selected-repository runner-group authorization;
-- remaining host update and firewall checks;
-- monitoring and backup checks;
-- privileged workflow separation decisions.
+- On 2026-07-15, the [isolated pilot](https://github.com/RandomDevelopment/ci-fleet/issues/7#issuecomment-4985471318)
+  ran one read-only job. The controller destroyed the runner, left no job
+  resources behind and kept existing project runners in place.
+- On 2026-07-22, the [controller design decision](DESIGN-DECISIONS.md#managed-controller-desired-state-after-the-isolated-proof)
+  established reviewed schema-v3 configuration for managing isolated CI workers.
+- On 2026-07-29, operators [confirmed six concurrent runners and scale-down to zero](https://github.com/RandomDevelopment/ci-fleet/issues/30#issuecomment-5120355319).
+  They also verified [automatic reconciliation, rollback and recovery after a restart](https://github.com/RandomDevelopment/ci-fleet/issues/53#issuecomment-5120354767).
+  Each host still needs its own capacity assessment.
 
-Exit condition: migration constraints are understood without changing working CI.
+## Adopting the fleet
 
-## Phase 1: Design decisions
+- For each [project migration](MIGRATING-EXISTING-CI.md), check runner access
+  and separate privileged jobs. Keep existing CI until reviewers accept the
+  parallel results, rollback and cutover. Retain the old runners through the
+  observation period. Retirement needs separate approval.
+- Get separate approval for each [new host](ADDING-A-HOST.md) or
+  [capacity increase](CAPACITY-PROMOTION.md). Verify isolation, resource
+  limits, cleanup, draining and recovery on the target host.
 
-Accepted for the isolated pilot and managed ordinary-CI controller lifecycle. Production deployment and privileged delivery remain separately gated.
+## Distributed capacity
 
-- Select the initial controller implementation.
-- Define the runner image boundary.
-- Define the reusable workflow contract.
-- Define runner groups and trust boundaries.
-- Define credential provisioning.
-- Define cleanup and disk-pressure policy.
-- Define unattended update and drain behavior.
-- Define external logging and monitoring requirements.
+The single-controller test did not establish equivalent operation on a
+second host. [Issue #280](https://github.com/RandomDevelopment/ci-fleet/issues/280)
+tracks two independently provisioned workers. Before closing it, record
+how both workers handled deployment, demand-based scaling, draining,
+rolling updates and failure recovery under the approved load.
 
-Exit condition: accepted architecture decisions and a reversible proof-of-concept plan.
+## Separate decisions
 
-## Phase 2: Isolated proof of concept
-
-Completed on 2026-07-15. [Issue #7](https://github.com/RandomDevelopment/ci-fleet/issues/7) records the read-only one-job lifecycle proof, scoped cleanup, zero final job residue, controller health, and preservation of existing project runners.
-
-The recorded proof covered:
-
-- an organization-owned App and selected private runner group;
-- an isolated controller with `MIN=0` and `MAX=1`;
-- one manually dispatched job with `permissions: contents: read`;
-- one-job ephemeral runner lifecycle and scoped cleanup;
-- zero final job residue and controller health;
-- preservation of existing project runners.
-
-Failure, cancellation, timeout, repeated-run cleanup, disk usage, controller credential isolation, and rollback require retained evidence before migration cutover or broader adoption.
-
-## Phase 3: Parallel project validation
-
-Current migration gate, assessed separately for each project through the [migration guide](MIGRATING-EXISTING-CI.md) and [compliance checklist](COMPLIANCE-CHECKLIST.md).
-
-- Add a project-owned test image and thin calling workflow to one existing project.
-- Run old and new CI paths in parallel.
-- Compare results, runtime, resource use, and residual state.
-- Repeat for the second project.
-
-Exit condition: each participating project passes on the new fleet, completes its compliance checklist, and verifies rollback without removing the old path.
-
-## Phase 4: Migration
-
-- Move approved read-only CI to the shared organization runner group.
-- Keep release, deployment, schema-writing, and internal-network jobs separated.
-- Preserve rollback instructions.
-- Retire project-specific runners only after an observation period.
-
-## Phase 5: Distributed capacity
-
-The schema-v3 contract and installer are available for reviewed ordinary-CI adoption. Additional hosts and capacity increases require their own evidence and approval.
-
-- Manage runner pools and controllers through the schema-v3 private desired-state contract.
-- Enroll or adopt hosts with the idempotent worker-controller installer.
-- Add a second independently provisioned Docker host.
-- Verify identical deployment and recovery.
-- Add demand-based scaling.
-- Validate host draining, rolling updates, and failure handling.
-- Increase same-host concurrency only after collision, disk, and cleanup tests pass.
-
-## Tester, deployer, and production readiness
-
-The [tester installer](TESTER-HOST.md#first-test-environment) is available.
-[Prepared-host acceptance](TESTER-HOST.md#external-acceptance-gate) remains open.
-The [deployer](DEPLOYER-HOST.md) supports separately authorized
-[staging deployments](STAGING-QUICKSTART.md). Keep both roles on dedicated
-hosts with separate credentials and rollback procedures. Production deployment
-remains disabled pending migration evidence and separate approval.
+- [Engine and configuration validation](LOCAL-VALIDATION.md#cutover-gates)
+  retain their required checks until reviewers accept coverage and recovery
+  and approve the switch under [#135](https://github.com/RandomDevelopment/ci-fleet/issues/135)
+  and [#114](https://github.com/RandomDevelopment/ci-fleet/issues/114).
+- The [tester installer](TESTER-HOST.md#first-test-environment) is available.
+  [#23](https://github.com/RandomDevelopment/ci-fleet/issues/23) needs
+  [verification on a prepared host](TESTER-HOST.md#external-acceptance-gate).
+- The [deployer](DEPLOYER-HOST.md) supports [authorized staging deployments](STAGING-QUICKSTART.md).
+  [#22](https://github.com/RandomDevelopment/ci-fleet/issues/22) tracks
+  application adoption and operational verification. Tester and deployer
+  roles need dedicated hosts, separate credentials and tested rollback.
+- Production deployment, cleanup and rollback remain disabled.
+  [Production automation](DESIGN-DECISIONS.md#proposed-opt-in-automatic-production-deployment-from-verified-releases)
+  is a proposal under [#222](https://github.com/RandomDevelopment/ci-fleet/issues/222).
+  Production requires migration evidence and separate approval.

@@ -126,6 +126,9 @@ class WorkerObserver:
     def _read(self, path, headers, now, filters, cursor):
         is_jobs = path in {"/jobs", "/api/v1/jobs"}
         try:
+            if path == "/":
+                endpoint, history = self.reader.read_overview(headers, now=now)
+                return 200, HTML, views.page(path, endpoint, now, filters, history=history)
             if is_jobs:
                 history = self.reader.read_job_history(headers, now=now)
                 evidence = jobs_page(history, filters, cursor, self._cursor_key)

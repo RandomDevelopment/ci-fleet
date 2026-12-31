@@ -350,6 +350,31 @@ class WorkerObserverTests(unittest.TestCase):
         with patch.object(http, "MAX_RESPONSE", 1):
             self.assertEqual(self.json("/worker.css"), (503, {"error": "response_too_large"}))
 
+    def test_refresh_controls_stay_outside_observations_during_outages(self):
+        for route in ("/", "/jobs", "/health", "/configuration", "/enrollment"):
+            with self.subTest(route=route):
+                status, _, body = self.request(route)
+                self.assertEqual(status, 200)
+                controls, observations = body.split(b'id="observations"')
+                self.assertIn(b'id="pause-refresh"', controls)
+                self.assertIn(b'id="refresh-now"', controls)
+                self.assertIn(b'data-available="false"', observations)
+
+    def test_overview_meter_uses_only_fresh_runner_counts(self):
+        self.endpoint()
+        body = self.request()[2]
+        meter = re.search(rb"<meter\b[^>]*>", body)
+        self.assertIsNotNone(meter)
+        self.assertIn(b'value="1"', meter[0])
+        self.assertIn(b'max="2"', meter[0])
+        self.assertIn(b'aria-label="Busy runners as a share of current runners"', meter[0])
+        for now in (NOW - 1, NOW + 111):
+            with self.subTest(now=now):
+                self.now = now
+                body = self.request()[2]
+                self.assertIn(b"Busy runners", body)
+                self.assertNotIn(b"<meter", body)
+
     def test_worker_views_use_source_times_and_keep_readiness_states_distinct(self):
         docs = documents()
         docs["rendered"]["CI_FLEET_POOL"] = "validation"
@@ -364,6 +389,7 @@ class WorkerObserverTests(unittest.TestCase):
         self.assertEqual(status, 200)
         for phrase in ("Readiness unknown", "Busy runners", "Configured maximum", time_text(NOW - 10)):
             self.assertIn(phrase.encode(), body)
+        self.assertNotIn(b"<meter", body)
         body = self.request("/health")[2]
         for phrase in ("Last sample while active", time_text(NOW - 130), time_text(NOW - 20), "75.0%"):
             self.assertIn(phrase.encode(), body)
@@ -380,8 +406,13 @@ class WorkerObserverTests(unittest.TestCase):
         body = self.request()[2]
         self.assertIn(b"Controller evidence unavailable", body)
         self.assertIn(b"Last successful observation", body)
+        self.assertNotIn(b"<meter", body)
         self.assertIn(b"Docker daemon", body)
         self.assertIn(b"Critical", body)
+        total = len(previous["sources"]["health"]["data"]["checks"])
+        self.assertIn(f"{total - 1} of {total} checks passed".encode(), body)
+        self.assertIn(b'href="/health">View checks', body)
+        self.assertIn(b'href="/configuration">View configuration', body)
 
         docs["installation"]["controller_state"] = "drained"
         docs["rendered"].update(CI_FLEET_CONTROLLER_STATE="drained", CI_FLEET_MAX_RUNNERS="0")
@@ -393,6 +424,40 @@ class WorkerObserverTests(unittest.TestCase):
         self.assertEqual(self.request("/health")[0], 200)
         self.assertIn(b"Worker snapshot unavailable", self.request("/health")[2])
         self.assertEqual(self.json("/api/v1/capacity"), (503, {"error": "observation_unavailable"}))
+
+    def test_overview_uses_one_snapshot_and_the_five_latest_observations(self):
+        rows = [dict(terminal(str(age)), display_name=f"Build {age}", last_observed_at=NOW - age,
+                     completion_observed_at=NOW - age, finished_at=NOW - 20 + age) for age in range(6)]
+        self.endpoint(jobs_summary=self.history(rows))
+        with patch.object(snapshot, "read_endpoint", wraps=snapshot.read_endpoint) as read:
+            status, _, body = self.request()
+            self.assertEqual(status, 200)
+            read.assert_called_once()
+        self.assertEqual(re.findall(rb"Build (\d)", body), [b"0", b"1", b"2", b"3", b"4"])
+        self.assertIn(b"Current activity coverage unknown", body)
+        self.assertIn(b"Gaps in job history", body)
+        self.assertIn(b'href="/jobs">View all jobs', body)
+        self.assertIn(b"Build 5", self.request("/jobs")[2])
+
+    def test_overview_requires_history_for_the_installed_scale_set(self):
+        self.endpoint()
+        self.assertIn(b"Job history unavailable", self.request()[2])
+        self.endpoint(jobs_summary=self.history([]))
+        self.assertIn(b"No retained job records", self.request()[2])
+
+        summary = self.history([dict(terminal(), display_name="Unrelated build")])
+        previous = self.endpoint(jobs_summary=summary)
+        self.endpoint(errors={"installation": "source_unavailable"}, previous=previous)
+        with patch.object(snapshot, "read_jobs", side_effect=AssertionError):
+            self.assertIn(b"Job history unavailable", self.request()[2])
+        self.endpoint(jobs_summary=summary)
+        _, history = store.read_jobs(self.base, self.gid)
+        self.write("jobs.json", {**history, "scale_set": "another-scale-set"})
+        status, _, body = self.request()
+        self.assertEqual(status, 200)
+        self.assertIn(b"Busy runners", body)
+        self.assertIn(b"Job history unavailable", body)
+        self.assertNotIn(b"Unrelated build", body)
 
     def test_missing_exports_directory_makes_cached_jobs_unavailable(self):
         self.history([terminal()])
@@ -410,12 +475,23 @@ class WorkerObserverTests(unittest.TestCase):
         summary = self.history([running, ended])
         self.endpoint(jobs_summary=summary)
 
-        body = self.request("/jobs")[2]
-        self.assertNotIn(name.encode(), body)
-        self.assertIn(b"&lt;b&gt;Build &amp; verify&lt;/b&gt;", body)
-        self.assertIn(b'https://github.com/example/build/actions/runs/9007199254740993', body)
-        self.assertNotIn(b"/jobs/12345", body)
-        self.assertIn(b"Since locally observed start", body)
+        for path in ("/", "/jobs"):
+            body = self.request(path)[2]
+            self.assertNotIn(name.encode(), body)
+            self.assertIn(b"&lt;b&gt;Build &amp; verify&lt;/b&gt;", body)
+            self.assertIn(b'https://github.com/example/build/actions/runs/9007199254740993', body)
+            self.assertNotIn(b"/jobs/12345", body)
+            self.assertIn(b"Since locally observed start", body)
+
+        for generation, now in ((GEN2, NOW), (GEN, NOW - 1), (GEN, NOW + 121)):
+            with self.subTest(generation=generation, now=now):
+                self.now = now
+                self.endpoint(jobs_summary={**summary, "generation": generation})
+                body = self.request()[2]
+                self.assertIn(b"Current activity unknown", body)
+                self.assertIn(b"Failure", body)
+                self.assertNotIn(b"Since locally observed start", body)
+        self.now = NOW
 
         self.endpoint(jobs_summary={**summary, "pending": True, "gaps": {**summary["gaps"], "event_loss": 3}})
         status, page = self.json("/api/v1/jobs")

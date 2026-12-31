@@ -31,6 +31,7 @@ group restricted to selected private repositories.
 | Set up a controller identity | [GitHub App setup](docs/GITHUB-APP-SETUP.md) |
 | Connect a repository to an existing fleet | [Add a project](docs/ADDING-A-PROJECT.md) and [project CI standard](docs/PROJECT-STANDARD.md) |
 | Add capacity at another location | [Add a host](docs/ADDING-A-HOST.md) |
+| Inspect runner activity, recent jobs and health | [Worker web UI](docs/WORKER-VIEWS.md) and [fleet overview](docs/FLEET-OVERVIEW.md) |
 | Upgrade or roll back a controller | [Identify your installed baseline](https://github.com/RandomDevelopment/ci-fleet-config-template/blob/main/docs/UPDATING.md#start-from-your-baseline) and [follow the controller procedure](docs/DESIRED-STATE.md#check-upgrade-roll-back-and-remove) |
 | Run a test environment on a dedicated host | [Tester host](docs/TESTER-HOST.md) |
 | Verify an authorized staging deployment and rollback | [First staging deployment](docs/STAGING-QUICKSTART.md) |
@@ -40,15 +41,16 @@ prerequisites and stop conditions.
 
 ## Project status
 
-ci-fleet is in **controlled migration**. The [one-job pilot](https://github.com/RandomDevelopment/ci-fleet/issues/7)
-passed on 2026-07-15. Managed CI workers use [reviewed schema-v3 configuration](docs/DESIRED-STATE.md)
-to select the engine revision, routing and capacity.
+Use managed workers for read-only CI in [trusted private repositories](docs/ADDING-A-PROJECT.md#1-confirm-the-trust-boundary).
+[Reviewed schema-v3 configuration](docs/DESIRED-STATE.md) selects the engine
+revision, routing and capacity. The [roadmap](docs/ROADMAP.md) records what
+has been verified and which checks remain open.
 
-Keep existing CI running until both paths pass [parallel validation](docs/MIGRATING-EXISTING-CI.md),
-the project meets the [compliance checklist](docs/COMPLIANCE-CHECKLIST.md)
-and you have tested rollback. Tester and deployer hosts require separate
-authorization and verification. Production deployment is disabled.
-See the [design decisions](docs/DESIGN-DECISIONS.md) and [roadmap](docs/ROADMAP.md).
+When migrating a project, keep existing CI running until reviewers accept
+the [parallel results](docs/MIGRATING-EXISTING-CI.md), the completed
+[cutover checklist](docs/COMPLIANCE-CHECKLIST.md) and the rollback test.
+Tester and deployer hosts need separate authorization and verification.
+Production deployment is disabled.
 
 ## Contributing
 

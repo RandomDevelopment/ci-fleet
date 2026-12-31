@@ -27,8 +27,9 @@ REPOSITORY = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 POLICY_KEYS = {"schema_version", "configuration_repository_id", "branch", "workflow_id", "required_jobs", "reviewer_ids"}
 LOCAL_POLICY_KEYS = {"directory", "public_key", "validator_revision", "suite", "required_checks", "max_age_seconds"}
 LOCAL_EVIDENCE_MAX_BYTES = 1024 * 1024
+CODEX_RECEIPT_MARKER = "<!-- codex-review-receipt:v1 -->"
 CODEX_CLEAN = re.compile(
-    r"\A(?:<!-- codex-review-receipt:v1 -->\n\n)?"
+    rf"\A(?:{CODEX_RECEIPT_MARKER}\n\n)?"
     r"Codex Review: Didn't find any major issues\."
     r"(?: What shall we delve into next\?| Keep it up!| Nice work!| :tada:| :rocket:| Another round soon, please!"
     r"| Chef's kiss\.| Breezy!| Already looking forward to the next diff\.| Delightful!"
@@ -36,20 +37,21 @@ CODEX_CLEAN = re.compile(
     r"\*\*Reviewed commit:\*\* `([0-9a-f]{10,40})`\n"
     r"(?:\n(<details>[\s\S]*</details>\s*))?\Z"
 )
-CODEX_HELP = '''<details> <summary>ℹ️ About Codex in GitHub</summary>
+CODEX_HELP_PREFIX = '''<details> <summary>ℹ️ About Codex in GitHub</summary>
 <br/>
 [Your team has set up Codex to review pull requests in this repo](https://chatgpt.com/codex/cloud/settings/general).
 Reviews are triggered when you
 - Open a pull request for review
 - Mark a draft as ready
 - Comment "@codex review".
-If Codex has suggestions, it will comment; otherwise it will react with 👍.
+If Codex has suggestions, it will comment; otherwise it will react with 👍.'''
+CODEX_SHORT_HELP = CODEX_HELP_PREFIX + '\n</details>'
+CODEX_HELP = CODEX_HELP_PREFIX + '''
 Codex can also answer questions or update the PR. Try commenting "@codex address that feedback".
 </details>'''
 CODEX_SUMMARY_MARKER = "<!-- codex-pull-request-review-summary -->"
-CODEX_SUMMARY_PREFIX = CODEX_SUMMARY_MARKER + '''
-## Codex Review Summary
-This comment shows the latest Codex review activity on this pull request.
+CODEX_COLLAPSED_TITLE = '<details>\n<summary><strong>Codex Review Summary</strong>: ✅ Completed</summary>'
+CODEX_SUMMARY_TABLE = '''This comment shows the latest Codex review activity on this pull request.
 | Review | Status | Commit | Review trigger |
 | --- | --- | --- | --- |
 '''
@@ -316,9 +318,17 @@ def completed_codex_summary(api: GitHub, repository: str, comment: dict[str, Any
     if len(rows) != 3 or rows[:2] != ["| Review | Status | Commit | Review trigger |", "| --- | --- | --- | --- |"]:
         return False
     match = CODEX_COMPLETED_ROW.fullmatch(rows[2])
+    if match is None:
+        return False
+    table = CODEX_SUMMARY_TABLE + match[0] + '\n' + CODEX_SUMMARY_HELP
     body = '\n'.join(line for line in comment["body"].splitlines() if line.strip() not in state_lines)
-    return (match is not None and body.split() == (CODEX_SUMMARY_PREFIX + match[0] + '\n' + CODEX_SUMMARY_HELP).split()
-            and evidence_timestamp(match['time']) >= submitted
+    if body.split() != f"{CODEX_SUMMARY_MARKER}\n## Codex Review Summary\n{table}".split():
+        if not state_lines:
+            return False
+        collapsed = f"{CODEX_SUMMARY_MARKER}\n{state_lines[0]}\n{CODEX_COLLAPSED_TITLE}\n{table}\n</details>"
+        if comment["body"].split() != collapsed.split():
+            return False
+    return (evidence_timestamp(match['time']) >= submitted
             and api.get(f"/repos/{repository}/commits/{match['commit']}").get("sha") == head)
 
 
@@ -354,8 +364,11 @@ def clean_codex_review(api: GitHub, policy: dict[str, Any], repository: str, num
             continue
         if latest_deletion is not None and submitted <= latest_deletion:
             continue
-        if match[2] is not None and match[2].split() != CODEX_HELP.split():
-            continue
+        if match[2] is not None:
+            footer = match[2].split()
+            if footer != CODEX_HELP.split() and not (
+                    response["body"].startswith(CODEX_RECEIPT_MARKER) and footer == CODEX_SHORT_HELP.split()):
+                continue
         if any(comment is not response and comment_time(comment) >= submitted
                and (comment in bot_comments or comment.get("lastEditedAt") is not None
                     or re.search(r"(?i)@codex\s+(?:security\s+)?review\b", comment["body"]))

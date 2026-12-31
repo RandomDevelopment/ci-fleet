@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from heapq import nlargest
 from html import escape
 import json
 from urllib.parse import urlencode
@@ -96,9 +97,12 @@ def source_note(source, now):
     return f'{status} · {label} {time_text(when)} · {age}'
 
 
-def section(title, content, *, note=None):
+def section(title, content, *, note=None, link=None):
     evidence = f'<p class="evidence">{note}</p>' if note else ""
-    return f'<section class="panel"><h2>{title}</h2>{evidence}{content}</section>'
+    heading = f'<h2>{title}</h2>'
+    if link:
+        heading = f'<div class="panel-heading">{heading}<a href="{link[0]}">{link[1]}</a></div>'
+    return f'<section class="panel">{heading}{evidence}{content}</section>'
 
 
 def definitions(rows):
@@ -135,27 +139,51 @@ def admission(snapshot):
         return "Stale evidence", "The last observations cannot establish current admission."
     if snapshot["clock_state"] == "uncertain":
         return "Readiness unknown", "The host clock is uncertain."
-    return "Readiness unknown", "Snapshot v1 carries runner counts and policy. A live admission decision is unavailable."
+    return "Readiness unknown", "Runner counts and policy do not show whether the worker can accept a new job."
 
 
-def overview(snapshot, now):
+def runner_activity(snapshot, now):
+    controller = snapshot["sources"]["controller"]
+    configuration = snapshot["sources"]["configuration"]
+    busy, current = (controller["data"].get(key) for key in ("busy", "current"))
+    maximum = configuration["data"].get("maximum_runners")
+    counts = (f'<dl class="counts"><div><dt>Busy runners</dt><dd>{text(busy)}</dd></div>'
+              f'<div><dt>Current runners</dt><dd>{text(current)}</dd></div>'
+              f'<div><dt>Configured maximum</dt><dd>{text(maximum)}</dd></div></dl>')
+    if snapshot["publisher_freshness"] == controller["freshness"] == "current" and current:
+        counts += (f'<div class="usage"><meter aria-label="Busy runners as a share of current runners" '
+                   f'max="{current}" value="{busy}"></meter><span>{busy / current:.0%} busy</span></div>')
+    counts += (f'<p class="evidence">Counts · {source_note(controller, now)}</p>'
+               f'<p class="evidence">Limit · {source_note(configuration, now)}</p>')
+    return section("Runner activity", counts)
+
+
+def health_summary(health, now):
+    checks = health["data"].get("checks", [])
+    problems = [(HEALTH_LABELS.get(check["id"], words(check["id"])), chip(words(check["status"])))
+                for check in checks if check["status"] != "ok"]
+    status = words(health["data"].get("status"))
+    if checks and health["freshness"] != "current":
+        status = f"Last report · {status}"
+    content = f'<p class="health-result">{status}</p>'
+    if checks:
+        content += f'<p>{len(checks) - len(problems)} of {len(checks)} checks passed in this report.</p>'
+    if problems:
+        content += definitions(problems)
+    if health["freshness"] != "current":
+        content += "<p>Current problems are unknown.</p>"
+    return section("Reported health", content, note=source_note(health, now), link=("/health", "View checks"))
+
+
+def overview(snapshot, now, history=None):
     sources = snapshot["sources"]
-    installation, controller, configuration, health = (
-        sources[name] for name in ("installation", "controller", "configuration", "health"))
-    counts = controller["data"]
+    installation = sources["installation"]
+    counts = sources["controller"]["data"]
     policy = installation["data"]
     status, explanation = admission(snapshot)
     head = (f'<section class="admission"><h2>{status}</h2><p>{explanation}</p></section>'
-            '<div class="counts">')
-    shown_counts = (
-        ("Busy runners", counts.get("busy"), source_note(controller, now)),
-        ("Current runners", counts.get("current"), source_note(controller, now)),
-        ("Configured maximum", configuration["data"].get("maximum_runners"), source_note(configuration, now)),
-    )
-    for label, count, note in shown_counts:
-        head += f'<div class="count"><span>{label}</span><strong>{text(count)}</strong><small>{note}</small></div>'
-    head += "</div>"
-
+            + '<div class="columns summary">' + runner_activity(snapshot, now)
+            + health_summary(sources["health"], now) + '</div>')
     restrictions = labeled_data(policy, (
         ("Installation", "record_state", words), ("Lifecycle", "lifecycle", words),
         ("Applied policy", "policy_state", words), ("Reviewed maximum", "reviewed_maximum", text),
@@ -164,24 +192,14 @@ def overview(snapshot, now):
     restrictions += definitions((("Reported controller maximum", text(counts.get("maximum"))),))
     if counts.get("matches_reviewed_maximum") is False:
         restrictions += "<p>The reported controller maximum differs from the reviewed maximum.</p>"
-    problems = [(HEALTH_LABELS.get(check["id"], words(check["id"])), chip(words(check["status"])))
-                for check in health["data"].get("checks", []) if check["status"] != "ok"]
-    if not problems:
-        problems_html = ("<p>No problems in the latest health report.</p>" if health["freshness"] == "current"
-                         else "<p>Current problems are unknown.</p>")
-    else:
-        problems_html = definitions(problems)
-    if health["data"]:
-        problems_html = f'<p>Reported health {chip(words(health["data"]["status"]))}</p>' + problems_html
-
     latest = definitions((label, source_note(sources[name], now)) for label, name in (
         ("Controller counts", "controller"), ("Health checks", "health"), ("Capacity sample", "capacity"),
         ("Listener poll", "enrollment_listener"), ("Reconciliation check", "reconciliation"), ("Host boot", "boot"),
     ))
-    return (head + '<div class="columns">'
-            + section("Policy and restrictions", restrictions, note=source_note(installation, now))
-            + section("Reported problems", problems_html, note=source_note(health, now)) + "</div>"
-            + section("Last measurements", latest))
+    return (head + recent_jobs(history, now) + '<div class="columns">'
+            + section("Policy and restrictions", restrictions, note=source_note(installation, now),
+                      link=("/configuration", "View configuration"))
+            + section("Last measurements", latest) + "</div>")
 
 
 def metric(value, unit):
@@ -390,7 +408,7 @@ def job_row(job, now):
         name += " (truncated)"
     repo = text(repository(job)) or "Repository unknown"
     url = run_link(job)
-    link = f'<br><a href="{text(url)}">GitHub run {text(job["run_id"])}</a>' if url else ""
+    link = f' · <a href="{text(url)}">GitHub run {text(job["run_id"])}</a>' if url else ""
     activity = job["current_activity"]
     activity_text = "Current activity unknown" if activity == "unknown" else words(activity)
     observed = job["last_observed_at"]
@@ -406,7 +424,7 @@ def job_row(job, now):
     else:
         duration = "Unknown"
     gap = f'<small>{words(job["gap"])}</small>' if "gap" in job else ""
-    return (f'<tr role="row"><th scope="row" role="rowheader"><bdi>{name}</bdi><small><bdi>{repo}</bdi></small>{link}</th>'
+    return (f'<tr role="row"><th scope="row" role="rowheader"><bdi>{name}</bdi><small><bdi>{repo}</bdi>{link}</small></th>'
             f'<td role="cell" data-label="Activity">{chip(activity_text)}{gap}</td>'
             f'<td role="cell" data-label="Elapsed">{duration}</td>'
             f'<td role="cell" data-label="Result">{words(job.get("result"))}</td>'
@@ -414,13 +432,48 @@ def job_row(job, now):
             + (f'<small>Source finish {time_text(finish)}</small>' if finish is not None else "") + "</td></tr>")
 
 
+def job_table(rows, now):
+    return ('<div class="table-wrap" tabindex="0" role="region" aria-label="Job observations">'
+            '<table role="table" class="job-table"><thead role="rowgroup"><tr role="row">'
+            '<th scope="col" role="columnheader">Job and repository</th>'
+            '<th scope="col" role="columnheader">Activity</th>'
+            '<th scope="col" role="columnheader">Elapsed</th><th scope="col" role="columnheader">Result</th>'
+            '<th scope="col" role="columnheader">Last observed</th></tr></thead><tbody role="rowgroup">'
+            + "".join(job_row(row, now) for row in rows) + "</tbody></table></div>")
+
+
+def job_publication(history, now):
+    note = f'Job export published {time_text(history["published_at"])}'
+    if now is None or history["published_at"] > now:
+        note += " · Clock uncertain"
+    return note
+
+
+def job_coverage(history):
+    return "Current activity coverage verified" if history["current_activity_verified"] else "Current activity coverage unknown"
+
+
+def recent_jobs(history, now):
+    note = None
+    if history is None:
+        content = "<p>Job history unavailable. Current activity is unknown.</p>"
+    else:
+        rows = nlargest(5, history["records"], key=lambda row: row["last_observed_at"])
+        note = f'{job_publication(history, now)} · {job_coverage(history)}'
+        if history["gaps"]:
+            note += " · Gaps in job history"
+        if history["omitted"]:
+            note += f' · {history["omitted"]:,} records omitted' if history["omitted"] > 1 else " · 1 record omitted"
+        if len(rows) < len(history["records"]):
+            note += f' · Showing {len(rows)} of {len(history["records"]):,} records'
+        content = job_table(rows, now) if rows else "<p>No retained job records in this export.</p>"
+    return section("Recent jobs", content, note=note, link=("/jobs", "View all jobs"))
+
+
 def jobs(history, now, filters):
     source = history["activity_evidence"]
-    note = f'Job export published {time_text(history["published_at"])}'
-    if history["published_at"] > now:
-        note += " · Clock uncertain"
-    activity = "Current activity coverage verified" if history["current_activity_verified"] else "Current activity coverage unknown"
-    details = [("Coverage", chip(activity)),
+    note = job_publication(history, now)
+    details = [("Coverage", chip(job_coverage(history))),
                ("Exported records", f'{history["exported"]:,} of {history["retained"]:,} retained'),
                ("Omitted records", f'{history["omitted"]:,} total · {history["omitted_nonterminal"]:,} nonterminal')]
     if history["covered_from"] is not None:
@@ -456,14 +509,8 @@ def jobs(history, now, filters):
     matching = history["matching"]
     if history["records"]:
         content += (f'<p class="result-count">Showing {history["offset"] + 1:,} to '
-                    f'{history["offset"] + len(history["records"]):,} of {matching:,} matching records</p>'
-                    '<div class="table-wrap" tabindex="0" role="region" aria-label="Job observations">'
-                    '<table role="table" class="job-table"><thead role="rowgroup"><tr role="row">'
-                    '<th scope="col" role="columnheader">Job and repository</th>'
-                    '<th scope="col" role="columnheader">Activity</th>'
-                    '<th scope="col" role="columnheader">Elapsed</th><th scope="col" role="columnheader">Result</th>'
-                    '<th scope="col" role="columnheader">Last observed</th></tr></thead><tbody role="rowgroup">')
-        content += "".join(job_row(row, now) for row in history["records"]) + "</tbody></table></div>"
+                    f'{history["offset"] + len(history["records"]):,} of {matching:,} matching records</p>')
+        content += job_table(history["records"], now)
     else:
         content += "<p>No matching retained job records.</p>"
     first = escape("/jobs" + ("?" + urlencode(filters) if filters else ""))
@@ -484,7 +531,7 @@ NO_SOURCE = {"availability": "unknown", "freshness": "unknown", "observed_at": N
              "last_success_at": None, "error": None, "data": {}}
 
 
-def page(path, snapshot, now, filters, *, unavailable=None):
+def page(path, snapshot, now, filters, *, unavailable=None, history=None):
     title = PAGES[path]
     nav = "".join(f'<a href="{route}"' + (' aria-current="page"' if route == path else "") + f'>{label}</a>'
                   for route, label in PAGES.items())
@@ -499,15 +546,14 @@ def page(path, snapshot, now, filters, *, unavailable=None):
         else:
             body += VIEWS[path]({"sources": dict.fromkeys(SOURCE_NAMES, NO_SOURCE),
                                  "publisher_freshness": "unknown", "clock_state": "unknown"}, None)
+    elif path == "/jobs":
+        body = jobs(snapshot, now, filters)
     else:
-        if path == "/jobs":
-            body = jobs(snapshot, now, filters)
-        else:
-            body = VIEWS[path](snapshot, None if snapshot["clock_state"] == "uncertain" else now)
-    if path != "/jobs" and snapshot:
-        context = f'<p class="context">{text(snapshot["controller"])} · {snapshot_note(snapshot)}</p>'
-    elif snapshot:
-        context = f'<p class="context">{text(snapshot["controller"])} · Scale set {text(snapshot["scale_set"])}</p>'
+        observed_now = None if snapshot["clock_state"] == "uncertain" else now
+        body = overview(snapshot, observed_now, history) if path == "/" else VIEWS[path](snapshot, observed_now)
+    if snapshot:
+        detail = f'Scale set {text(snapshot["scale_set"])}' if path == "/jobs" else snapshot_note(snapshot)
+        context = f'<p class="context"><strong>{text(snapshot["controller"])}</strong> · {detail}</p>'
     else:
         context = ""
     available = "false" if unavailable else "true"
@@ -524,12 +570,27 @@ def page(path, snapshot, now, filters, *, unavailable=None):
 <a class="skip" href="#main">Skip to content</a>
 <header class="site-header">
 <div class="site-inner">
-<p class="brand">CI Fleet <span>Worker observation</span></p>
+<p class="brand">
+<svg width="32" height="32" viewBox="0 0 32 32" aria-hidden="true">
+<rect width="32" height="32" rx="8" fill="currentColor"/>
+<path d="m6 12 10-5 10 5-10 5z" fill="white"/>
+<path d="m6 16 10 5 10-5m-20 5 10 5 10-5" fill="none" stroke="white" stroke-width="2"/>
+</svg>CI Fleet</p>
 <nav aria-label="Worker views">{nav}</nav>
+<span class="role">Worker · Read only</span>
 </div>
 </header>
 <main id="main" tabindex="-1">
+<div class="page-heading">
 <h1>{title}</h1>
+<div id="refresh-controls" class="refresh-controls" hidden>
+<button type="button" id="pause-refresh">Pause refresh</button>
+<button type="button" id="refresh-now">
+<svg width="16" height="16" viewBox="0 0 16 16" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.6">
+<path d="M14 7a6 6 0 1 0-.7 4M14 2v5H9"/>
+</svg>Refresh now</button>
+</div>
+</div>
 <p id="refresh-status" class="refresh-status" role="status"></p>
 <div id="observations" data-available="{available}">
 {context}

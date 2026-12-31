@@ -923,11 +923,27 @@ class SnapshotReader:
         value["publisher_freshness"] = "unknown" if uncertain else "stale" if now - value["published_at"] > 120 else "current"
         return value
 
+    def read_overview(self, headers: Mapping[str, str], *, now: int | None = None) -> tuple[dict, dict | None]:
+        # Judge current job activity against the same publication as the runner counts.
+        now = int(time.time()) if now is None else now
+        endpoint = self.read(headers, now=now)
+        installation = endpoint["sources"]["installation"]
+        if installation["availability"] != "available" or installation["data"].get("record_state") != "installed":
+            return endpoint, None
+        try:
+            history = self._job_history(headers, now, endpoint)
+        except StoreError:
+            return endpoint, None
+        return endpoint, history if history["scale_set"] == installation["data"]["scale_set_name"] else None
+
     def read_job_history(self, headers: Mapping[str, str], *, now: int | None = None) -> dict:
         self.authenticate(headers)
         now = int(time.time()) if now is None else now
         if not integer(now):
             raise SnapshotError("invalid_argument")
+        return self._job_history(headers, now)
+
+    def _job_history(self, headers: Mapping[str, str], now: int, endpoint: dict | None = None) -> dict:
         cached = self._job_cache
         try:
             identity, history = read_jobs(self.base, self.observer_gid, cached=cached)
@@ -940,7 +956,8 @@ class SnapshotReader:
         export_fingerprint = fingerprint(identity)
         activity_evidence = None
         try:
-            endpoint = self.read(headers, now=now)
+            if endpoint is None:
+                endpoint = self.read(headers, now=now)
             source = endpoint["sources"]["jobs"]
             data = source["data"]
             matches = (data.get("generation") == history["generation"] and data.get("scale_set") == history["scale_set"]
