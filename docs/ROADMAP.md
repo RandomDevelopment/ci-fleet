@@ -4,15 +4,16 @@
 
 **Cutover review remains open.** The [2026-12-31 audit](https://github.com/RandomDevelopment/ci-fleet/issues/279)
 found automatic fleet validation on both original projects' default branches.
-The fleet planner accepted their Fast and Full task plans. The audit could
-not confirm that both previous CI paths remain available for rollback.
-Without a working fallback, a fleet outage could block validation.
+The fleet planner expanded the Fast and Full groups in both projects'
+plan files. The audit could not confirm that both previous CI paths
+remain available for rollback. Without a working fallback, a fleet outage
+could block validation.
 
 Reviewers need the full [cutover checklist](COMPLIANCE-CHECKLIST.md) for
 each project. This includes parallel results on matching commits, job
-budgets, isolation of privileged work, cleanup and a successful CI rollback
-test. Keep the evidence in each adopting repository. Merge the acceptance
-decision into this roadmap before closing #279.
+budgets, separate routing and credentials for privileged work, cleanup and
+a successful CI rollback test. Keep the evidence in each adopting repository.
+Merge the acceptance decision into this roadmap before closing #279.
 
 ## Verified milestones
 
@@ -39,9 +40,9 @@ decision into this roadmap before closing #279.
 
 The single-controller test did not establish equivalent operation on a
 second host. [Issue #280](https://github.com/RandomDevelopment/ci-fleet/issues/280)
-tracks verification of demand-based scaling, rolling updates and failure
-recovery on two independently provisioned workers. Record the outcome
-here once operators verify deployment, draining and recovery on both.
+tracks two independently provisioned workers. Before closing it, record
+how both workers handled deployment, demand-based scaling, draining,
+rolling updates and failure recovery under the approved load.
 
 ## Separate decisions
 

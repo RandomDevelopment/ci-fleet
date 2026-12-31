@@ -8,7 +8,7 @@ from urllib.parse import unquote, urlsplit
 
 import yaml
 
-from check_doc_links import FENCE, LINK, anchors, destination, tracked_markdown
+from check_doc_links import FENCE, LINK, anchors, destination, prose_lines, tracked_markdown
 from endpoint_diagnostics import CATALOG, DOCS
 from status_receiver import unique_object
 
@@ -154,6 +154,11 @@ guides = {root / path.decode() for path in tracked.split(b"\0") if path} - {inde
 check_guide_links(index, guides)
 
 readme = root / "README.md"
+assert list(prose_lines("<!--\n## Hidden\n-->\n## Visible")) == [(4, "## Visible")]
 assert "project-status" in anchors(readme), "preserve the public #project-status link"
-check_guide_links(readme, {root / "docs/ROADMAP.md", root / "docs/COMPLIANCE-CHECKLIST.md"})
+check_guide_links(readme, {
+    root / "docs/ROADMAP.md",
+    root / "docs/MIGRATING-EXISTING-CI.md",
+    root / "docs/COMPLIANCE-CHECKLIST.md",
+})
 print("quickstart_contract=PASS")

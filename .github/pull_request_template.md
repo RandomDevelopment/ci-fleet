@@ -4,6 +4,7 @@
 
 <!--
 If this changes readiness or completes a milestone, update docs/ROADMAP.md
-in this PR. Cite public evidence and link the issue for any remaining work.
-Keep private project and host details out of this PR.
+in this PR. Link public evidence or a summary that omits private details.
+Merge the roadmap update before closing the tracking issue.
+See docs/CONTRIBUTING.md#project-status.
 -->

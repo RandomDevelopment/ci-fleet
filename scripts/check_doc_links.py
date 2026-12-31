@@ -37,7 +37,11 @@ def anchor(text: str) -> str:
 def prose_lines(text: str):
     fence_character = ""
     fence_length = 0
+    in_comment = False
     for line_number, line in enumerate(text.splitlines(), 1):
+        if not fence_character and (in_comment or re.match(r"^ {0,3}<!--", line)):
+            in_comment = "-->" not in line
+            continue
         match = FENCE.match(line)
         if match:
             marker = match.group(1)
