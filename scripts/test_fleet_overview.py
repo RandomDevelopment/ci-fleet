@@ -87,6 +87,8 @@ class FleetOverviewTests(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertEqual(headers["Cache-Control"], "no-store")
             self.assertIn("default-src 'none'", headers["Content-Security-Policy"])
+            self.assertNotIn('class="notice"', body)
+            self.assertNotIn('class="details"', body)
             for token in (self.receiver_token, self.gateway_token):
                 self.assertNotIn(token, body + str(headers))
             read.assert_called_once_with(1, self.receiver_token)
@@ -125,7 +127,8 @@ class FleetOverviewTests(unittest.TestCase):
             for snippet in snippets:
                 self.assertIn(snippet, card)
         self.assertNotIn("unreviewed-ci", page)
-        self.assertIn("Reports outside reviewed inventory: 1", page)
+        self.assertIn('<h1>Fleet overview</h1><p class="notice">Reports outside reviewed inventory: 1</p>', page)
+        self.assertNotIn('class="details"', page)
 
         wrong_reader = self.start_overview(receiver_port, token="wrong-reader")
         self.assertEqual(self.request(wrong_reader, token=self.gateway_token)[0], 503)
@@ -142,7 +145,8 @@ class FleetOverviewTests(unittest.TestCase):
             port = self.start_overview(receiver.server_port)
         status, _, page = self.request(port, token=self.gateway_token)
         self.assertEqual(status, 503)
-        self.assertIn("The status receiver is unavailable", page)
+        self.assertIn('<p class="notice">The status receiver is unavailable</p>', page)
+        self.assertIn('<p class="details">Only reviewed inventory is shown.</p>', page)
         self.assertIn("disabled-ci", page)
         self.assertIn("Drained", page)
         self.assertEqual(page.count("Report status unknown"), len(self.inventory))
@@ -167,7 +171,8 @@ class FleetOverviewTests(unittest.TestCase):
                 self.assertTrue(entered.wait(3))
                 status, _, page = self.request(port, token=self.gateway_token)
                 self.assertEqual(status, 503)
-                self.assertIn("The overview is busy", page)
+                self.assertIn('<p class="notice">The overview is busy</p>', page)
+                self.assertIn('<p class="details">Only reviewed inventory is shown. Reload to try again.</p>', page)
                 self.assertIn("drained-ci", page)
                 self.assertEqual(page.count("Report status unknown"), len(self.inventory))
                 read.assert_called_once()
