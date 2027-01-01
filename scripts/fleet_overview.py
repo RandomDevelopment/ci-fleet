@@ -176,13 +176,14 @@ def controller_card(controller, state, report, now, grace, unavailable):
             f'<p class="freshness">{freshness}</p>{evidence}</article>')
 
 
-def overview_page(inventory, grace, reports, now, notice):
+def overview_page(inventory, grace, reports, now, notice, details=""):
     unavailable = reports is None
     notice = f'<p class="notice">{escape(notice)}</p>' if notice else ""
+    details = f'<p class="details">{escape(details)}</p>' if details else ""
     reports = reports or {}
     unmatched = len(reports.keys() - inventory.keys())
     if unmatched:
-        notice += f'<p class="notice">Reports outside reviewed inventory: {unmatched}.</p>'
+        notice += f'<p class="notice">Reports outside reviewed inventory: {unmatched}</p>'
     cards = "".join(controller_card(controller, state, reports.get(controller), now, grace, unavailable)
                     for controller, state in sorted(inventory.items()))
     return f"""<!doctype html>
@@ -195,32 +196,39 @@ def overview_page(inventory, grace, reports, now, notice):
   header {{display: flex; flex-wrap: wrap; align-items: start; justify-content: space-between; gap: 1rem}}
   h1 {{font-size: clamp(2rem, 4vw, 3rem); line-height: 1.1; margin: 0}}
   header p, .timestamp {{margin: .35rem 0; color: #46556b}}
+  .heading, .card-head {{display: flex; flex-wrap: wrap; align-items: center}}
+  .heading {{gap: .6rem 1rem}}
+  @media (max-width: 52rem) {{.heading {{align-items: start; flex-direction: column}}}}
+  .notice {{margin: 0; padding: .3rem .8rem; border-radius: 1rem; background: #e1e8f1; color: #29425e;
+            font-size: .875rem; font-weight: 600; line-height: 1.45; text-wrap: balance}}
+  .details {{margin-top: .55rem; color: inherit; text-wrap: pretty}}
   a {{color: #1f426d; background: white; padding: .45rem .9rem; border: 1px solid #acb9ca;
       border-radius: .35rem; font-weight: 600}}
   .context {{margin: 1rem 0; max-width: 70ch}}
-  .notice {{font-weight: 600; text-wrap: pretty}}
+  header:has(.notice) + .context {{color: #46556b}}
   .grid {{display: grid; grid-template-columns: repeat(auto-fit,minmax(min(100%, 29rem),1fr));
           align-items: start; gap: 1rem}}
-  article {{background: white; border: 1px solid #d8dfe8; border-radius: .55rem; overflow-wrap: anywhere}}
-  .card-head {{display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: .35rem;
-                padding: .85rem 1rem .55rem}}
+  article {{background: white; border-radius: .85rem; overflow-wrap: anywhere}}
+  .card-head {{gap: .5rem .75rem; padding: 1.1rem 1.2rem .25rem}}
   h2 {{font-size: 1.2rem; margin: 0}}
   h3 {{font-size: 1rem; margin: 1rem 0 .3rem}}
-  .inventory {{background: #e8edf4; border-radius: .35rem; font-size: .875rem; padding: .15rem .5rem}}
-  .freshness {{font-weight: 600; margin: 0 1rem .6rem}}
-  .timestamp {{font-size: .9rem; margin: 0 1rem .7rem}}
-  .report {{padding: .35rem 1rem 1rem; border-top: 1px solid #d8dfe8}}
+  .inventory {{background: #e8edf4; color: #394e69; border-radius: 1rem; padding: .16rem .6rem;
+               font-size: .8rem; font-weight: 600}}
+  .freshness {{font-weight: 600; color: #46556b; margin: 0 1.2rem 1rem}}
+  .timestamp {{font-size: .9rem; margin: 0 1.2rem .7rem}}
+  .report {{padding: .35rem 1.2rem 1rem; border-top: 1px solid #d8dfe8}}
   dl {{margin: 0; font-size: .9rem}}
   dl div {{display: grid; grid-template-columns: minmax(6rem, 2fr) minmax(0, 3fr);
            gap: .5rem; padding: .28rem 0; border-bottom: 1px solid #edf0f5}}
   dt {{color: #46556b}} dd {{margin: 0}}
 </style></head>
 <body><main>
-<header><div><h1>Fleet overview</h1><p>Viewed {timestamp(now)} · Grace period {grace:,} seconds</p></div>
+<header><div><div class="heading"><h1>Fleet overview</h1>{notice}</div>
+{details}<p>Viewed {timestamp(now)} · Grace period {grace:,} seconds</p></div>
 <a href="/">Refresh overview</a></header>
 <p class="context">Inventory lists the reviewed controller state. Reported values describe the time of generation.
 A missing report can mean the controller has never reported or its report has expired.</p>
-{notice}<div class="grid">{cards or "<p>No controllers in reviewed inventory.</p>"}</div>
+<div class="grid">{cards or "<p>No controllers in reviewed inventory.</p>"}</div>
 </main></body></html>""".encode()
 
 
@@ -257,17 +265,19 @@ def create_server(port, inventory, grace, gateway_token, receiver_port, receiver
                 self.send_body(404, b"Not found.\n")
                 return
             reports = None
-            notice = ""
+            notice = details = ""
             if read_slot.acquire(blocking=False):
                 try:
                     reports = read_latest(receiver_port, receiver_token)
                 except (OSError, HTTPException, ValueError, RecursionError, OverflowError):
-                    notice = "The status receiver is unavailable. Only reviewed inventory is shown."
+                    notice = "The status receiver is unavailable"
+                    details = "Only reviewed inventory is shown."
                 finally:
                     read_slot.release()
             else:
-                notice = "The overview is busy. Only reviewed inventory is shown. Reload to try again."
-            page = overview_page(inventory, grace, reports, int(clock()), notice)
+                notice = "The overview is busy"
+                details = "Only reviewed inventory is shown. Reload to try again."
+            page = overview_page(inventory, grace, reports, int(clock()), notice, details)
             self.send_body(503 if reports is None else 200, page,
                            "text/html; charset=utf-8")
 
