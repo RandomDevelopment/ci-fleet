@@ -397,7 +397,8 @@ PY
 }
 
 configuration_approval_required() {
-  [[ -e "$config_review_policy" || -L "$config_review_policy" || -e "$config_review_required" || -L "$config_review_required" ]]
+  [[ -e "$config_review_policy" || -L "$config_review_policy" || -e "$config_review_required" || -L "$config_review_required" ||
+     -e "$etc_dir/config-review-baselines.json" || -L "$etc_dir/config-review-baselines.json" ]]
 }
 
 verify_configuration_approval() {
@@ -652,11 +653,14 @@ build_managed_images() {
 }
 
 controller_status() {
-  local status ids
-  if status=$(docker inspect --format '{{.State.Status}}' "$controller_container" 2>/dev/null); then
+  local status ids format='{{.State.Status}}'
+  if [[ ${mode:-} == check && ${CI_FLEET_FIRST_LKG:-} == 1 ]]; then format+=' {{.Id}}'; fi
+  if status=$(docker inspect --format "$format" "$controller_container" 2>/dev/null); then
     [[ -n "$status" ]] || return 1
     printf '%s' "$status"
     return 0
+  elif [[ ${mode:-} == check && ( $? != 1 || -n "$status" ) ]]; then
+    return 1
   fi
   ids=$(docker ps -aq --filter "name=^/${controller_container}$") || return 1
   [[ -z "$ids" ]]
@@ -703,7 +707,7 @@ managed_runner_count() {
   docker ps "$@" -q \
     --filter label=io.randomdevelopment.ci-fleet.managed=true \
     --filter label=io.randomdevelopment.ci-fleet.kind=runner \
-    --filter "label=io.randomdevelopment.ci-fleet.instance=$controller_id" | wc -l | tr -d ' '
+    --filter "label=io.randomdevelopment.ci-fleet.instance=$controller_id" | awk 'END {print NR}'
 }
 
 remove_inactive_managed_runners() {
@@ -719,16 +723,28 @@ remove_inactive_managed_runners() {
 }
 
 controller_environment_matches() {
-  local actual expected key live
-  live=$(docker inspect --format '{{range .Config.Env}}{{println .}}{{end}}' "$controller_container" 2>/dev/null) || return 1
+  local actual expected key live release compose
+  # Preserve entry boundaries until the checked values are safe to compare by line.
+  live=$(docker inspect --format '{{json .Config.Env}}' "$controller_container" 2>/dev/null |
+    jq -ers 'select(length == 1) | .[0] | select(type == "array" and all(.[]; type == "string"))
+      | .[] | select(startswith("CI_FLEET_"))
+      | if test("[\r\n\u0000]") then error("invalid controller environment") else . end' 2>/dev/null) || return 1
   for key in \
     CI_FLEET_GITHUB_URL CI_FLEET_SCALE_SET_NAME CI_FLEET_LABELS CI_FLEET_RUNNER_GROUP \
-    CI_FLEET_RUNNER_IMAGE CI_FLEET_INSTANCE CI_FLEET_GITHUB_APP_CLIENT_ID \
+    CI_FLEET_RUNNER_IMAGE CI_FLEET_INSTANCE CI_FLEET_CONFIG_REF CI_FLEET_GITHUB_APP_CLIENT_ID \
     CI_FLEET_GITHUB_APP_INSTALLATION_ID CI_FLEET_MIN_RUNNERS CI_FLEET_MAX_RUNNERS \
     CI_FLEET_RUNNER_CPUS CI_FLEET_RUNNER_MEMORY_MIB CI_FLEET_RUNNER_TTL CI_FLEET_DOCKER_GID \
     CI_FLEET_APT_HTTP_PROXY CI_FLEET_NO_PROXY \
     CI_FLEET_DOCKER_DEFAULT_BRIDGE_CIDR CI_FLEET_DOCKER_NETWORKS_PER_RUNNER CI_FLEET_DOCKER_NETWORK_RESERVE_SUBNETS; do
     expected=$(awk -F= -v key="$key" '$1 == key {print substr($0, index($0, "=") + 1)}' "$candidate_env")
+    if [[ "$key" == CI_FLEET_CONFIG_REF ]] && ! grep -q '^CI_FLEET_CONFIG_REF=' <<<"$live"; then
+      # Older Compose releases did not pass the configuration ref to the controller.
+      release=$(current_runtime_release) || return 1
+      [[ -n "$release" ]] || return 1
+      compose=$(<"$release/deploy/compose.yaml") || return 1
+      [[ -n "$compose" && "$compose" != *CI_FLEET_CONFIG_REF* ]] || return 1
+      continue
+    fi
     if [[ "$key" == CI_FLEET_RUNNER_IMAGE ]]; then
       # shellcheck disable=SC2016 # Match the literal Compose interpolation.
       if portable_managed_images "$candidate_env"; then
@@ -757,6 +773,11 @@ controller_environment_matches() {
 runtime_matches() {
   local expected=$1 expected_image expected_image_ref live_image provenance status mount
   status=$(controller_status) || die 'could not verify controller status'
+  if [[ ${mode:-} == check && ${CI_FLEET_FIRST_LKG:-} == 1 ]]; then
+    [[ $expected == drained && ( -z $status || $status =~ ^(created|exited)\ [0-9a-f]{64}$ ) ]] || return 1
+    note "FIRST_LKG_INVENTORY ${status:-missing}"
+    return 0
+  fi
   if [[ "$expected" == active ]]; then
     [[ "$status" == running ]] || return 1
     expected_image_ref=$(awk -F= '$1 == "CI_FLEET_CONTROLLER_IMAGE" {print substr($0, index($0, "=") + 1)}' "$candidate_env")
@@ -783,16 +804,24 @@ runtime_matches() {
 
 state_matches() {
   local expected_owner=0
-  [[ -f "$state_file" ]] || return 1
+  [[ -f "$state_file" && ! -L "$state_file" ]] || return 1
   [[ "$testing" != 1 ]] || expected_owner=$(id -u)
-  [[ $(stat -c %u "$state_file") == "$expected_owner" && $(stat -c %a "$state_file") == 600 ]] || return 1
-  python3 - "$state_file" "$candidate_metadata" <<'PY'
+  [[ $(stat -c %u:%a:%h "$state_file") == "$expected_owner:600:1" ]] || return 1
+  python3 - "$repo_root/scripts" "$state_file" "$candidate_metadata" "$etc_dir/config-review-baselines.json" <<'PY'
 import json
+from pathlib import Path
 import sys
-installed = json.load(open(sys.argv[1], encoding="utf-8"))
-installed.pop("installed_at", None)
-candidate = json.load(open(sys.argv[2], encoding="utf-8"))
-raise SystemExit(0 if installed == candidate else 1)
+sys.path.insert(0, sys.argv[1])
+from managed_image_identity import MAX_STATE, installation_metadata, json_value
+
+candidate = json_value(Path(sys.argv[3]).read_bytes(), MAX_STATE)
+pins = sys.argv[4] if candidate.get("configuration_approval_required") is True else None
+try:
+    installed = installation_metadata(Path(sys.argv[2]).read_bytes(), pins)
+except (OSError, ValueError):
+    raise SystemExit(1)
+# Python equality would accept a boolean in place of a count or a gate flag.
+raise SystemExit(json.dumps(installed, sort_keys=True) != json.dumps(candidate, sort_keys=True))
 PY
 }
 
@@ -2135,6 +2164,10 @@ activate_candidate() {
 import json
 import sys
 value = json.load(open(sys.argv[1], encoding="utf-8"))
+# Recovery authorizes only this transaction. Keep it on the resume input,
+# but require ordinary forward approval for every subsequent check.
+if value.get("configuration_recovery_required") is True:
+    value["configuration_recovery_required"] = False
 value["installed_at"] = sys.argv[3]
 with open(sys.argv[2], "w", encoding="utf-8") as handle:
     json.dump(value, handle, indent=2, sort_keys=True)
@@ -2380,6 +2413,29 @@ restore_checkpoint() {
     target=$(<"$checkpoint_dir/manager-target")
     if [[ "$target" != "$manager_releases/"* ]] || ! require_configuration_approval_capability "$target/engine-capabilities.json"; then
       note 'ROLLBACK_FAILED reason=checkpoint manager would remove configuration approval enforcement'
+      return 1
+    fi
+    if ! python3 - "$repo_root/scripts" "$checkpoint_dir" "$etc_dir/config-review-baselines.json" <<'PY'
+import sys
+from pathlib import Path
+sys.path.insert(0, sys.argv[1])
+from desired_state import parse_env_lines
+from managed_image_identity import installation_metadata, protected_read
+
+checkpoint = Path(sys.argv[2])
+try:
+    state = installation_metadata(protected_read(checkpoint / "install-state.json", single_private=True), sys.argv[3])
+    raw = protected_read(checkpoint / "ci-fleet.env", single_private=True)
+    env = parse_env_lines(raw.decode().splitlines(), "checkpoint", allow_unknown=True)
+    for key, name in (("controller", "INSTANCE"), ("controller_state", "CONTROLLER_STATE"), ("engine_ref", "ENGINE_REF"),
+                      ("config_repository", "CONFIG_REPOSITORY"), ("config_ref", "CONFIG_REF")):
+        if state[key] != env["CI_FLEET_" + name]:
+            raise SystemExit(1)
+except (OSError, ValueError, KeyError):
+    raise SystemExit(1)
+PY
+    then
+      note 'ROLLBACK_FAILED reason=checkpoint approval baseline is unverified'
       return 1
     fi
   fi

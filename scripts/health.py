@@ -127,6 +127,9 @@ def evaluate(snapshot: dict[str, Any], thresholds: Thresholds) -> dict[str, Any]
     def add(check_id: str, severity: str, **details: Any) -> None:
         checks.append({"id": check_id, "status": severity, **details})
 
+    if snapshot.get("observation_failed"):
+        add("health_observation", "critical", state="unavailable")
+
     for name, usage in snapshot["disks"].items():
         used = usage["used_percent"]
         severity = "critical" if used >= thresholds.disk_critical_percent else "warning" if used >= thresholds.disk_warn_percent else "ok"
@@ -164,7 +167,9 @@ def evaluate(snapshot: dict[str, Any], thresholds: Thresholds) -> dict[str, Any]
     desired = snapshot["desired_state"]
     controller_state = snapshot["controller"]["state"]
     controller_ok = controller_state == "running" if desired == "active" else controller_state in {"missing", "exited", "created"}
-    add("controller", "ok" if controller_ok else "critical", state=controller_state, desired_state=desired)
+    container_id = snapshot["controller"].get("container_id")
+    identity = {"container_id": container_id} if container_id else {}
+    add("controller", "ok" if controller_ok else "critical", state=controller_state, desired_state=desired, **identity)
     status_expected = desired == "active" and controller_state == "running"
     add("controller_status", "warning" if status_expected and not snapshot.get("controller_status_valid", True) else "ok")
     proxy = snapshot.get("docker_socket_proxy", "not_required")
@@ -308,7 +313,8 @@ Runner = Callable[[list[str]], subprocess.CompletedProcess[str]]
 
 def _run(args: list[str]) -> subprocess.CompletedProcess[str]:
     try:
-        return subprocess.run(args, text=True, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, check=False, timeout=30)
+        errors = subprocess.PIPE if args[0] in ("journalctl", "dpkg") else subprocess.DEVNULL
+        return subprocess.run(args, text=True, stdout=subprocess.PIPE, stderr=errors, check=False, timeout=30)
     except subprocess.TimeoutExpired as error:
         # A complete row before the timeout can still prove a container failed.
         partial = error.stdout if args[:3] == ["docker", "ps", "-a"] else None
@@ -319,17 +325,28 @@ def _run(args: list[str]) -> subprocess.CompletedProcess[str]:
         return subprocess.CompletedProcess(args, 127, "", "")
 
 
-def _disk(path: str, *, strict: bool = False) -> dict[str, int]:
+def _disk(path: str, *, strict: bool = False, admission: bool = False) -> dict[str, int]:
     try:
         value = os.statvfs(path)
     except OSError:
         if strict:
             raise
         value = os.statvfs("/")
+    if strict and not (value.f_blocks > 0 and value.f_frsize > 0 and value.f_files > 0
+                       and 0 <= value.f_bavail <= value.f_bfree <= value.f_blocks
+                       and 0 <= value.f_ffree <= value.f_files):
+        raise ValueError("invalid filesystem counters")
     used = value.f_blocks - value.f_bfree
     iused = value.f_files - value.f_ffree
+    percent = round(100 * used / max(value.f_blocks, 1))
+    if admission:
+        # Match the installer's df -P, including reserved blocks and upward rounding.
+        total = used + value.f_bavail
+        if total <= 0:
+            raise ValueError("invalid Docker filesystem usage")
+        percent = (100 * used + total - 1) // total
     return {
-        "used_percent": round(100 * used / max(value.f_blocks, 1)),
+        "used_percent": percent,
         "inode_used_percent": round(100 * iused / max(value.f_files, 1)),
         "total_bytes": value.f_blocks * value.f_frsize,
         "used_bytes": used * value.f_frsize,
@@ -343,16 +360,25 @@ def _count(run: Runner, args: list[str]) -> int | None:
     return sum(1 for line in result.stdout.splitlines() if line.strip()) if result.returncode == 0 else None
 
 
-def _managed_resources(run: Runner, *, docker_ok: bool) -> dict[str, int | None]:
+def _inventory_json(raw: str, strict: bool):
+    if strict:
+        from managed_image_identity import json_value
+        return json_value(raw.encode())
+    return json.loads(raw)
+
+
+def _managed_resources(run: Runner, *, docker_ok: bool, stopped: dict | None = None,
+                       values: dict[str, str] | None = None) -> dict[str, Any]:
     managed = {"running": 0, "inactive": 0, "unhealthy": 0, "restarting": 0}
-    result = run(["docker", "ps", "-a", "--filter", "label=io.randomdevelopment.ci-fleet.managed=true",
+    options = ["--no-trunc"] if stopped is not None else []
+    result = run(["docker", "ps", "-a", *options, "--filter", "label=io.randomdevelopment.ci-fleet.managed=true",
                   "--format", "{{json .}}"]) if docker_ok else None
     if result is None:
         return dict.fromkeys(managed)
     complete = result.returncode == 0
     for line in result.stdout.splitlines():
         try:
-            item = json.loads(line)
+            item = _inventory_json(line, values is not None)
         except ValueError:
             complete = False
             continue
@@ -365,18 +391,46 @@ def _managed_resources(run: Runner, *, docker_ok: bool) -> dict[str, int | None]
         status = status.lower() if isinstance(status, str) else ""
         managed["unhealthy"] += int("unhealthy" in status)
         managed["restarting"] += int(state == "restarting" or "restarting" in status)
+        if stopped is not None and values is not None and not managed.get("controller"):
+            # Cleanup must independently confirm this exact managed controller.
+            from managed_image_identity import first_lkg_controller_matches
+            if (state == stopped["state"] and item.get("ID") == stopped["container_id"]
+                    and item.get("Names") == "ci-fleet-controller-1"
+                    and first_lkg_controller_matches(item, values, managed_listing=True)):
+                managed["controller"] = 1
+                if "Networks" in item:
+                    names = item["Networks"]
+                    if not isinstance(names, str):
+                        complete = False
+                    else:
+                        managed["networks"] = sorted(names.split(",")) if names else []
+                continue
         managed["running" if state == "running" else "inactive"] += 1
     if not complete:
         return dict.fromkeys(managed) | {"confirmed_failure": bool(managed["unhealthy"] or managed["restarting"])}
     return managed
 
 
-def _stale_resources(run: Runner, instance: str, *, docker_ok: bool = True) -> dict[str, int | None]:
+def _stale_resources(run: Runner, instance: str, *, docker_ok: bool = True,
+                     expected_inventories: list[str] | None = None, networks: list[str] | None = None) -> dict[str, int | None]:
     result = run([str(Path(__file__).with_name("cleanup.sh")), "--instance", instance]) if docker_ok else None
     stale = {"containers": 0, "networks": 0, "volumes": 0, "images": 0}
     if result is None or result.returncode:
         return dict.fromkeys(stale)
-    for line in result.stdout.splitlines():
+    lines = result.stdout.splitlines()
+    if expected_inventories is not None:
+        inventories = [line for line in lines if line.startswith("FIRST_LKG_INVENTORY")]
+        if not lines or inventories != expected_inventories or not lines[-1].startswith("DRY_RUN "):
+            return dict.fromkeys(stale)
+        if networks is not None:
+            names = [line for line in lines if line.startswith("FIRST_LKG_NETWORKS")]
+            if names != ["FIRST_LKG_NETWORKS " + json.dumps(networks)]:
+                return dict.fromkeys(stale)
+        reports = [line for line in lines if line.startswith("REPORT container ")]
+        identity = inventories[0].split()[-1]
+        if reports and (identity == "missing" or reports != [f"REPORT container {identity} uncertain-ownership-or-unexpired"]):
+            return dict.fromkeys(stale)
+    for line in lines:
         match = re.match(r"(?:WOULD_REMOVE|KEEP) (container|network|volume) ", line)
         if match:
             stale[f"{match.group(1)}s"] += 1
@@ -447,8 +501,8 @@ def _docker_network_headroom(run: Runner, values: dict[str, str], *, docker_ok: 
                 continue
             return unavailable
         try:
-            payload = json.loads(inspected.stdout)
-        except json.JSONDecodeError:
+            payload = _inventory_json(inspected.stdout, values.get("CI_FLEET_FIRST_LKG") == "1")
+        except ValueError:
             return unavailable
         if not isinstance(payload, list) or not payload:
             return unavailable
@@ -456,6 +510,8 @@ def _docker_network_headroom(run: Runner, values: dict[str, str], *, docker_ok: 
         saw_ipv6 = False
         for entry in payload:
             if not isinstance(entry, dict) or not isinstance(entry.get("IPAM"), dict):
+                return unavailable
+            if values.get("CI_FLEET_FIRST_LKG") == "1" and entry.get("Containers") != {}:
                 return unavailable
             configs = entry["IPAM"].get("Config", [])
             if configs is None and name in {"host", "none"}:
@@ -560,30 +616,81 @@ def _ssh_state(run: Runner) -> str:
     return "disabled" if all(state in disabled for state in states) else "unknown"
 
 
-def _unit_state(run: Runner, unit: str, timer: bool = False, max_age_seconds: int = 0) -> str:
+def _unit_state(run: Runner, unit: str, timer: bool = False, max_age_seconds: int = 0, *, strict: bool = False) -> str:
     if timer:
-        if run(["systemctl", "is-active", unit]).returncode != 0:
+        active = run(["systemctl", "is-active", unit])
+        if active.returncode != 0 or (strict and active.stdout.strip() != "active"):
             return "failed"
-        if run(["systemctl", "is-enabled", unit]).returncode != 0:
-            return "stale"
+        enabled = run(["systemctl", "is-enabled", unit])
+        if enabled.returncode != 0 or (strict and enabled.stdout.strip() != "enabled"):
+            return "failed" if strict else "stale"
         if max_age_seconds:
             last = run(["systemctl", "show", unit, "--property=LastTriggerUSecMonotonic", "--value"])
             triggered = _timespan_seconds(last.stdout.strip())
             now = time.clock_gettime(time.CLOCK_BOOTTIME)
+            if strict and (triggered is None or not 0 < triggered <= now):
+                return "failed"
             if last.returncode != 0 or triggered is None or now - triggered > max_age_seconds:
                 return "stale"
     result = run(["systemctl", "show", unit, "--property=Result", "--value"])
-    return "failed" if result.returncode != 0 or result.stdout.strip() not in {"", "success"} else "ok"
+    allowed = {"success"} if strict else {"", "success"}
+    return "failed" if result.returncode != 0 or result.stdout.strip() not in allowed else "ok"
 
 
-def _container(run: Runner, name: str) -> tuple[dict[str, Any], dict[str, int]]:
-    state = run(["docker", "inspect", "--format", "{{.State.Status}}", name])
+def _container(run: Runner, name: str, *, first_lkg: dict[str, str] | None = None) -> tuple[dict[str, Any], dict[str, int]]:
+    strict = first_lkg is not None
+    template = "{{.State.Status}} {{.Id}}" if strict else "{{.State.Status}}"
+    state = run(["docker", "inspect", "--format", template, name])
     if state.returncode != 0:
+        if strict and (state.returncode != 1 or state.stdout.strip()):
+            return {"state": "invalid", "restart_count": 0, "oom_killed": False}, {"min": 0, "max": 0}
         return {"state": "missing", "restart_count": 0, "oom_killed": False}, {"min": 0, "max": 0}
+    controller_state = state.stdout.strip() or "missing"
+    if strict:
+        # Pin the remaining inspections to the container we observed by name.
+        controller_state, _, name = controller_state.partition(" ")
+        if controller_state not in ("created", "exited") or not re.fullmatch("[0-9a-f]{64}", name):
+            return {"state": "invalid", "restart_count": 0, "oom_killed": False}, {"min": 0, "max": 0}
     oom = run(["docker", "inspect", "--format", "{{.State.OOMKilled}}", name])
     restarts = run(["docker", "inspect", "--format", "{{.RestartCount}}", name])
-    environment = run(["docker", "inspect", "--format", "{{range .Config.Env}}{{println .}}{{end}}", name])
-    env = dict(value.split("=", 1) for value in environment.stdout.splitlines() if "=" in value)
+    template = "{{json .Config.Env}}" if strict else "{{range .Config.Env}}{{println .}}{{end}}"
+    environment = run(["docker", "inspect", "--format", template, name])
+    try:
+        lines = json.loads(environment.stdout) if strict else environment.stdout.splitlines()
+    except ValueError:
+        lines = None
+    invalid = {"state": "invalid", "restart_count": 0, "oom_killed": False}, {"min": 0, "max": 0}
+    if strict and (oom.returncode or oom.stdout.strip() not in ("true", "false") or restarts.returncode
+                   or not re.fullmatch("[0-9]+", restarts.stdout.strip()) or environment.returncode
+                   or not isinstance(lines, list) or not all(isinstance(line, str) for line in lines)):
+        return invalid
+    env = {}
+    for entry in lines:
+        key, sep, value = entry.partition("=")
+        if strict and key.startswith("CI_FLEET_") and (not sep or key in env):
+            return invalid
+        if sep:
+            env[key] = value
+    if first_lkg is not None:
+        if any(env.get(k) != first_lkg[k] for k in ("CI_FLEET_INSTANCE", "CI_FLEET_CONFIG_REF")):
+            return invalid
+        # Check supplied render fields with Compose's container-side values.
+        from desired_state import rendered_env_names
+        expected = {name: first_lkg.get(name) for name in rendered_env_names(first_lkg)}
+        expected["CI_FLEET_RUNNER_IMAGE"] = first_lkg.get("CI_FLEET_RUNNER_RUNTIME_IMAGE_ID")
+        expected["CI_FLEET_GITHUB_APP_PRIVATE_KEY_FILE"] = "/run/secrets/github_app_private_key"
+        for key in ("CI_FLEET_DOCKER_DEFAULT_BRIDGE_CIDR", "CI_FLEET_APT_HTTP_PROXY", "CI_FLEET_NO_PROXY"):
+            expected[key] = first_lkg.get(key, "")
+        for key in ("CI_FLEET_DOCKER_NETWORKS_PER_RUNNER", "CI_FLEET_DOCKER_NETWORK_RESERVE_SUBNETS"):
+            expected[key] = first_lkg.get(key, "0")
+        for key in env.keys() & expected.keys():
+            if key == "CI_FLEET_CONTROLLER_IMAGE" and expected[key] is None:
+                # A display name alone is not a runtime ID.
+                if not re.fullmatch(r"(?:sha256:)?[0-9a-f]{64}", env[key]):
+                    continue
+                expected[key] = first_lkg.get("CI_FLEET_CONTROLLER_RUNTIME_IMAGE_ID")
+            if env[key] != expected[key]:
+                return invalid
     try:
         capacity = {"min": int(env.get("CI_FLEET_MIN_RUNNERS", 0)), "max": int(env.get("CI_FLEET_MAX_RUNNERS", 0))}
     except ValueError:
@@ -592,11 +699,11 @@ def _container(run: Runner, name: str) -> tuple[dict[str, Any], dict[str, int]]:
         restart_count = int(restarts.stdout.strip() or 0)
     except ValueError:
         restart_count = 0
-    controller_state = state.stdout.strip() or "missing"
     if controller_state != "running":
         capacity = {"min": 0, "max": 0}
     return {
         "state": controller_state,
+        **({"container_id": name} if strict else {}),
         "restart_count": restart_count,
         "oom_killed": oom.stdout.strip().lower() == "true",
     }, capacity
@@ -608,8 +715,9 @@ def _memory_details(root: Path, *, strict: bool = False) -> tuple[dict[str, int]
         for line in (root / "proc/meminfo").read_text().splitlines():
             key, value = line.split(":", 1)
             fields = value.split()
-            if strict and key in {"MemTotal", "MemAvailable", "SwapTotal", "SwapFree"} and (len(fields) != 2 or fields[1] != "kB"):
-                raise ValueError("memory counter units are invalid")
+            if strict and key in {"MemTotal", "MemAvailable", "SwapTotal", "SwapFree"}:
+                if key in values or len(fields) != 2 or fields[1] != "kB" or not re.fullmatch("[0-9]+", fields[0]):
+                    raise ValueError("invalid memory counter")
             values[key] = int(fields[0]) * 1024
     except (OSError, ValueError, IndexError) as error:
         if strict:
@@ -648,8 +756,7 @@ def _boot_time(root: Path) -> int:
         return 0
 
 
-def _controller_status(run: Runner, name: str, controller: str, maximum: int) -> tuple[dict[str, int], str, bool]:
-    result = run(["docker", "exec", name, "cat", "/run/ci-fleet/status.json"])
+def _controller_status(result: subprocess.CompletedProcess[str], controller: str, maximum: int) -> tuple[dict[str, int], str, bool]:
     try:
         value = json.loads(result.stdout) if result.returncode == 0 else {}
         current, busy, reported_max = (value[key] for key in ("current", "busy", "maximum"))
@@ -730,7 +837,8 @@ def _docker_socket_proxy(run: Runner, controller_name: str) -> str:
 
 def collect_snapshot(values: dict[str, str], *, root: Path = Path("/"), run: Runner = _run) -> dict[str, Any]:
     docker_root = values.get("CI_FLEET_DOCKER_ROOT", "/var/lib/docker")
-    memory, swap_metrics = _memory_details(root)
+    strict = values.get("CI_FLEET_FIRST_LKG") == "1"
+    memory, swap_metrics = _memory_details(root, strict=strict)
     available = round(100 * memory["available_bytes"] / max(memory["total_bytes"], 1))
     swap = round(100 * swap_metrics["used_bytes"] / max(swap_metrics["total_bytes"], 1)) if swap_metrics["total_bytes"] else 0
     loads = os.getloadavg()
@@ -738,10 +846,15 @@ def collect_snapshot(values: dict[str, str], *, root: Path = Path("/"), run: Run
     controller_name = values.get("CI_FLEET_CONTROLLER_CONTAINER", "ci-fleet-controller-1")
     instance = values.get("CI_FLEET_INSTANCE", "unknown")
     configured = {"min": int(values.get("CI_FLEET_MIN_RUNNERS", 0)), "max": int(values.get("CI_FLEET_MAX_RUNNERS", 0))}
-    controller, effective = _container(run, controller_name) if docker_ok else ({"state": "missing", "restart_count": 0, "oom_killed": False}, {"min": 0, "max": 0})
+    controller, effective = _container(run, controller_name, first_lkg=values if strict else None) if docker_ok else ({"state": "missing", "restart_count": 0, "oom_killed": False}, {"min": 0, "max": 0})
     docker_socket_proxy = _docker_socket_proxy(run, controller_name) if docker_ok and controller["state"] == "running" and values.get("CI_FLEET_CONTROLLER_STATE", "active") == "active" else "not_required"
-    runners, software_version, controller_status_valid = _controller_status(run, controller_name, instance, configured["max"]) if docker_ok else ({"current": 0, "busy": 0, "maximum": configured["max"]}, "unknown", False)
-    managed = _managed_resources(run, docker_ok=docker_ok)
+    status = run(["docker", "exec", controller_name, "cat", "/run/ci-fleet/status.json"]) if docker_ok else None
+    if status is not None:
+        runners, software_version, controller_status_valid = _controller_status(status, instance, configured["max"])
+    else:
+        runners, software_version, controller_status_valid = {"current": 0, "busy": 0, "maximum": configured["max"]}, "unknown", False
+    managed = _managed_resources(run, values=values if strict else None, docker_ok=docker_ok,
+                                 stopped=controller if strict and "container_id" in controller else None)
     oom = run(["journalctl", "--dmesg", "--since=-24h", "--grep=Out of memory|Killed process", "--quiet"])
     timer_ages = {"health": 900, "cleanup": 7200, "drift": 3600}
     capacity_installed = (root / "etc/systemd/system/ci-fleet-capacity.timer").is_file()
@@ -753,37 +866,68 @@ def collect_snapshot(values: dict[str, str], *, root: Path = Path("/"), run: Run
         reconciliation["status"] = "bootstrap"
     if remote_config:
         timer_ages["reconcile"] = 900
-    timers = {name: _unit_state(run, f"ci-fleet-{name}.timer", timer=True, max_age_seconds=age) for name, age in timer_ages.items()}
+    timers = {name: _unit_state(run, f"ci-fleet-{name}.timer", timer=True, max_age_seconds=age, strict=strict)
+              for name, age in timer_ages.items()}
     service_units = {"cleanup": "ci-fleet-cleanup.service", "drift": "ci-fleet-drift.service"}
+    if strict:
+        service_units["health"] = "ci-fleet-health.service"
     if capacity_installed:
         service_units["capacity"] = "ci-fleet-capacity.service"
     if remote_config:
         service_units["reconcile"] = "ci-fleet-reconcile.service"
-    services = {name: _unit_state(run, unit) for name, unit in service_units.items()}
+    services = {name: _unit_state(run, unit, strict=strict) for name, unit in service_units.items()}
     capacity_history = root / "var/lib/ci-fleet/capacity/samples.jsonl"
     capacity_failure = None
     if capacity_installed and _capacity_directory(capacity_history):
-        capacity_failure = _capacity_json(capacity_history.parent / "failure.json")
+        failure = capacity_history.parent / "failure.json"
+        if strict:
+            # Preserve any failure evidence, including malformed records, for investigation.
+            try:
+                failure.lstat()
+            except FileNotFoundError:
+                pass
+            else:
+                services["capacity"] = "failed"
+        else:
+            capacity_failure = _capacity_json(failure)
         if capacity_failure is not None:
             services["capacity"] = "failed"
-    debian = (root / "etc/debian_version").exists()
-    if debian:
-        timers["updates"] = _unit_state(run, "apt-daily-upgrade.timer", timer=True, max_age_seconds=172800)
-        services["updates"] = _unit_state(run, "apt-daily-upgrade.service")
+    debian = (root / "etc/debian_version").is_file()
+    if strict or debian:
+        timers["updates"] = _unit_state(run, "apt-daily-upgrade.timer", timer=True, max_age_seconds=172800, strict=strict)
+        services["updates"] = _unit_state(run, "apt-daily-upgrade.service", strict=strict)
     if values.get("CI_FLEET_HEALTH_BOOTSTRAP") == "1":
         # ponytail: activation validates unit installation separately; scheduled runs verify maintenance state after commit.
         timers = {name: "ok" for name in timers}
         services = {name: "ok" for name in services}
-    stale = _stale_resources(run, instance, docker_ok=docker_ok)
+    # Storage retention takes a second inventory from Docker's accounting API.
+    inventories = 2 if values.get("CI_FLEET_DOCKER_STORAGE_RETENTION") else 1
+    marker = "managed " if managed.get("controller") else ""
+    expected = [f"FIRST_LKG_INVENTORY {marker}{controller['state']} {controller.get('container_id', '')}".rstrip()] * inventories if strict else None
+    stale = _stale_resources(run, instance, docker_ok=docker_ok, expected_inventories=expected,
+                             networks=managed.get("networks"))
     if docker_ok and not values.get("CI_FLEET_DOCKER_STORAGE_RETENTION"):
         stale["images"] = _count(run, ["docker", "images", "-q", "--filter", "dangling=true", "--filter", "label=io.randomdevelopment.ci-fleet.managed=true"])
     stale["build_cache"] = _count(run, ["docker", "buildx", "du", "--filter", "until=168h", "--format", "json"]) if docker_ok else None
     docker_network_headroom = _docker_network_headroom(run, values, docker_ok=docker_ok)
+    audit = run(["dpkg", "--audit"]) if strict or debian else None
+    clock = run(["timedatectl", "show", "--property=NTPSynchronized", "--value"])
+    # journalctl --grep returns 1 for no matches. A timeout never proves absence.
+    unavailable = strict and (
+        oom.returncode not in (0, 1) or bool(oom.stderr) or (oom.returncode == 1 and bool(oom.stdout.strip()))
+        or not debian or audit is None or audit.returncode != 0 or bool(audit.stderr) or clock.returncode != 0
+        # Even a successful exec with no valid status contradicts a stopped or absent controller.
+        or status is None or status.returncode != 1 or bool(status.stdout.strip())
+        or managed["running"] != 0 or managed["inactive"] != 0 or stale["containers"] is None
+        or values.get("CI_FLEET_HEALTH_BOOTSTRAP") == "1"
+    )
     return {
+        "observation_failed": unavailable,
         "controller_id": instance,
         "pool_id": values.get("CI_FLEET_POOL", instance),
         "desired_state": values.get("CI_FLEET_CONTROLLER_STATE", "active"),
-        "disks": {"root": _disk(str(root)), "docker": _disk(str(root / docker_root.lstrip("/")))},
+        "disks": {"root": _disk(str(root), strict=strict),
+                  "docker": _disk(str(root / docker_root.lstrip("/")), strict=strict, admission=strict)},
         "cpu": _cpu(root),
         "memory": memory,
         "swap": swap_metrics,
@@ -808,8 +952,8 @@ def collect_snapshot(values: dict[str, str], *, root: Path = Path("/"), run: Run
         "services": services,
         "timers": timers,
         "pending_reboot": (root / "var/run/reboot-required").exists(),
-        "failed_packages": debian and bool(run(["dpkg", "--audit"]).stdout.strip()),
-        "clock_synchronized": run(["timedatectl", "show", "--property=NTPSynchronized", "--value"]).stdout.strip() == "yes",
+        "failed_packages": audit is not None and bool(audit.stdout.strip()),
+        "clock_synchronized": clock.stdout.strip() == "yes",
         "backup": _backup_state(values, run),
         "reconciliation": reconciliation,
         "docker_network_headroom": docker_network_headroom,
@@ -1250,7 +1394,7 @@ def _local(args: argparse.Namespace) -> int:
         values.update(load_monitoring_config(args.monitoring_config))
         thresholds = thresholds_from(values)
     except (OSError, UnicodeError, ValueError):
-        if environment.get("CI_FLEET_STATUS_REPORTING_REQUIRED") != "1":
+        if environment.get("CI_FLEET_FIRST_LKG") == "1" or environment.get("CI_FLEET_STATUS_REPORTING_REQUIRED") != "1":
             raise
         config_invalid = True
         values = environment

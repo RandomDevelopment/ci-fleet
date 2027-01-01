@@ -500,6 +500,11 @@ fi
 if [[ ${{1:-}} == */desired_state.py && ${{2:-}} == validate ]]; then exit 0; fi
 exec {shlex.quote(real_python)} "$@"
 ''')
+        state = json.loads(self.state_file.read_bytes())
+        state.update(installed_at="2026-01-01T00:00:00Z", configuration_approval_required=True,
+                     configuration_recovery_required=False,
+                     config_tree=fixtures.git("rev-parse", self.baseline + "^{tree}", cwd=self.config_repo).stdout.strip())
+        self.state_file.write_text(json.dumps(state))
         policy = self.td / "etc/ci-fleet"
         policy.mkdir(parents=True)
         (policy / "config-review-required").write_text("1\n")

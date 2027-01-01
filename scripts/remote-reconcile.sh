@@ -22,6 +22,7 @@ config_review_root=${CI_FLEET_ROOT_PREFIX:-}
 [[ -z "$config_review_root" || ${CI_FLEET_TESTING:-0} == 1 ]] || { echo 'ERROR: root prefix is test-only' >&2; exit 2; }
 config_review_policy=$config_review_root/etc/ci-fleet/config-review-policy.json
 config_review_required=$config_review_root/etc/ci-fleet/config-review-required
+config_review_baselines=$config_review_root/etc/ci-fleet/config-review-baselines.json
 token_script=$script_dir/github-app-token.sh
 reconcile_state_dir=${CI_FLEET_RECONCILE_STATE_DIR:-/var/lib/ci-fleet/reconcile}
 reconcile_state_file=$reconcile_state_dir/state.json
@@ -41,6 +42,7 @@ usage() {
 usage:
   remote-reconcile.sh [--check-only] [--installed-ref] [--no-op]
   remote-reconcile.sh --accept-installed
+  remote-reconcile.sh --record-first-lkg OPERATION
 
   Fetches the desired-state repository at the current default-branch HEAD,
   validates it, and reconciles the controller if a newer commit is available.
@@ -53,9 +55,17 @@ usage:
   --accept-installed Verify only the locked installed commit and full health,
                 then accept it as LKG without applying or repairing configuration.
                 Incompatible with --check-only, --installed-ref, --no-op and --ref.
+  --record-first-lkg OPERATION
+                Record a drained pre-enrollment baseline with external authorization.
+                Run alone. Never install, upgrade or repair.
   --no-op       Log what would be done without side effects.
 EOF
 }
+
+if [[ ${1:-} == --record-first-lkg ]]; then
+  [[ $# == 2 ]] || { usage; exit 2; }
+  exec /usr/bin/python3 -EBs "$script_dir/first_lkg.py" "$2"
+fi
 
 while (($#)); do
   case "$1" in
@@ -234,27 +244,39 @@ load_installed_state() {
     return 1
   fi
   local values
-  if ! values=$(python3 - "$state_file" <<'PY'
-import json, os, stat, sys
+  if ! values=$(python3 -IB - "$state_file" "$script_dir" "$config_review_baselines" \
+    "$config_review_policy" "$config_review_required" 2>/dev/null <<'PY'
+import os, stat, sys
+sys.path.insert(0, sys.argv[2])
+from managed_image_identity import MAX_STATE, installation_metadata, json_value
+
 descriptor = os.open(sys.argv[1], os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-with os.fdopen(descriptor, encoding="utf-8") as handle:
+with os.fdopen(descriptor, "rb") as handle:
     metadata = os.fstat(handle.fileno())
     owner = os.geteuid() if os.environ.get("CI_FLEET_TESTING") == "1" else 0
     if not stat.S_ISREG(metadata.st_mode) or stat.S_IMODE(metadata.st_mode) != 0o600 or metadata.st_uid != owner or metadata.st_nlink != 1:
         raise ValueError("installed state metadata is unsafe")
-    state = json.load(handle)
+    raw = handle.read(MAX_STATE + 1)
+if any(os.path.lexists(path) for path in sys.argv[3:]):
+    state = installation_metadata(raw, sys.argv[3])
+else:
+    state = json_value(raw, MAX_STATE)
+    if not {"configuration_approval_required", "configuration_recovery_required", "config_tree"}.isdisjoint(state):
+        raise ValueError("missing configuration approval files")
 for key in ("config_repository", "config_ref", "controller", "controller_state"):
     print(state[key])
+print(state.get("config_tree", "-"))
 PY
   ); then
     return 1
   fi
   mapfile -t vals <<<"$values"
-  [[ ${#vals[@]} == 4 ]] || return 1
+  [[ ${#vals[@]} == 5 ]] || return 1
   installed_config_repo=${vals[0]}
   installed_config_ref=${vals[1]}
   installed_controller=${vals[2]}
   installed_controller_state=${vals[3]}
+  installed_config_tree=${vals[4]}
 }
 
 installed_verification_pending() {
@@ -599,8 +621,12 @@ if ! flock -w "$lock_wait_seconds" 9; then
   exit 2
 fi
 
-# Load installed state
-load_installed_state || die "no installed state found at $state_file"
+# Refusing an untrusted baseline must preserve any pending health obligation.
+if ! load_installed_state; then
+  printf '%s\n' 'RECONCILE_ERROR: installed state or approval baseline rejected' >&2
+  [[ -f "$state_file" ]] || exit 2
+  exit 3
+fi
 [[ "$installed_config_repo" =~ ^[A-Za-z0-9][A-Za-z0-9_.-]*/[A-Za-z0-9_.-]+$ &&
    ${installed_config_repo#*/} != . && ${installed_config_repo#*/} != .. ]] || die 'installed config repository must be OWNER/REPOSITORY'
 [[ "$installed_config_ref" =~ ^[0-9a-f]{40}$ ]] || die "installed config ref is not a full lowercase commit SHA"
@@ -675,8 +701,15 @@ if [[ -n "$explicit_ref" ]]; then
     "$state_file" "$config_review_root/opt/ci-fleet/current" "$lkg_dir/metadata.json" || die 'explicit recovery policy rejected'
 fi
 
-if [[ -e "$config_review_policy" || -L "$config_review_policy" || -e "$config_review_required" || -L "$config_review_required" ]]; then
-  desired_tree=$(git -C "$temp_dir/config-repo" rev-parse "$desired_commit^{tree}") || die 'configuration tree is unavailable'
+if [[ "$installed_config_tree" != - || -e "$config_review_policy" || -L "$config_review_policy" ||
+      -e "$config_review_required" || -L "$config_review_required" ||
+      -e "$config_review_baselines" || -L "$config_review_baselines" ]]; then
+  if [[ "$installed_config_tree" == - ]] ||
+     ! desired_tree=$(git -C "$temp_dir/config-repo" rev-parse "$desired_commit^{tree}") ||
+     [[ "$desired_commit" == "$installed_config_ref" && "$desired_tree" != "$installed_config_tree" ]]; then
+    printf '%s\n' 'RECONCILE_ERROR: configuration tree or approval baseline rejected' >&2
+    exit 3
+  fi
   if ! python3 "$script_dir/verify_config_approval.py" --policy "$config_review_policy" \
     --repository "$installed_config_repo" --commit "$desired_commit" --tree "$desired_tree" --installed-state "$state_file" \
     <"$temp_dir/reconcile-token"; then

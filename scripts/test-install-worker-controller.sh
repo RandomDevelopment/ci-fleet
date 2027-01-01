@@ -189,7 +189,11 @@ case "${1:-}" in
       printf '%s no\n' "$(<"$status_file")"
     elif [[ "$*" == *'.Config.Env'* ]]; then
       [[ -n "${FAKE_CONTROLLER_ENV_FILE:-}" && -f "$FAKE_CONTROLLER_ENV_FILE" ]] || exit 1
-      cat "$FAKE_CONTROLLER_ENV_FILE"
+      if [[ "$3" == '{{json .Config.Env}}' ]]; then
+        jq -Rn '[inputs]' < "$FAKE_CONTROLLER_ENV_FILE"
+      else
+        cat "$FAKE_CONTROLLER_ENV_FILE"
+      fi
     elif [[ "$*" == *'.Mounts'* ]]; then
       if [[ -f "$state.observer-mount" ]]; then printf 'bind %s/var/lib/ci-fleet-observer/private true\n' "${CI_FLEET_ROOT_PREFIX:?}"; fi
     elif [[ "$*" == *'org.opencontainers.image.revision'* ]]; then

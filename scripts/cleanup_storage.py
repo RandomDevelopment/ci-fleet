@@ -20,7 +20,7 @@ import cleanup_networks as coordination
 from endpoint_diagnostics import CLEANUP_CODES
 import endpoint_snapshot_store as store
 from desired_state import load_engine_capabilities, parse_env
-from managed_image_identity import read_bindings
+from managed_image_identity import first_lkg_controller_matches, json_value, read_bindings
 
 PREFIX = coordination.LABEL_PREFIX
 ADMISSION = "exclusive-fleet-daemon-v1"
@@ -112,6 +112,8 @@ def docker_json(path: str):
         body = response.read(64 * 1024**2 + 1)
         if response.status != 200 or len(body) > 64 * 1024**2:
             raise ValueError("Docker inventory unavailable or too large")
+        if os.environ.get("CI_FLEET_FIRST_LKG") == "1":
+            return json_value(body, 64 * 1024**2)
         return json.loads(body)
     finally:
         connection.close()
@@ -417,6 +419,24 @@ class RunStatus:
         return status
 
 
+def report_first_lkg_inventory(containers: list[dict]) -> str:
+    # Cleanup sees the full daemon, including unexpired and unlabelled jobs.
+    state = "missing" if not containers else "invalid"
+    managed = ""
+    if len(containers) == 1:
+        item = containers[0]
+        if (re.fullmatch("[0-9a-f]{64}", item.get("Id", ""))
+                and item.get("Names") == ["/ci-fleet-controller-1"]
+                and first_lkg_controller_matches(item, os.environ)):
+            state = item["State"]
+            # The controller image and runner image both carry managed=true.
+            if PREFIX + "managed" in item["Labels"]:
+                managed = "managed "
+    identity = containers[0]["Id"] if state in ("created", "exited") else ""
+    print(f"FIRST_LKG_INVENTORY {managed}{state} {identity}".rstrip())
+    return identity
+
+
 def report_workloads(usage: dict) -> None:
     runs = RunStatus()
     for container in usage["Containers"]:
@@ -429,7 +449,7 @@ def report_workloads(usage: dict) -> None:
         print(f"REPORT container {container['Id']} state={container.get('State', 'unknown')} {status}; no run-based removal")
 
 
-def cleanup_storage(*, apply: bool, usage: dict | None = None, observe=None) -> None:
+def cleanup_storage(*, apply: bool, usage: dict | None = None, observe=None, first_lkg_controller=None) -> None:
     admission = os.environ.get("CI_FLEET_DOCKER_STORAGE_RETENTION", "")
     if admission not in {"", ADMISSION}:
         raise ValueError("unknown Docker storage retention admission")
@@ -439,6 +459,16 @@ def cleanup_storage(*, apply: bool, usage: dict | None = None, observe=None) -> 
     if usage is None:
         usage = docker_usage()
     used = disk_percent()
+    if not apply and os.environ.get("CI_FLEET_FIRST_LKG") == "1":
+        identity = report_first_lkg_inventory(usage["Containers"])
+        if first_lkg_controller is not None:
+            if identity != first_lkg_controller.get("Id", ""):
+                raise ValueError("controller identity changed during inventory")
+            if identity and "NetworkSettings" in usage["Containers"][0]:
+                if usage["Containers"][0]["NetworkSettings"] != first_lkg_controller.get("NetworkSettings"):
+                    raise ValueError("controller networks changed during inventory")
+        if not 0 <= used < 80:
+            raise ValueError("Docker usage prevents first LKG publication")
     protected = protected_images(usage)
     references = {item["ImageID"] for item in usage["Containers"]}
     parents = {item.get("ParentId") for item in usage["Images"]}
@@ -507,7 +537,12 @@ def main():
 
     try:
         diagnostic_usage = {"Containers": docker_containers()}
-        report_workloads(diagnostic_usage)
+        first_lkg_controller = None
+        if not args.apply and os.environ.get("CI_FLEET_FIRST_LKG") == "1":
+            containers = diagnostic_usage["Containers"]
+            first_lkg_controller = containers[0] if report_first_lkg_inventory(containers) else {}
+        else:
+            report_workloads(diagnostic_usage)
 
         def maintenance(apply):
             cleanup_expired(apply=apply, instance=args.instance,
@@ -515,13 +550,13 @@ def main():
 
         def storage(apply):
             try:
-                cleanup_storage(apply=apply, observe=observe)
+                cleanup_storage(apply=apply, observe=observe, first_lkg_controller=first_lkg_controller)
             except (StorageDeferred, coordination.MaintenanceDeferred):
                 observe("storage_cleanup_deferred")
                 raise
 
         coordination.cleanup_networks(apply=args.apply, instance=args.instance, maintenance=maintenance,
-                                      storage=storage, observe=observe)
+                                      storage=storage, observe=observe, first_lkg_controller=first_lkg_controller)
         if not args.apply:
             print("DRY_RUN no changes made; pass --apply to remove eligible resources")
     except coordination.MaintenanceDeferred:

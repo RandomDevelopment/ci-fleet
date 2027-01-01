@@ -758,6 +758,182 @@ class CodexApprovalTests(unittest.TestCase):
 
 
 class InstallerGateTests(unittest.TestCase):
+    def test_drift_requires_unambiguous_controller_absence_and_empty_runner_listing(self):
+        script = installer_function("controller_status") + installer_function("managed_runner_count") + """
+set -euo pipefail
+mode=check controller_container=ci-fleet-controller-1 controller_id=worker
+code=$1 payload=$2 listing=$3 runners=$4
+docker() {
+  case "$1 $2" in
+    "inspect --format") printf '%s' "$payload"; return "$code" ;;
+    "ps -aq") printf '%s' "$listing" ;;
+    "ps --all") printf '%s' "$runners" ;;
+    *) return 99 ;;
+  esac
+}
+status=$(controller_status)
+count=$(managed_runner_count --all)
+[[ -z $status && $count == 0 ]]
+"""
+        for code, payload, listing, runners in ((1, "", "", ""), (1, "running", "", ""), (124, "", "", ""),
+                                                (124, "running", "", ""), (1, "", "found", ""), (1, "", "", "partial")):
+            with self.subTest(code=code, payload=payload, listing=listing, runners=runners):
+                result = subprocess.run(["bash", "-c", script, "_", str(code), payload, listing, runners])
+                self.assertEqual(result.returncode == 0, (code, payload, listing, runners) == (1, "", "", ""))
+
+    def test_first_lkg_check_reports_exact_controller(self):
+        script = installer_function("controller_status") + installer_function("runtime_matches") + """
+set -euo pipefail
+mode=check CI_FLEET_FIRST_LKG=1 controller_container=ci-fleet-controller-1
+note() { echo "$*"; }
+die() { exit 2; }
+payload=$1
+docker() {
+  if [[ $1 == ps ]]; then return 0; fi
+  [[ $3 == '{{.State.Status}} {{.Id}}' && -n $payload ]] || return 1
+  echo "$payload"
+}
+runtime_matches drained
+"""
+        for payload in ("", "created " + "a"*64, "exited " + "b"*64, "exited abc", "running " + "a"*64):
+            with self.subTest(payload=payload):
+                result = subprocess.run(["bash", "-c", script, "_", payload], capture_output=True, text=True)
+                if payload == "exited abc" or payload.startswith("running"):
+                    self.assertNotEqual(result.returncode, 0)
+                else:
+                    self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual(result.stdout.strip(), "FIRST_LKG_INVENTORY " + (payload or "missing"))
+
+    def test_gated_restore_rejects_unverified_checkpoint_before_use(self):
+        import hashlib
+        with tempfile.TemporaryDirectory(dir=Path.home()) as directory:
+            root = Path(directory)
+            state = root / "install-state.json"
+            pins = root / "config-review-baselines.json"
+            manager = root / "managers" / HEAD
+            manager.mkdir(parents=True)
+            (root / "manager-target").write_text(str(manager))
+            (root / "manager-target").chmod(0o600)
+            # A valid approval baseline should reach the next preflight check.
+            (root / "format-version").write_text("invalid")
+            script = installer_function("restore_checkpoint") + """
+repo_root=$1 checkpoint_dir=$2 etc_dir=$2 manager_releases=$2/managers rendered_env=$2/current testing=1
+configuration_approval_required() { return 0; }
+require_configuration_approval_capability() { return 0; }
+note() { echo "$*"; }
+restore_checkpoint
+"""
+            for role in ("active", "drained"):
+                original = dict(config_ref=PARENT, config_repository=REPOSITORY, controller="worker",
+                                controller_state=role, engine_ref=HEAD, installed_at="2026-12-31T11:00:00Z")
+                env = root / "ci-fleet.env"
+                env.write_text(f"CI_FLEET_INSTANCE=worker\nCI_FLEET_CONTROLLER_STATE={role}\nCI_FLEET_ENGINE_REF={HEAD}\n"
+                               f"CI_FLEET_CONFIG_REPOSITORY={REPOSITORY}\nCI_FLEET_CONFIG_REF={PARENT}\n")
+                env.chmod(0o600)
+                gated = dict(original, configuration_approval_required=True, config_tree=TREE,
+                             configuration_recovery_required=False)
+                for value, pin, valid in ((original, TREE, True), (gated, None, True), (original, None, False),
+                                          (original, "bad", False), (dict(original, installed_at=False), TREE, False),
+                                          (dict(original, configuration_recovery_required=True), TREE, False),
+                                          (dict(gated, configuration_approval_required=1), None, False),
+                                          (dict(gated, configuration_recovery_required=True), None, False),
+                                          (dict(gated, config_tree=False), None, False)):
+                    with self.subTest(role=role, value=value, pin=pin):
+                        state.write_text(json.dumps(value))
+                        state.chmod(0o600)
+                        pins.write_text(json.dumps({hashlib.sha256(state.read_bytes()).hexdigest(): pin} if pin else {}))
+                        pins.chmod(0o600)
+                        result = subprocess.run(["bash", "-eu", "-c", script, "fixture", ROOT, directory],
+                                                capture_output=True, text=True)
+                        self.assertEqual(result.returncode, 1, result.stderr)
+                        self.assertIn("format marker is invalid" if valid else "checkpoint approval", result.stdout)
+
+    def check_transition(self, path):
+        import hashlib
+        with tempfile.TemporaryDirectory(dir=Path.home()) as directory:
+            root = Path(directory)
+            state = root / "install-state.json"
+            candidate = root / "candidate.json"
+            pins = root / "config-review-baselines.json"
+            ref = PARENT if path == "checkpoint" else COMMIT
+            original = dict(config_repository=REPOSITORY, config_ref=ref, controller="test",
+                            installed_at="2026-12-31T12:00:00Z", configured_max_runners=1,
+                            managed_image_bindings={"engine": HEAD})
+            desired = dict(original, config_tree=TREE, configuration_approval_required=True,
+                           configuration_recovery_required=False)
+            del desired["installed_at"]
+            candidate.write_text(json.dumps(desired))
+            state.write_text(json.dumps(original))
+            state.chmod(0o600)
+            pins.write_text(json.dumps({hashlib.sha256(state.read_bytes()).hexdigest(): TREE}))
+            pins.chmod(0o600)
+            if path == "checkpoint":
+                checkpoint = root / "checkpoint.json"
+                state.rename(checkpoint)
+                subprocess.run(["install", "-m", "0600", checkpoint, state], check=True)
+            if path == "lkg":
+                recovery = root / "recovery.json"
+                recovery.write_text(json.dumps(dict(desired, configuration_recovery_required=True)))
+                script = installer_function("activate_candidate") + r"""
+temporary=$1 state_root=$1 etc_dir=$1/etc checkpoints_dir=$1/checkpoints
+candidate_metadata=$1/recovery.json candidate_env=$1/env rendered_env=$1/etc/env
+current_link=$1/installed-link release_dir=$1/release state_file=$1/install-state.json
+systemd_dir=$1 target_state=drained restore_lkg=true mode=upgrade
+timer_names=() optional_unit_names=() staging_paths=()
+touch "$candidate_env"
+for fn in restore_reviewed_image_tags managed_images_match remove_inactive_managed_runners install_manager install_systemd_units compose runtime_matches systemctl; do
+  eval "$fn() { :; }"
+done
+activate_candidate false
+"""
+                subprocess.run(["bash", "-eu", "-c", script, "fixture", directory], check=True)
+                self.assertIs(json.loads(recovery.read_bytes())["configuration_recovery_required"], True)
+
+            def matches():
+                script = installer_function("state_matches") + """
+repo_root=$1 etc_dir=$2 state_file=$2/install-state.json candidate_metadata=$2/candidate.json
+testing=1 mode=check restore_lkg=false config_review_policy=$2/config-review-policy.json
+state_matches
+"""
+                return subprocess.run(["bash", "-eu", "-c", script, "fixture", ROOT, directory],
+                                      capture_output=True, text=True)
+            good = state.read_bytes()
+            result = matches()
+            self.assertEqual(result.returncode, 0, result.stderr)
+            self.assertEqual(state.read_bytes(), good)
+            for key, value in (("configured_max_runners", True), ("config_tree", HEAD),
+                               ("configuration_approval_required", 1), ("configuration_recovery_required", True),
+                               ("managed_image_bindings", {}), ("config_ref", HEAD)):
+                with self.subTest(field=key):
+                    state.write_text(json.dumps({**json.loads(good), key: value}))
+                    self.assertNotEqual(matches().returncode, 0)
+            for timestamp in (False, None, "2026-02-30T00:00:00Z", "2026-01-01T12:00:00"):
+                with self.subTest(timestamp=timestamp):
+                    changed = json.loads(good)
+                    if timestamp is None:
+                        del changed["installed_at"]
+                    else:
+                        changed["installed_at"] = timestamp
+                    state.write_text(json.dumps(changed))
+                    self.assertNotEqual(matches().returncode, 0)
+            state.write_bytes(good)
+            if path != "lkg":
+                pins.write_text("{}")
+                self.assertNotEqual(matches().returncode, 0)
+            else:
+                state.write_text(json.dumps(original))
+                pins.unlink()
+                self.assertNotEqual(matches().returncode, 0)
+
+    def test_first_gated_check_of_pinned_installation(self):
+        self.check_transition("activation")
+
+    def test_gated_check_after_pre_enrollment_checkpoint_restore(self):
+        self.check_transition("checkpoint")
+
+    def test_gated_check_after_lkg_reinstall(self):
+        self.check_transition("lkg")
+
     def test_recovery_option_requires_an_inherited_upgrade_lock(self):
         result = subprocess.run(["bash", str(ROOT / "scripts" / "install-worker-controller.sh"),
                                  "--upgrade", "--restore-last-known-good"],
