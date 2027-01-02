@@ -9,6 +9,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import subprocess
@@ -247,7 +248,12 @@ def past_creation_grace(item: dict, now: int) -> bool:
 
 def inspect_network(network_id: str) -> dict | None:
     try:
-        payload = json.loads(docker("network", "inspect", network_id))
+        raw = docker("network", "inspect", network_id)
+        if os.environ.get("CI_FLEET_FIRST_LKG") == "1":
+            from managed_image_identity import json_value
+            payload = json_value(raw.encode())
+        else:
+            payload = json.loads(raw)
     except subprocess.CalledProcessError:
         if network_id not in docker("network", "ls", "-q", "--no-trunc").splitlines():
             return None
@@ -274,17 +280,63 @@ def protected_network(item: dict) -> bool:
     )
 
 
-def remove_networks(*, apply: bool, instance: str, pools: list[ipaddress.IPv4Network], observe=None) -> None:
+def stopped_networks_match(controller: dict, references: dict[str, str]) -> bool:
+    """Compare the container's network view with the reverse Docker filters."""
+    if "NetworkSettings" not in controller:
+        return True
+    settings = controller["NetworkSettings"]
+    networks = settings.get("Networks") if isinstance(settings, dict) else None
+    if not isinstance(networks, dict) or networks.keys() != references.keys():
+        return False
+    for name, endpoint in networks.items():
+        if not isinstance(endpoint, dict) or endpoint.get("NetworkID") != references[name]:
+            return False
+        for key in ("EndpointID", "IPAddress", "Gateway", "GlobalIPv6Address", "IPv6Gateway", "MacAddress"):
+            if endpoint.get(key, "") != "":
+                return False
+        for key in ("IPPrefixLen", "GlobalIPv6PrefixLen"):
+            if type(endpoint.get(key, 0)) is not int or endpoint.get(key, 0) != 0:
+                return False
+    return True
+
+
+def remove_networks(*, apply: bool, instance: str, pools: list[ipaddress.IPv4Network], observe=None,
+                    first_lkg_controller: dict | None = None) -> None:
+    controller_networks = {}
+    seen_names = set()
+    seen_ids = set()
     now = int(time.time())
     for network_id in docker("network", "ls", "-q", "--no-trunc").splitlines():
+        if first_lkg_controller is not None:
+            if not re.fullmatch("[0-9a-f]{64}", network_id) or network_id in seen_ids:
+                print("KEEP network invalid-or-duplicate-id")
+                continue
+            seen_ids.add(network_id)
         item = inspect_network(network_id)
         if item is None:
+            if first_lkg_controller is not None:
+                print(f"KEEP network {network_id} disappeared-during-inventory")
             continue
         name = item["Name"]
         labels = item.get("Labels") or {}
-        if protected_network(item):
-            continue
-        if has_containers(item, network_id):
+        if first_lkg_controller is not None:
+            # A stopped controller can reference a network but cannot have a live endpoint.
+            if (item.get("Containers") != {} or item.get("Id") != network_id
+                    or not isinstance(name, str) or not name or name in seen_names):
+                print(f"KEEP network {network_id} unverified-attachments")
+                continue
+            seen_names.add(name)
+            references = docker("ps", "-aq", "--no-trunc", "--filter", f"network={network_id}",
+                                "--filter", f"network={name}").splitlines()
+            if references:
+                if not first_lkg_controller or references != [first_lkg_controller["Id"]]:
+                    print(f"KEEP network {network_id} unexpected-container")
+                else:
+                    controller_networks[name] = network_id
+                continue
+            if protected_network(item):
+                continue
+        elif protected_network(item) or has_containers(item, network_id):
             continue
         expires = labels.get(f"{LABEL_PREFIX}expires-at", "")
         expired = (
@@ -328,14 +380,19 @@ def remove_networks(*, apply: bool, instance: str, pools: list[ipaddress.IPv4Net
                         raise
         else:
             print(f"WOULD_REMOVE network {name} {reason}")
+    if first_lkg_controller is not None:
+        if not stopped_networks_match(first_lkg_controller, controller_networks):
+            print("KEEP network controller inconsistent-attachments")
+        print("FIRST_LKG_NETWORKS " + json.dumps(sorted(controller_networks)))
 
 
-def cleanup_networks(*, apply: bool, instance: str, maintenance=None, storage=None, observe=None) -> None:
+def cleanup_networks(*, apply: bool, instance: str, maintenance=None, storage=None, observe=None,
+                     first_lkg_controller: dict | None = None) -> None:
     pools = configured_pools()
     if not apply:
         if maintenance is not None:
             maintenance(False)
-        remove_networks(apply=False, instance=instance, pools=pools)
+        remove_networks(apply=False, instance=instance, pools=pools, first_lkg_controller=first_lkg_controller)
         if storage is not None:
             storage(apply=False)
         return

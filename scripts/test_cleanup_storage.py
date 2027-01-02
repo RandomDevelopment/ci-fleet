@@ -40,7 +40,228 @@ def usage():
     return {"Images": [image()], "Containers": [], "BuildCache": [cache()]}
 
 
+FIRST_ENV = {"CI_FLEET_FIRST_LKG": "1", "CI_FLEET_CONTROLLER_RUNTIME_IMAGE_ID": IMAGE,
+             "CI_FLEET_CONTROLLER_IMAGE_DIGEST": OTHER, "CI_FLEET_ENGINE_REF": "e"*40}
+
+
+def stopped_controller():
+    return dict(Id="a"*64, Names=["/ci-fleet-controller-1"], State="exited", ImageID=IMAGE,
+                Labels={"com.docker.compose.project": "ci-fleet", "com.docker.compose.service": "controller",
+                        cleanup.PREFIX + "reviewed-image": OTHER})
+
+
 class StorageTests(unittest.TestCase):
+    def test_stopped_controller_requires_the_reviewed_image_and_service(self):
+        controller = stopped_controller()
+        for key in ("ImageID", "com.docker.compose.service", cleanup.PREFIX + "reviewed-image"):
+            for value in (None, "sha256:" + "c"*64):
+                item = stopped_controller()
+                fields = item if key == "ImageID" else item["Labels"]
+                if value is None:
+                    del fields[key]
+                else:
+                    fields[key] = value
+                with self.subTest(key=key, value=value), patch.dict(os.environ, FIRST_ENV, clear=True), redirect_stdout(io.StringIO()):
+                    self.assertEqual(cleanup.report_first_lkg_inventory([controller]), controller["Id"])
+                    self.assertEqual(cleanup.report_first_lkg_inventory([item]), "")
+
+    def test_stopped_controller_rejects_conflicting_inventory_evidence(self):
+        for changes in ({"Image": OTHER}, {"Image": OTHER.removeprefix("sha256:")},
+                        {"Status": "Up 2 minutes"}, {"Status": "Created"},
+                        {"revision": "9"*40}, {"revision": None}):
+            item = dict(stopped_controller(), Status="Exited (0) 2 minutes ago", Image=IMAGE)
+            item["Labels"][cleanup.PREFIX + "managed"] = "true"
+            item["Labels"][cleanup.PREFIX + "network-cleanup-lock"] = "v2"
+            revision = changes.get("revision", FIRST_ENV["CI_FLEET_ENGINE_REF"])
+            if revision is not None:
+                item["Labels"]["org.opencontainers.image.revision"] = revision
+            if "revision" not in changes:
+                item.update(changes)
+            with self.subTest(changes=changes), patch.dict(os.environ, FIRST_ENV, clear=True), redirect_stdout(io.StringIO()):
+                self.assertEqual(cleanup.report_first_lkg_inventory([item]), "")
+
+    def test_first_lkg_accepts_inherited_controller_label_without_runner_labels(self):
+        for state in ("created", "exited"):
+            for extra, valid in (({}, True), ({"kind": "runner"}, False), ({"run-id": "1"}, False),
+                                 ({"managed": "false"}, False)):
+                controller = dict(stopped_controller(), State=state, Status=state.title(), Image="controller:local")
+                controller["Labels"]["org.opencontainers.image.revision"] = FIRST_ENV["CI_FLEET_ENGINE_REF"]
+                controller["Labels"][cleanup.PREFIX + "network-cleanup-lock"] = "v2"
+                controller["Labels"].update({cleanup.PREFIX + k: v for k, v in {"managed": "true", **extra}.items()})
+                with self.subTest(state=state, extra=extra), patch.dict(os.environ, FIRST_ENV, clear=True), \
+                        redirect_stdout(io.StringIO()) as out:
+                    actual = cleanup.report_first_lkg_inventory([controller])
+                    self.assertEqual(actual, controller["Id"] if valid else "")
+                    if valid:
+                        self.assertEqual(out.getvalue().strip(), f"FIRST_LKG_INVENTORY managed {state} {actual}")
+
+    def test_first_lkg_requires_the_selected_platform_manifest_when_reported(self):
+        manifest = {"mediaType": "application/vnd.oci.image.manifest.v1+json",
+                    "digest": "sha256:" + "c"*64, "size": 420}
+        platform = {"os": "linux", "architecture": "amd64"}
+        expected = dict(FIRST_ENV, CI_FLEET_FIRST_LKG_MANIFEST=json.dumps(manifest))
+        for state in ("created", "exited"):
+            for change in ({}, {"digest": "sha256:" + "d"*64}, {"digest": IMAGE}, {"digest": OTHER},
+                           {"size": 419}, {"size": True}, {"mediaType": "invalid"},
+                           {"platform": dict(platform, os="windows")}, {"platform": dict(platform, architecture="arm64")},
+                           {"platform": dict(platform, variant="v8")}, {"platform": None}):
+                desc = dict(manifest, platform=platform) | change
+                item = dict(stopped_controller(), State=state, ImageManifestDescriptor=desc)
+                with self.subTest(state=state, change=change), patch.dict(os.environ, expected, clear=True), \
+                        redirect_stdout(io.StringIO()):
+                    self.assertEqual(cleanup.report_first_lkg_inventory([item]), "" if change else item["Id"])
+        with patch.dict(os.environ, dict(expected, CI_FLEET_FIRST_LKG_MANIFEST="null"), clear=True), \
+                redirect_stdout(io.StringIO()):
+            controller = stopped_controller()
+            self.assertEqual(cleanup.report_first_lkg_inventory([controller]), controller["Id"])
+            controller["ImageManifestDescriptor"] = dict(manifest, platform=platform)
+            self.assertEqual(cleanup.report_first_lkg_inventory([controller]), "")
+
+    def test_first_lkg_accounting_checks_the_controller_manifest(self):
+        controller = stopped_controller()
+        manifest = {"mediaType": "application/vnd.oci.image.manifest.v1+json", "size": 420,
+                    "digest": "sha256:" + "c"*64}
+        env = dict(FIRST_ENV, CI_FLEET_DOCKER_STORAGE_RETENTION=cleanup.ADMISSION,
+                   CI_FLEET_FIRST_LKG_MANIFEST=json.dumps(manifest))
+        other = dict(manifest, digest="sha256:" + "d"*64, platform={"os": "linux", "architecture": "amd64"})
+        storage = dict(usage(), Containers=[dict(controller, ImageManifestDescriptor=other)])
+        with patch.dict(os.environ, env, clear=True), patch.object(cleanup, "disk_percent", return_value=1), \
+                patch.object(cleanup, "protected_images", return_value=set()), redirect_stdout(io.StringIO()):
+            with self.assertRaises(ValueError):
+                cleanup.cleanup_storage(apply=False, usage=storage, first_lkg_controller=controller)
+
+    def test_first_lkg_rejects_conflicting_controller_labels(self):
+        for key, value in (("instance", "other"), ("scale-set", "runners"), ("created-at", "1"),
+                           ("expires-at", "2"), ("network-cleanup-lock", "v1"), ("network-cleanup-lock", None),
+                           ("oneoff", "True")):
+            controller = stopped_controller()
+            labels = controller["Labels"]
+            labels.update({cleanup.PREFIX + "managed": "true", cleanup.PREFIX + "network-cleanup-lock": "v2",
+                           "org.opencontainers.image.revision": FIRST_ENV["CI_FLEET_ENGINE_REF"]})
+            if value is None:
+                del labels[cleanup.PREFIX + key]
+            else:
+                labels[("com.docker.compose." if key == "oneoff" else cleanup.PREFIX) + key] = value
+            with self.subTest(key=key, value=value), patch.dict(os.environ, FIRST_ENV, clear=True), redirect_stdout(io.StringIO()):
+                self.assertEqual(cleanup.report_first_lkg_inventory([controller]), "")
+
+    def test_first_lkg_rejects_duplicate_docker_fields(self):
+        with patch.dict(os.environ, FIRST_ENV, clear=True), patch.object(cleanup.socket, "socket"), \
+                patch.object(cleanup.http.client, "HTTPConnection") as connection:
+            response = connection.return_value.getresponse.return_value
+            response.status = 200
+            response.read.return_value = b'[{"Labels":{"service":"runner","service":"controller"}}]'
+            with self.assertRaises(ValueError):
+                cleanup.docker_containers()
+        with patch.dict(os.environ, FIRST_ENV, clear=True), patch.object(cleanup.coordination, "docker",
+                return_value='[{"Containers":{"job":{}},"Containers":{}}]'):
+            with self.assertRaises(ValueError):
+                cleanup.coordination.inspect_network("a"*64)
+
+    def test_first_lkg_checks_both_sides_of_network_references(self):
+        net = "d"*64
+        name = "ci-fleet_default"
+        controller = stopped_controller()
+        def docker(*args):
+            if args[:2] == ("volume", "ls"):
+                return ""
+            if args[:2] == ("network", "ls"):
+                return net
+            if args[:2] == ("network", "inspect"):
+                return json.dumps([dict(Name=name, Id=net, Containers={})])
+            self.assertEqual(args[:2], ("ps", "-aq"))
+            return reference
+
+        for change, reference, ok in (({}, controller["Id"], True), ({"EndpointID": ""}, controller["Id"], True),
+                ({"EndpointID": "e"*64}, controller["Id"], False), ({"NetworkID": "e"*64}, controller["Id"], False),
+                ({"IPAddress": "172.22.0.5"}, controller["Id"], False), ({"Gateway": "172.22.0.1"}, controller["Id"], False),
+                ({"GlobalIPv6Address": "fd00::1"}, controller["Id"], False), ({}, "", False)):
+            controller["NetworkSettings"] = {"Networks": {name: {"NetworkID": net, **change}}}
+            with self.subTest(change=change, reference=reference), patch.dict(os.environ, FIRST_ENV, clear=True), \
+                    patch.object(sys, "argv", ["cleanup"]), patch.object(cleanup, "docker_containers", return_value=[controller]), \
+                    patch.object(cleanup.coordination, "docker", side_effect=docker), redirect_stdout(io.StringIO()) as output:
+                cleanup.main()
+                self.assertEqual("KEEP network " not in output.getvalue(), ok, output.getvalue())
+
+    def test_first_lkg_requires_unique_full_network_ids(self):
+        def docker(*args):
+            if args[:2] == ("network", "ls"):
+                return listed
+            if args[:2] == ("network", "inspect"):
+                return json.dumps([dict(Name=next(names), Id=args[-1], Containers={})])
+            return ""
+
+        for listed in ("d"*12, "d"*64 + "\n" + "d"*64):
+            names = iter(("host", "none"))
+            with self.subTest(listed=listed), patch.object(cleanup.coordination, "docker", side_effect=docker), \
+                    redirect_stdout(io.StringIO()) as output:
+                cleanup.coordination.remove_networks(apply=False, instance="", pools=[], first_lkg_controller={})
+                self.assertIn("KEEP network ", output.getvalue())
+
+    def test_first_lkg_network_references_must_match_the_stopped_controller(self):
+        controller = stopped_controller()
+        job = {"b"*64: {"Name": "ci-runner-1"}}
+        def docker(*args):
+            if args[:2] == ("volume", "ls"):
+                return ""
+            if args[:2] == ("network", "ls"):
+                return "d"*64
+            if args[:2] == ("network", "inspect"):
+                return json.dumps([dict(Name=name, Id="d"*64, Containers=attachments)])
+            self.assertEqual(args[:2], ("ps", "-aq"))
+            return reference
+
+        for name in ("job_net", "ci-fleet_default"):
+            for containers, attachments, reference, ok in (([], {}, "", True), ([], job, "", False),
+                    ([], {}, "b"*12, False), ([], None, "", False), ([controller], {}, "a"*64, True),
+                    ([controller], {}, "a"*12, False), ([controller], {}, "b"*64, False),
+                    ([controller], {}, "b"*12, False), ([controller], job, "a"*12, False),
+                    ([controller], {}, "a"*12+"\n"+"b"*12, False)):
+                with self.subTest(name=name, attachments=attachments, reference=reference, present=bool(containers)), \
+                        patch.dict(os.environ, FIRST_ENV, clear=True), \
+                        patch.object(sys, "argv", ["cleanup"]), patch.object(cleanup, "docker_containers", return_value=containers), \
+                        patch.object(cleanup.coordination, "docker", side_effect=docker), redirect_stdout(io.StringIO()) as output:
+                    cleanup.main()
+                    self.assertEqual("KEEP network " not in output.getvalue(), ok, output.getvalue())
+
+    def test_first_lkg_disallows_a_different_stopped_controller_in_storage(self):
+        controller = stopped_controller()
+        storage = dict(usage(), Containers=[dict(controller, Id="b"*64)])
+        with patch.dict(os.environ, dict(FIRST_ENV, CI_FLEET_DOCKER_STORAGE_RETENTION=cleanup.ADMISSION), clear=True), \
+                patch.object(sys, "argv", ["cleanup"]), patch.object(cleanup, "docker_containers", return_value=[controller]), \
+                patch.object(cleanup.coordination, "docker", return_value=""), patch.object(cleanup, "docker_usage", return_value=storage), \
+                patch.object(cleanup, "disk_percent", return_value=79), patch.object(cleanup, "protected_images", return_value=set()):
+            with self.assertRaises(ValueError):
+                cleanup.main()
+
+    def test_first_lkg_storage_dry_run_rechecks_usage_and_workloads(self):
+        with patch.dict(os.environ, dict(FIRST_ENV, CI_FLEET_DOCKER_STORAGE_RETENTION=cleanup.ADMISSION), clear=True), \
+                patch.object(cleanup, "protected_images", return_value=set()), \
+                patch.object(cleanup, "disk_percent", side_effect=[79, 80]), redirect_stdout(io.StringIO()) as output:
+            accounting = usage()
+            accounting["Containers"] = [{"ImageID": IMAGE, "State": "running"}]
+            cleanup.cleanup_storage(apply=False, usage=accounting)
+            self.assertIn("FIRST_LKG_INVENTORY invalid", output.getvalue().splitlines())
+            with self.assertRaises(ValueError):
+                cleanup.cleanup_storage(apply=False, usage=usage())
+
+    def test_first_lkg_dry_run_accounts_for_every_container_without_job_lookups(self):
+        controller = stopped_controller()
+        runner = dict(Id="b"*64, Names=["/job"], State="running",
+                      Labels={cleanup.PREFIX+"managed": "true", cleanup.PREFIX+"run-id": "42"})
+        for containers, state in (([], "missing"), ([controller], "exited"), ([dict(controller, State="created")], "created"),
+                                  ([runner], "invalid"), ([dict(runner, State="exited")], "invalid"),
+                                  ([dict(runner, Labels={})], "invalid"), ([controller, runner], "invalid"),
+                                  ([dict(controller, State="running")], "invalid"), ([dict(controller, Labels=runner["Labels"])], "invalid")):
+            with self.subTest(containers=containers), patch.dict(os.environ, FIRST_ENV, clear=True), \
+                    patch.object(sys, "argv", ["cleanup"]), patch.object(cleanup, "docker_containers", return_value=containers), \
+                    patch.object(cleanup.coordination, "docker", return_value=""), patch.object(cleanup.RunStatus, "get") as lookup, \
+                    redirect_stdout(io.StringIO()) as output:
+                cleanup.main()
+                lookup.assert_not_called()
+                expected = state + " " + controller["Id"] if state in ("exited", "created") else state
+                self.assertIn("FIRST_LKG_INVENTORY " + expected, output.getvalue().splitlines())
+
     def test_failed_cleanup_never_waits_for_the_observer_to_finish(self):
         with patch.object(sys, "argv", ["cleanup", "--apply", "--instance", "fixture"]), \
                 patch.dict(os.environ, {"CI_FLEET_ENDPOINT_UI_ENABLED": "1"}), \
@@ -454,7 +675,7 @@ class StorageTests(unittest.TestCase):
             cleanup.main()
         accounting.assert_called_once()
         containers.assert_called_once()
-        networks.assert_called_once_with(apply=False, instance="", pools=[])
+        networks.assert_called_once_with(apply=False, instance="", pools=[], first_lkg_controller=None)
         mutate.assert_not_called()
 
     def test_applying_refreshes_inventory_after_expired_container_removal(self):

@@ -25,6 +25,7 @@ before host acceptance; regular-tar-only native compatibility is unmeasured.
 import argparse
 import base64
 from contextlib import contextmanager
+from datetime import datetime
 import hashlib
 import json
 import math
@@ -134,23 +135,41 @@ def _check_protection(metadata, directory=False, private=False):
         require(not metadata.st_mode & 0o077, "binding state must be root private")
 
 
-def protected_read(path, *, private=False, limit=MAX_STATE):
-    """Open every component with dirfd/O_NOFOLLOW, then bound descriptor reads."""
+@contextmanager
+def protected_directory(path):
+    """Keep the verified directory open through use."""
     path = Path(path)
     require(".." not in path.parts, "noncanonical protected path")
     path = Path(os.path.abspath(path))
     directory = os.open("/", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
         _check_protection(os.fstat(directory), directory=True)
-        for part in path.parts[1:-1]:
+        for part in path.parts[1:]:
             following = os.open(part, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=directory)
             os.close(directory)
             directory = following
             _check_protection(os.fstat(directory), directory=True)
+        yield directory
+    finally:
+        os.close(directory)
+
+
+def protected_read(path, *, private=False, limit=MAX_STATE, single_private=False, published=None):
+    """Open every component with dirfd/O_NOFOLLOW, then bound descriptor reads."""
+    path = Path(path)
+    with protected_directory(path.parent) as directory:
+        if published is not None:
+            require(stat.S_IMODE(os.fstat(directory).st_mode) == 0o700, "unsafe publication directory")
         descriptor = os.open(path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=directory)
         try:
             before = os.fstat(descriptor)
             _check_protection(before, private=private)
+            if published is not None:
+                require(os.path.samestat(before, published) and before.st_ctime_ns == published.st_ctime_ns,
+                        "publication changed")
+            if single_private:
+                require(before.st_nlink == 1 and stat.S_IMODE(before.st_mode) == 0o600,
+                        "expected single-link mode 0600 file")
             require(before.st_size <= limit, "protected input exceeds size limit")
             raw = bytearray()
             while len(raw) <= limit:
@@ -165,8 +184,93 @@ def protected_read(path, *, private=False, limit=MAX_STATE):
             return bytes(raw)
         finally:
             os.close(descriptor)
-    finally:
-        os.close(directory)
+
+
+def first_lkg_controller_matches(item, values, *, managed_listing=False):
+    """Check the stopped controller against the same render in Docker CLI and API inventories."""
+    runtime = values["CI_FLEET_CONTROLLER_RUNTIME_IMAGE_ID"]
+    state = item.get("State")
+    if state not in ("created", "exited"):
+        return False
+    if managed_listing or "Status" in item:
+        status = item.get("Status")
+        if not isinstance(status, str) or status.partition(" ")[0].lower() != state:
+            return False
+    # The API must supply ImageID. The CLI can display a name instead, but a
+    # full ID in either view must agree with the verified controller image.
+    if (not managed_listing or "ImageID" in item) and item.get("ImageID") != runtime:
+        return False
+    if "ImageManifestDescriptor" in item:
+        reported = item["ImageManifestDescriptor"]
+        try:
+            selected = json_value(values.get("CI_FLEET_FIRST_LKG_MANIFEST", "").encode())
+            if descriptor(reported, MANIFEST_TYPES) != selected:
+                return False
+            check_platform(reported.get("platform"), "amd64")
+        except IdentityError:
+            return False
+    if "Image" in item:
+        image = item["Image"]
+        if not isinstance(image, str) or not image:
+            return False
+        if (image.startswith("sha256:") or re.fullmatch("[0-9a-fA-F]{64}", image)) and image not in (
+                runtime, runtime.removeprefix("sha256:")):
+            return False
+
+    prefix = "io.randomdevelopment.ci-fleet."
+    labels = item.get("Labels")
+    if managed_listing:
+        if not isinstance(labels, str):
+            return False
+        # Docker ps flattens labels. Never let a second value replace the first.
+        fields = labels.split(",")
+        labels = {}
+        for field in fields:
+            key, _, value = field.partition("=")
+            if key in labels:
+                return False
+            labels[key] = value
+    if not isinstance(labels, dict) or labels.get("com.docker.compose.oneoff", "False") not in ("False", "false"):
+        return False
+    expected = {"com.docker.compose.project": "ci-fleet", "com.docker.compose.service": "controller",
+                prefix + "reviewed-image": values["CI_FLEET_CONTROLLER_IMAGE_DIGEST"]}
+    if "com.docker.compose.image" in labels:
+        expected["com.docker.compose.image"] = runtime
+    if "com.docker.compose.container-number" in labels:
+        expected["com.docker.compose.container-number"] = "1"
+    managed = managed_listing or prefix + "managed" in labels
+    if managed:
+        expected[prefix + "managed"] = "true"
+        expected[prefix + "network-cleanup-lock"] = "v2"
+    # Only the pinned controller's fleet labels belong here. Runners add
+    # ownership, lifetime and job labels even when no run ID is available.
+    if any(key.startswith(prefix) and key not in expected for key in labels):
+        return False
+    if managed or REVISION_LABEL in labels:
+        expected[REVISION_LABEL] = values["CI_FLEET_ENGINE_REF"]
+    return all(labels.get(k) == v for k, v in expected.items())
+
+
+def installation_metadata(raw, baselines=None):
+    """Validate a published installation before drift comparison or rollback."""
+    state = json_value(raw, MAX_STATE)
+    require(isinstance(state, dict), "invalid installation")
+    timestamp = state.pop("installed_at", None)
+    require(isinstance(timestamp, str) and datetime.strptime(timestamp, "%Y-%m-%dT%H:%M:%SZ").isoformat() + "Z" == timestamp,
+            "invalid installation time")
+    if baselines is None:
+        return state
+    gate = {"configuration_approval_required", "config_tree", "configuration_recovery_required"}
+    if gate.isdisjoint(state):
+        # The trust owner binds the exact pre-enrollment bytes to the verified tree.
+        pins = json_value(protected_read(baselines, single_private=True, limit=16384))
+        require(isinstance(pins, dict), "invalid approval baselines")
+        state.update(configuration_approval_required=True, configuration_recovery_required=False,
+                     config_tree=pins.get(hashlib.sha256(raw).hexdigest()))
+    tree = state.get("config_tree")
+    require(state.get("configuration_approval_required") is True and state.get("configuration_recovery_required") is False
+            and isinstance(tree, str) and SHA.fullmatch(tree) and tree != "0" * 40, "unverified approval baseline")
+    return state
 
 
 class SocketReader:

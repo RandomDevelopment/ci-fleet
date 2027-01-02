@@ -270,7 +270,7 @@ if args[:2] == ["image", "rm"]:
             script.write_text('set -euo pipefail\n' + function + '''
 current_runtime_release() { touch "$APT_TEST_ROOT/lookup"; printf '%s\\n' "$APT_TEST_ROOT"; }
 portable_managed_images() { [[ "$APT_TEST_PORTABLE" == true ]]; }
-docker() { cat "$APT_TEST_ROOT/live.env"; }
+docker() { [[ $3 == '{{json .Config.Env}}' ]] && cat "$APT_TEST_ROOT/live.json"; }
 controller_container=fixture
 candidate_env=$APT_TEST_ROOT/expected.env
 controller_environment_matches
@@ -295,16 +295,30 @@ controller_environment_matches
                         live['CI_FLEET_RUNNER_IMAGE'] = expected['CI_FLEET_RUNNER_RUNTIME_IMAGE_ID' if portable else 'CI_FLEET_RUNNER_IMAGE_DIGEST']
                     if stale:
                         live['CI_FLEET_APT_HTTP_PROXY'] = 'http://stale.example.invalid:3142'
-                    for name, values in (('expected', expected), ('live', live)):
-                        text = ''.join(f'{key}={value}\n' for key, value in values.items())
-                        if duplicate and name == 'live':
-                            text += 'CI_FLEET_APT_HTTP_PROXY=\nCI_FLEET_APT_HTTP_PROXY=\n'
-                        (root / f'{name}.env').write_text(text)
+                    (root / "expected.env").write_text("".join(f"{key}={value}\n" for key, value in expected.items()))
+                    entries = [f"{key}={value}" for key, value in live.items()]
+                    if duplicate:
+                        entries += ["CI_FLEET_APT_HTTP_PROXY="] * 2
+                    (root / "live.json").write_text(json.dumps(entries))
                     lookup = root / "lookup"
                     lookup.unlink(missing_ok=True)
                     result = subprocess.run(['bash', str(script)], env=os.environ | {'APT_TEST_ROOT': str(root), 'APT_TEST_PORTABLE': str(portable).lower()}, capture_output=True)
                     self.assertEqual(lookup.exists(), not portable)
                     self.assertEqual(result.returncode == 0, not stale and not duplicate, (portable, configured, stale, duplicate, result.stderr))
+
+                    if not portable or configured or stale or duplicate:
+                        continue
+                    entries = [f"{key}={value}" for key, value in live.items() if key != "CI_FLEET_CONFIG_REF"]
+                    ref = "CI_FLEET_CONFIG_REF=" + CONFIG_COMMIT
+                    for legacy, fields, valid in ((False, [ref], True), (False, [], False), (True, [], True),
+                                                  (False, [ref, ref], False), (False, [ref+"\nextra"], False),
+                                                  (False, ["NOTE=other\n"+ref], False), (False, ["CI_FLEET_CONFIG_REF="+"9"*40], False)):
+                        with self.subTest(legacy=legacy, fields=fields):
+                            (root / "deploy/compose.yaml").write_text("services: {}\n" if legacy else compose)
+                            (root / "live.json").write_text(json.dumps(entries + fields))
+                            result = subprocess.run(["bash", str(script)], capture_output=True,
+                                env=os.environ | {"APT_TEST_ROOT": str(root), "APT_TEST_PORTABLE": "true"})
+                            self.assertEqual(result.returncode == 0, valid, result.stderr)
 
 
 if __name__ == "__main__":

@@ -106,6 +106,211 @@ class FleetUnitTests(unittest.TestCase):
 
 
 class HealthTests(unittest.TestCase):
+    def test_first_lkg_rejects_invalid_filesystem_counters_before_rounding(self):
+        counters = dict(f_blocks=100000, f_bfree=90000, f_bavail=80000, f_files=100000, f_ffree=90000, f_frsize=4096)
+        for bad in (dict(f_files=0, f_ffree=0), dict(f_ffree=100001), dict(f_ffree=-1),
+                    dict(f_blocks=0, f_bfree=0, f_bavail=0), dict(f_bfree=100001), dict(f_bavail=90001), dict(f_frsize=0)):
+            for docker in (False, True):
+                with self.subTest(bad=bad, docker=docker), patch.object(health.os, "statvfs", return_value=Mock(**(counters | bad))):
+                    with self.assertRaises(ValueError):
+                        health._disk("/fixture", strict=True, admission=docker)
+
+    def test_first_lkg_rejects_duplicate_memory_readings(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "proc").mkdir()
+            clean = "MemTotal: 100 kB\nMemAvailable: 80 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n"
+            for field in ("MemTotal", "MemAvailable", "SwapTotal", "SwapFree"):
+                with self.subTest(field=field):
+                    (root / "proc/meminfo").write_text(f"{field}: 0 kB\n" + clean)
+                    with self.assertRaises(ValueError):
+                        health._memory_details(root, strict=True)
+
+    def test_first_lkg_docker_usage_counts_reserved_blocks_and_rounds_up(self):
+        # The installer uses df -P. 795 used and 205 available round up to 80%.
+        disk = Mock(f_blocks=1100, f_bfree=305, f_bavail=205, f_files=100, f_ffree=90, f_frsize=4096)
+        with tempfile.TemporaryDirectory() as directory, patch.object(health.os, "statvfs", return_value=disk):
+            root = Path(directory)
+            (root / "proc").mkdir()
+            (root / "proc/meminfo").write_text("MemTotal: 100 kB\nMemAvailable: 80 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n")
+            snapshot = health.collect_snapshot({"CI_FLEET_FIRST_LKG": "1"}, root=root,
+                                               run=lambda args: health.subprocess.CompletedProcess(args, 1, "", ""))
+            self.assertEqual(snapshot["disks"]["docker"]["used_percent"], 80)
+            self.assertEqual(health._disk("/docker")["used_percent"], 72)
+
+    def test_first_lkg_requires_quiescence_and_complete_maintenance(self):
+        def run(args):
+            code, output, diagnostic = 0, "", ""
+            if args[0] == "journalctl" and fault == "partial-journal":
+                diagnostic = "corrupt journal skipped"
+            if args[:2] in (["docker", "inspect"], ["docker", "exec"]):
+                code = 1
+            if args[:2] == ["docker", "ps"] and fault == "runner":
+                output = json.dumps(dict(State="running", Status="Up"))
+            if args[0] == "timedatectl":
+                output = "yes"
+            if args[0] == "dpkg":
+                audits.append(args)
+            if args[0].endswith("/cleanup.sh"):
+                output = "FIRST_LKG_INVENTORY missing\nDRY_RUN no changes made; pass --apply to remove eligible resources"
+                if fault == "cleanup-controller":
+                    output = output.replace("missing", "created")
+                if fault == "cleanup-empty":
+                    output = ""
+                if fault == "cleanup-runner":
+                    output = output.replace("missing", "invalid")
+                if fault == "cleanup-storage":
+                    output = "FIRST_LKG_INVENTORY exited\n" + output
+                if fault == "cleanup-conflict":
+                    output = "REPORT container runner state=running active-or-unknown-run\n" + output
+            if args[:2] == ["systemctl", "is-active"]:
+                output = "inactive" if fault == "inactive" else "active"
+            if args[:2] == ["systemctl", "is-enabled"]:
+                output = "disabled" if fault == "disabled" else "enabled"
+            if args[:2] == ["systemctl", "show"]:
+                if "--property=Result" in args:
+                    output = "" if args[2] == fault else "success"
+                else:
+                    output = {"future": "1001s", "never": "0s"}.get(fault, "999s")
+            return health.subprocess.CompletedProcess(args, code, output, diagnostic)
+
+        with tempfile.TemporaryDirectory() as directory, patch.object(health.time, "clock_gettime", return_value=1000), \
+                patch.object(health, "_disk", return_value={"used_percent": 1, "inode_used_percent": 1}), \
+                patch.object(health.os, "getloadavg", return_value=(0, 0, 0)):
+            root = Path(directory)
+            (root / "proc").mkdir()
+            (root / "proc/meminfo").write_text("MemTotal: 100 kB\nMemAvailable: 80 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n")
+            timer = root / "etc/systemd/system/ci-fleet-capacity.timer"
+            timer.parent.mkdir(parents=True)
+            timer.touch()
+            marker = root / "etc/debian_version"
+            marker.touch()
+            failure = root / "var/lib/ci-fleet/capacity/failure.json"
+            failure.parent.mkdir(mode=0o700, parents=True)
+            values = {"CI_FLEET_FIRST_LKG": "1", "CI_FLEET_CONTROLLER_STATE": "drained"}
+            for fault in (None, "runner", "partial-journal", "ci-fleet-capacity.service", "ci-fleet-health.timer", "ci-fleet-health.service",
+                          "future", "never", "capacity-null", "inactive", "disabled", "cleanup-controller",
+                          "cleanup-empty", "cleanup-runner", "cleanup-storage", "cleanup-conflict", "no-marker"):
+                with self.subTest(fault=fault):
+                    audits = []
+                    if fault == "capacity-null":
+                        failure.write_text("null")
+                        failure.chmod(0o600)
+                    else:
+                        failure.unlink(missing_ok=True)
+                    if fault == "no-marker":
+                        marker.unlink()
+                    storage = {"CI_FLEET_DOCKER_STORAGE_RETENTION": "exclusive-fleet-daemon-v1"} if fault == "cleanup-storage" else {}
+                    snapshot = health.collect_snapshot(values | storage, root=root, run=run)
+                    report = health.evaluate(snapshot, health.Thresholds())
+                    self.assertEqual(audits, [["dpkg", "--audit"]])
+                    self.assertEqual(report["exit_code"], 2 if fault else 0, report)
+
+    def test_first_lkg_requires_available_observations(self):
+        entries = ["CI_FLEET_INSTANCE=worker", "CI_FLEET_CONFIG_REF=" + "b"*40]
+        identity = json.dumps(entries + ["CI_FLEET_RUNNER_IMAGE=sha256:" + "d"*64,
+                                         "CI_FLEET_GITHUB_APP_PRIVATE_KEY_FILE=/run/secrets/github_app_private_key",
+                                         "CI_FLEET_APT_HTTP_PROXY=", "CI_FLEET_NO_PROXY=",
+                                         "CI_FLEET_DOCKER_DEFAULT_BRIDGE_CIDR=",
+                                         "CI_FLEET_DOCKER_NETWORKS_PER_RUNNER=0",
+                                         "CI_FLEET_DOCKER_NETWORK_RESERVE_SUBNETS=0"])
+        status = "{{.State.Status}} {{.Id}}"
+        environment = "{{json .Config.Env}}"
+
+        def run(args):
+            key = args[3] if args[:2] == ["docker", "inspect"] else args[0]
+            output = {status: "exited " + "a"*64, environment: identity, "{{.State.OOMKilled}}": "false",
+                      "{{.RestartCount}}": "0", "timedatectl": "yes"}.get(key, "")
+            code = int(key == "journalctl" or args[:2] == ["docker", "exec"])
+            if args[:3] == ["docker", "ps", "-a"] and fault == "managed":
+                self.assertIn("--no-trunc", args)
+                output = invalid
+            if args[0].endswith("/cleanup.sh"):
+                output = "FIRST_LKG_INVENTORY exited " + "a"*64 + "\nDRY_RUN no changes made; pass --apply to remove eligible resources"
+            if fault == "managed" and args[0].endswith("/cleanup.sh"):
+                output = output.replace("INVENTORY exited", "INVENTORY managed exited")
+            if fault == "different-report" and args[0].endswith("/cleanup.sh"):
+                output = "REPORT container " + "c"*64 + " uncertain-ownership-or-unexpired\n" + output
+            if key == fault:
+                code, output = invalid
+            return health.subprocess.CompletedProcess(args, code, output, "")
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "proc").mkdir()
+            (root / "proc/meminfo").write_text("MemTotal: 100 kB\nMemAvailable: 80 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n")
+            (root / "etc").mkdir()
+            (root / "etc/debian_version").touch()
+            values = {"CI_FLEET_FIRST_LKG": "1", "CI_FLEET_CONTROLLER_STATE": "drained",
+                      "CI_FLEET_INSTANCE": "worker", "CI_FLEET_CONFIG_REF": "b"*40,
+                      "CI_FLEET_CONTROLLER_IMAGE_DIGEST": "sha256:" + "c"*64,
+                      "CI_FLEET_CONTROLLER_RUNTIME_IMAGE_ID": "sha256:" + "f"*64, "CI_FLEET_ENGINE_REF": "e"*40,
+                      "CI_FLEET_RUNNER_RUNTIME_IMAGE_ID": "sha256:" + "d"*64,
+                      "CI_FLEET_GITHUB_APP_PRIVATE_KEY_FILE": "/fixture/host-path",
+                      "CI_FLEET_MIN_RUNNERS": "0", "CI_FLEET_MAX_RUNNERS": "0"}
+            item = dict(ID="a"*64, Names="ci-fleet-controller-1", State="exited", Status="Exited (0)",
+                        Image=values["CI_FLEET_CONTROLLER_RUNTIME_IMAGE_ID"],
+                        Labels="io.randomdevelopment.ci-fleet.managed=true,com.docker.compose.service=controller,"
+                               "io.randomdevelopment.ci-fleet.network-cleanup-lock=v2,com.docker.compose.oneoff=False,"
+                               "org.opencontainers.image.revision=" + "e"*40 + ","
+                               "com.docker.compose.project=ci-fleet,io.randomdevelopment.ci-fleet.reviewed-image=sha256:" + "c"*64)
+            stopped = json.dumps(item)
+            for fault, invalid in ((None, None), ("managed", stopped), ("managed", ""),
+                                   ("managed", json.dumps(dict(item, ID="a"*63+"b"))),
+                                   ("managed", json.dumps(dict(item, Names="runner-1"))),
+                                   ("managed", json.dumps(dict(item, State="created"))),
+                                   ("managed", json.dumps(dict(item, State="running"))),
+                                   ("managed", json.dumps(dict(item, Labels=item["Labels"]+",io.randomdevelopment.ci-fleet.kind=runner"))),
+                                   ("managed", stopped.replace("c"*64, "d"*64)),
+                                   ("managed", stopped.replace("f"*64, "d"*64)),
+                                   ("managed", json.dumps(dict(item, ImageID="sha256:" + "d"*64))),
+                                   ("managed", stopped.replace("e"*40, "9"*40)),
+                                   ("managed", stopped.replace("org.opencontainers.image.revision=" + "e"*40 + ",", "")),
+                                   ("managed", json.dumps(dict(item, Labels=item["Labels"]+",org.opencontainers.image.revision="+"9"*40))),
+                                   ("managed", stopped.replace("project=ci-fleet", "project=other")),
+                                   ("managed", stopped.replace("lock=v2", "lock=v1")),
+                                   ("managed", json.dumps(dict(item, Labels=item["Labels"]+",com.docker.compose.image=sha256:"+"d"*64))),
+                                   ("managed", json.dumps(dict(item, Labels=item["Labels"]+",com.docker.compose.container-number=2"))),
+                                   ("managed", stopped.replace("oneoff=False", "oneoff=True")),
+                                   ("managed", '{"ID":"other",' + stopped[1:]),
+                                   ("managed", '{"Image":"other",' + stopped[1:]),
+                                   ("managed", json.dumps(dict(item, Labels=item["Labels"]+",io.randomdevelopment.ci-fleet.instance=other"))),
+                                   ("managed", json.dumps(dict(item, Networks="unconfirmed"))),
+                                   (environment, (0, json.dumps(entries + ["CI_FLEET_RUNNER_IMAGE=sha256:" + "f"*64]))),
+                                   (environment, (0, json.dumps(entries + ["CI_FLEET_CONTROLLER_RUNTIME_IMAGE_ID=sha256:" + "d"*64]))),
+                                   (environment, (0, json.dumps(entries + ["CI_FLEET_MAX_RUNNERS=1"]))),
+                                   (environment, (0, json.dumps(entries + ["CI_FLEET_CONFIGURED_MAX_RUNNERS=9"]))),
+                                   (environment, (0, json.dumps(entries + ["CI_FLEET_CONTROLLER_IMAGE_DIGEST=sha256:" + "d"*64]))),
+                                   (environment, (0, json.dumps(entries + ["CI_FLEET_CONTROLLER_STATE=active"]))),
+                                   (environment, (0, json.dumps(entries + ["CI_FLEET_POOL=other"]))),
+                                   (environment, (0, json.dumps(entries + ["CI_FLEET_ENDPOINT_UI_ENABLED=1"]))),
+                                   (environment, (0, identity.replace("/run/secrets/github_app_private_key", "/fixture/host-path"))),
+                                   (environment, (0, identity.replace("PER_RUNNER=0", "PER_RUNNER=2"))),
+                                   ("managed", stopped+"\n"+stopped), ("different-report", None), ("journalctl", (124, "")), ("dpkg", (124, "")),
+                                   ("timedatectl", (124, "yes")), ("{{.State.OOMKilled}}", (124, "")),
+                                   ("{{.State.OOMKilled}}", (0, "invalid")), ("{{.RestartCount}}", (0, "-1")),
+                                   ("{{.RestartCount}}", (0, "bad")), ("{{.RestartCount}}", (124, "")),
+                                   (status, (1, "running")), (status, (1, "exited")),
+                                   (status, (0, "missing")), (environment, (124, "")),
+                                   (status, (0, "exited " + "c"*64)), (status, (0, "exited abc")),
+                                   (environment, (0, identity.replace("worker", "other"))),
+                                   (environment, (0, identity.replace("b"*40, "c"*40))),
+                                   (environment, (0, json.dumps(entries + entries[:1]))),
+                                   (environment, (0, "")), (environment, (0, "null")),
+                                   (environment, (0, json.dumps([*entries, 1]))),
+                                   (environment, (0, json.dumps(dict(e.split("=") for e in entries)))),
+                                   (environment, (0, json.dumps([entries[0] + "\nextra", entries[1]]))),
+                                   (environment, (0, json.dumps([entries[0], entries[1] + "\nextra"]))),
+                                   (environment, (0, json.dumps(["NOTE=x\n" + entries[0], entries[1]]))),
+                                   (environment, (0, json.dumps([entries[0], "NOTE=x\n" + entries[1]])))):
+                with self.subTest(fault=fault, invalid=invalid), patch.object(health, "_unit_state", return_value="ok"), \
+                        patch.object(health, "_disk", return_value={"used_percent": 1, "inode_used_percent": 1}), \
+                        patch.object(health.os, "getloadavg", return_value=(0, 0, 0)):
+                    snapshot = health.collect_snapshot(values, root=root, run=run)
+                    report = health.evaluate(snapshot, health.Thresholds())
+                    allowed = fault is None or (fault == "managed" and invalid == stopped)
+                    self.assertEqual(report["exit_code"], 0 if allowed else 2, report)
+
     def test_backup_only_runs_trusted_executables_and_discards_output(self):
         hook = Path("/fixture/backup")
         values = {"CI_FLEET_HEALTH_BACKUP_CHECK": str(hook)}
@@ -326,6 +531,14 @@ class HealthTests(unittest.TestCase):
         result = health._docker_network_headroom(run, values or network_policy_values(), docker_ok=True)
         self.assertCountEqual(inspected, networks)
         return result
+
+    def test_first_lkg_network_headroom_rejects_attached_or_uncertain_endpoints(self):
+        values = dict(network_policy_values(), CI_FLEET_FIRST_LKG="1")
+        for endpoints in ({}, None, {"b"*64: {"Name": "ci-runner-1"}}):
+            with self.subTest(endpoints=endpoints):
+                item = {"IPAM": {"Config": []}, "Containers": endpoints}
+                result = self.network_headroom({"host": [item]}, values)
+                self.assertEqual(result["state"], "healthy" if endpoints == {} else "unavailable")
 
     def test_builtin_addressless_networks_are_ignored_but_custom_ones_are_legacy(self) -> None:
         networks = {name: [{"IPAM": {"Config": []}}] for name in ("host", "none", "custom")}
@@ -951,7 +1164,8 @@ class HealthTests(unittest.TestCase):
             self.assertEqual(snapshot["swap"], {"total_bytes": 524288, "used_bytes": 131072})
             self.assertAlmostEqual(snapshot["cpu"]["used_percent"], 20.0)
             generated_at[0] -= 121
-            self.assertEqual(health._controller_status(run, "controller", "example-ci-01", 6), ({"current": 0, "busy": 0, "maximum": 6}, "unknown", False))
+            result = run(["docker", "exec", "controller", "cat", "/run/ci-fleet/status.json"])
+            self.assertEqual(health._controller_status(result, "example-ci-01", 6), ({"current": 0, "busy": 0, "maximum": 6}, "unknown", False))
             stale = health.collect_snapshot({
                 "CI_FLEET_INSTANCE": "example-ci-01", "CI_FLEET_CONTROLLER_CONTAINER": "controller",
                 "CI_FLEET_MAX_RUNNERS": "6", "CI_FLEET_HEALTH_BOOTSTRAP": "1",

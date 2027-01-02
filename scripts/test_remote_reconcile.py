@@ -6,8 +6,11 @@ Tests the github-app-token.sh wrapper behaviour, remote-reconcile.sh flow
 """
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
 import os
+import runpy
 import shlex
 import shutil
 import subprocess
@@ -489,7 +492,8 @@ class TestRemoteReconcileTransaction(unittest.TestCase):
     prior_ref = "0" * 40
 
     def setUp(self):
-        self.td = Path(tempfile.mkdtemp())
+        # The real baseline reader rejects writable ancestors such as /tmp.
+        self.td = Path(tempfile.mkdtemp(dir=Path.home()))
         self.addCleanup(shutil.rmtree, self.td, ignore_errors=True)
         self.root = self.td / "engine"
         scripts = self.root / "scripts"
@@ -497,6 +501,7 @@ class TestRemoteReconcileTransaction(unittest.TestCase):
         scripts.mkdir(parents=True)
         template_scripts.mkdir(parents=True)
         shutil.copy2(RECONCILE_SCRIPT, scripts / RECONCILE_SCRIPT.name)
+        shutil.copy2(SCRIPTS / "managed_image_identity.py", scripts)
         (scripts / RECONCILE_SCRIPT.name).chmod(0o755)
 
         self.installer_log = self.td / "installer.jsonl"
@@ -561,6 +566,9 @@ else:
     state_file = pathlib.Path(os.environ["CI_FLEET_REMOTE_STATE_FILE"])
     state = json.loads(state_file.read_text())
     state["config_ref"] = sys.argv[sys.argv.index("--ref") + 1]
+    if "FAKE_APPROVED_TREE" in os.environ:
+        state.update(configuration_approval_required=True, configuration_recovery_required=False,
+                     config_tree=os.environ["FAKE_APPROVED_TREE"])
     state_file.write_text(json.dumps(state))
 PY
 fi
@@ -605,11 +613,11 @@ raise SystemExit({"healthy": 0, "maintenance": 0, "warning": 1, "unhealthy": 2}.
             encoding="utf-8",
         )
         for path in (
-            scripts / "desired_state.py",
             scripts / "scan_committed_secrets.py",
             template_scripts / "validate.py",
         ):
             path.write_text("raise SystemExit(0)\n", encoding="utf-8")
+        (scripts / "desired_state.py").write_text("parse_env_lines = render_env = None\n")
 
         self.config_repo = self.td / "config"
         self.assertEqual(git("init", "-q", str(self.config_repo)).returncode, 0)
@@ -631,7 +639,7 @@ raise SystemExit({"healthy": 0, "maintenance": 0, "warning": 1, "unhealthy": 2}.
             f"""#!/usr/bin/env bash
 if [[ ${{1:-}} == -C && ${{3:-}} == fetch ]]; then
   [[ ${{FAKE_FETCH_FAIL:-0}} != 1 ]] || exit 1
-  exec {shlex.quote(real_git or 'git')} -C "$2" fetch -q --depth=1 "$REMOTE_FIXTURE_REPO" "$REMOTE_FIXTURE_REF"
+  exec {shlex.quote(real_git or 'git')} -C "$2" fetch -q --depth=2 "$REMOTE_FIXTURE_REPO" "$REMOTE_FIXTURE_REF"
 fi
 exec {shlex.quote(real_git or 'git')} "$@"
 """,
@@ -663,6 +671,7 @@ exec {shlex.quote(real_git or 'git')} "$@"
 
     def _write_installed_ref(self, config_ref: str, desired_state: str = "active") -> None:
         self.state_file.write_text(json.dumps({
+            "installed_at": "2026-01-01T00:00:00Z",
             "config_repository": "example-org/private-config",
             "config_ref": config_ref,
             "controller": "example-ci-01",
@@ -987,7 +996,74 @@ exec {shlex.quote(sys.executable)} "$@"
             f"raise SystemExit({2 if reject else 0})\n", encoding="utf-8",
         )
         self.env["CI_FLEET_ROOT_PREFIX"] = str(self.td)
+        self._gate_installed_state()
         return log
+
+    def _gate_installed_state(self):
+        state = json.loads(self.state_file.read_bytes())
+        tree = git("rev-parse", "HEAD^{tree}", cwd=self.config_repo).stdout.strip()
+        self.env["FAKE_APPROVED_TREE"] = tree
+        state.update(configuration_approval_required=True, configuration_recovery_required=False, config_tree=tree)
+        self.state_file.write_text(json.dumps(state))
+
+    def _pin_installed_state(self, tree):
+        pins = self.td / "etc/ci-fleet/config-review-baselines.json"
+        pins.write_text(json.dumps({hashlib.sha256(self.state_file.read_bytes()).hexdigest(): tree}))
+        pins.chmod(0o600)
+
+    def test_timer_checks_approval_baseline_before_repair(self):
+        approval = self._activate_approval_fixture(reject=False)
+        installed = self.desired_ref
+        tree = self.env["FAKE_APPROVED_TREE"]
+        pending = self.td / "reconcile-state/state.json"
+        pending.parent.mkdir(mode=0o700)
+        lkg = self.lkg_dir / "metadata.json"
+        checkpoint = self.td / "save-lkg"
+        manager = self.root / "scripts/remote-reconcile.sh"
+        manager.write_text(manager.read_text().replace(
+            "save_lkg() {", 'save_lkg() {\n  touch "$CI_FLEET_ROOT_PREFIX/save-lkg"'))
+        for ahead in (False, True):
+            if ahead:
+                self._installed_candidate_with_retained_lkg("drained")
+                self.assertNotEqual(self.desired_ref, installed)
+                self.env["FAKE_APPROVED_TREE"] = git("rev-parse", "HEAD^{tree}", cwd=self.config_repo).stdout.strip()
+            for fault in ("config_tree", "configuration_approval_required", "configuration_recovery_required",
+                          "missing-pin", "invalid-pin", "wrong-tree", "wrong-pin-tree", "exact-pin", "exact-gate"):
+                if ahead and fault in ("wrong-tree", "wrong-pin-tree"):
+                    continue
+                with self.subTest(ahead=ahead, fault=fault):
+                    self._reset(self.prior_ref, "drained")
+                    self._write_installed_ref(installed, "drained")
+                    lkg.write_text(json.dumps(dict(json.loads(lkg.read_bytes()), saved_at=1)))
+                    lkg.chmod(0o600)
+                    pending.write_text(json.dumps(dict(controller="example-ci-01", pending_health_commit=installed)))
+                    pending.chmod(0o600)
+                    for path in (approval, checkpoint, self.lock_file, self.td / "etc/ci-fleet/config-review-baselines.json"):
+                        path.unlink(missing_ok=True)
+                    if "pin" in fault:
+                        if fault != "missing-pin":
+                            value = {"invalid-pin": "0" * 40, "wrong-pin-tree": "f" * 40}.get(fault, tree)
+                            self._pin_installed_state(value)
+                    else:
+                        state = json.loads(self.state_file.read_bytes())
+                        state.update(configuration_approval_required=True, configuration_recovery_required=False,
+                                     config_tree="f" * 40 if fault == "wrong-tree" else tree)
+                        state.pop(fault, None)
+                        self.state_file.write_text(json.dumps(state))
+                    before = {p: p.read_bytes() for p in (self.state_file, lkg, pending)}
+                    result = self._run("maintenance", desired_state="drained", policy_state="corrupt")
+                    self.assertTrue(self.lock_file.exists())
+                    if fault.startswith("exact-"):
+                        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                        self.assertTrue(approval.exists() and checkpoint.exists())
+                        self.assertEqual([c["args"][0] for c in self._installer_calls()],
+                                         ["--upgrade"] if ahead else ["--check", "--upgrade"])
+                        continue
+                    self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+                    self.assertEqual("GENERATING_TOKEN" in result.stdout, fault.startswith("wrong-"))
+                    self.assertEqual("FETCHING_CONFIG" in result.stdout, fault.startswith("wrong-"))
+                    self.assertFalse(approval.exists() or checkpoint.exists() or self.installer_log.exists())
+                    self.assertEqual(before, {p: p.read_bytes() for p in before})
 
     def test_rejected_approval_never_calls_installer_or_changes_lkg(self):
         log = self._activate_approval_fixture(reject=True)
@@ -1002,6 +1078,43 @@ exec {shlex.quote(sys.executable)} "$@"
         self.assertIn(git("rev-parse", "HEAD^{tree}", cwd=self.config_repo).stdout.strip(), args)
         self.assertIn("example-org/private-config", args)
 
+    def test_baseline_pins_cannot_bypass_missing_approval_files(self):
+        log = self._activate_approval_fixture(reject=True)
+        directory = self.td / "etc/ci-fleet"
+        for name in ("config-review-required", "config-review-policy.json"):
+            (directory / name).unlink()
+        (directory / "config-review-baselines.json").write_text("{}")
+        result = self._run("healthy")
+        self.assertEqual(result.returncode, 3, result.stderr)
+        self.assertTrue(log.exists())
+        self.assertFalse(self.installer_log.exists())
+
+    def test_timer_does_not_downgrade_gated_installation_when_files_disappear(self):
+        self._write_installed_ref(self.desired_ref)
+        self._activate_approval_fixture(reject=False)
+        shutil.rmtree(self.td / "etc/ci-fleet")
+        result = self._run("healthy", policy_state="corrupt")
+        self.assertEqual(result.returncode, 3, result.stdout + result.stderr)
+        self.assertNotIn("GENERATING_TOKEN", result.stdout)
+        self.assertFalse(self.installer_log.exists())
+        self.assertFalse((self.td / "reconcile-state/state.json").exists())
+
+    def test_forward_approval_denied_after_each_restore(self):
+        log = self._activate_approval_fixture(reject=True)
+        for restored in ("checkpoint", "lkg"):
+            with self.subTest(restored=restored):
+                old = self._installed_candidate_with_retained_lkg("drained")
+                if restored == "lkg":
+                    self._gate_installed_state()
+                else:
+                    self._pin_installed_state(git("rev-parse", "HEAD^{tree}", cwd=self.config_repo).stdout.strip())
+                result = self._run("maintenance", desired_state="drained", arguments=("--accept-installed",))
+                self.assertEqual(result.returncode, 3, result.stderr)
+                self.assertIn(self.desired_ref, json.loads(log.read_bytes()))
+                log.unlink()
+                self.assertFalse(self.installer_log.exists())
+                self.assertEqual((self.lkg_dir / "metadata.json").read_bytes(), old)
+
     def test_missing_policy_still_invokes_guard_when_marker_remains(self):
         log = self._activate_approval_fixture(reject=True)
         (self.td / "etc" / "ci-fleet" / "config-review-policy.json").unlink()
@@ -1011,8 +1124,8 @@ exec {shlex.quote(sys.executable)} "$@"
         self.assertFalse(self.installer_log.exists())
 
     def test_unchanged_commit_still_requires_approval_before_drift_check(self):
-        self._activate_approval_fixture(reject=True)
         self._write_installed_ref(self.desired_ref)
+        self._activate_approval_fixture(reject=True)
         result = self._run("healthy")
         self.assertEqual(result.returncode, 3, result.stderr)
         self.assertFalse(self.installer_log.exists())
@@ -1268,7 +1381,8 @@ exec {shlex.quote(sys.executable)} "$@"
                 self.assertFalse(self.installer_log.exists())
 
     def test_invalid_no_op_preserves_recovery_metadata(self):
-        (self.root / "scripts/desired_state.py").write_text("raise SystemExit(1)\n")
+        with (self.root / "scripts/desired_state.py").open("a") as validator:
+            validator.write("if __name__ == '__main__': raise SystemExit(1)\n")
         path = self.lkg_dir / "metadata.json"
         for original in (None, b"{"):
             with self.subTest(original=original):
@@ -1389,6 +1503,504 @@ exec {shlex.quote(real_python)} "$@"
                 self.assertEqual(result.returncode, 0, result.stderr)
                 self.assertIn("DRIFT", result.stdout)
                 self.assertEqual([call["args"][0] for call in self._installer_calls()], ["--check", "--upgrade"])
+
+
+class FirstLkgTests(unittest.TestCase):
+    """Run the manager against a private tree, a local Git repo and fake host probes."""
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory(dir=Path.home())
+        self.addCleanup(directory.cleanup)
+        self.root = root = Path(directory.name)
+        self.etc = root / "etc/ci-fleet"
+        self.data = root / "var/lib/ci-fleet"
+        self.source = self.data / "first-lkg-source"
+        self.lkg = self.data / "last-known-good/metadata.json"
+        self.terminal = self.data / "reconcile/state.json"
+        self.calls = root / "calls"
+        scripts = root / "scripts"
+        for path in (self.etc, self.source, root / "run", scripts):
+            path.mkdir(parents=True, mode=0o700)
+        self.data.chmod(0o700)
+        self.manager = scripts / RECONCILE_SCRIPT.name
+        shutil.copy2(RECONCILE_SCRIPT, self.manager)
+        for name in ("desired_state.py", "apt_cache.py", "managed_image_identity.py"):
+            shutil.copy2(SCRIPTS / name, scripts / name)
+        # Only the fixture copy can redirect pinned paths or replace the daemon.
+        helper = scripts / "first_lkg.py"
+        if (SCRIPTS / helper.name).exists():
+            source = (SCRIPTS / helper.name).read_text()
+            self.assertIn('ROOT = Path("/")', source)
+            self.assertIn('PATH="/usr/bin:/bin"', source)
+            helper.write_text(source.replace('ROOT = Path("/")', f'ROOT = Path({str(root)!r})')
+                              .replace('"/usr/bin:/bin"', f'"{scripts}:/usr/bin:/bin"'))
+        images = REPO_ROOT / "tests/test_managed_image_identity.py"
+        bindings = runpy.run_path(str(images))["binding"]()
+        shutil.copy2(images, scripts / "fixture_images.py")
+        with (scripts / "managed_image_identity.py").open("a") as module:
+            module.write("""
+from fixture_images import FakeDocker
+def Docker():
+    client = FakeDocker()
+    if (Path(__file__).parents[1] / "bad-image").exists():
+        client.by_id.clear()
+    return client
+""")
+        git("init", "-q", cwd=self.source)
+        (self.source / "fleet.json").write_text("{}")
+        git("add", ".", cwd=self.source)
+        git("-c", "user.name=fixture", "-c", "user.email=fixture@example.org", "commit", "-qm", "fixture", cwd=self.source)
+        self.ref = git("rev-parse", "HEAD", cwd=self.source).stdout.strip()
+        self.tree = git("rev-parse", "HEAD^{tree}", cwd=self.source).stdout.strip()
+        self.identity = dict(config_repository="example/fleet", controller="worker", config_ref=self.ref)
+        self.engine = bindings["engine"]
+        self.state = dict(self.identity, controller_state="drained", engine_ref=self.engine, architecture="amd64",
+                          managed_image_bindings=bindings,
+                          installed_at="2026-12-31T11:00:00Z", configured_max_runners=1, effective_max_runners=0)
+        self.write(self.data / "install-state.json", json.dumps(self.state))
+        values = dict(CONFIG_REPOSITORY="example/fleet", CONFIG_REF=self.ref, INSTANCE="worker", ENGINE_REF=self.engine,
+                      CONTROLLER_STATE="drained", CONFIGURED_MAX_RUNNERS="1", MIN_RUNNERS="0", MAX_RUNNERS="0")
+        for name, role in bindings["roles"].items():
+            values[name.upper() + "_RUNTIME_IMAGE_ID"] = role["runtime_image_id"]
+            values[name.upper() + "_IMAGE_DIGEST"] = role["config_digest"]
+        self.write(self.etc / "ci-fleet.env", "".join(f"CI_FLEET_{k}={v}\n" for k, v in values.items()))
+        self.authority = self.etc / "first-lkg-authority"
+        self.write(self.authority, f"""#!/usr/bin/python3
+import json, pathlib, sys, time
+root = pathlib.Path({str(root)!r})
+request = json.load(sys.stdin)
+assert request["config_tree"] == {self.tree!r} and request["config_ref"] == {self.ref!r}
+assert request["operation"] == "first-1"
+if sys.argv[1] == "consume":
+    (root / "spent").touch(exist_ok=False)
+    request.update(installation="fixture", generation=1, enrollment="never-enrolled", expires_at=int(time.time())+60,
+                   dispositions={{"missing reconciliation record": "verified absent"}})
+elif sys.argv[1] == "confirm":
+    assert not (root / "revoked").exists()
+elif sys.argv[1] == "complete":
+    assert request["terminal"] == "completed"
+else:
+    sys.exit(2)
+print(json.dumps(request))
+""", 0o700)
+        self.write(scripts / INSTALLER.name, f"""#!/bin/bash
+set -eu
+cd {shlex.quote(str(root))}
+echo "$1" >>calls
+[[ "$1" == --check && $CI_FLEET_INSTALLER_LOCK_FD == 9 && $CI_FLEET_ROLE_ADMISSION_LOCK_FD == 6 ]]
+flock -n 9
+flock -n 6
+for lock in run/*.lock; do ! flock -n "$lock" true || exit 9; done
+[[ ! -e drift ]] || exit 3
+echo 'CHECK_OK controller=worker config_ref={self.ref} engine_ref={self.engine} state=drained'
+echo 'FIRST_LKG_INVENTORY missing'
+""", 0o700)
+        self.write(scripts / "docker", f"""#!/bin/sh
+[ "$1" = ps ] || exit 2
+if [ -e {shlex.quote(str(root))}/busy ]; then echo runner; fi
+""", 0o700)
+        from test_health import healthy_snapshot
+        from health import evaluate, Thresholds
+        snapshot = healthy_snapshot()
+        snapshot.update(controller_id="worker", desired_state="drained", configured_capacity=dict(min=0, max=0),
+                        effective_capacity=dict(min=0, max=0), reconciliation=dict(
+                            status="missing", desired_commit="", applied_commit="", health=""))
+        snapshot["controller"]["state"] = "missing"
+        snapshot["services"].update(health="ok", capacity="ok", reconcile="ok", updates="ok")
+        snapshot["timers"].update(capacity="ok", reconcile="ok")
+        snapshot["stale"] = dict(images=0, networks=0, volumes=0, build_cache=0, containers=0)
+        self.report = evaluate(snapshot, Thresholds())
+        self.health = scripts / "health.py"
+        self.set_health(self.report)
+
+    def set_health(self, report, exit_code=None):
+        self.write(self.health, f"""
+import json, os, sys, time
+assert sys.argv[1:3] == ["local", "--output"] and not os.path.exists(sys.argv[3])
+assert os.environ["CI_FLEET_HEALTH_SUPPRESS_DELIVERY"] == "1"
+assert "CI_FLEET_HEALTH_BOOTSTRAP" not in os.environ and "CI_FLEET_TESTING" not in os.environ
+assert os.environ["CI_FLEET_CONFIG_REF"] == {self.ref!r}
+report = {report!r}
+report["timestamp"] = int(time.time())
+json.dump(report, open(sys.argv[3], "x"))
+sys.exit({report["exit_code"] if exit_code is None else exit_code})
+""")
+
+    def write(self, path, data, mode=0o600):
+        path.write_text(data)
+        path.chmod(mode)
+
+    def record(self, **env):
+        result = subprocess.run([self.manager, "--record-first-lkg", "first-1"], capture_output=True,
+                                text=True, timeout=10, env={"PATH": "/usr/bin:/bin", **env})
+        self.assertNotIn("unknown argument", result.stderr)
+        if self.calls.exists():
+            self.assertEqual(set(self.calls.read_text().splitlines()), {"--check"})
+        return result
+
+    def test_first_record_checks_selected_manifest_before_publication(self):
+        roles = self.state["managed_image_bindings"]["roles"]
+        controller = roles["controller"]
+        self.assertNotEqual(controller["runtime_image_id"], controller["manifest_digest"])
+        original = self.health.read_text()
+        for role in ("runner", "controller"):
+            with self.subTest(role=role):
+                for path in (self.root / "spent", self.lkg, self.terminal):
+                    path.unlink(missing_ok=True)
+                binding = roles[role]
+                index = json.loads(base64.b64decode(binding["descriptors"][binding["runtime_image_id"]]))
+                manifest, = index["manifests"]
+                self.health.write_text(f"""
+import os
+from managed_image_identity import first_lkg_controller_matches
+item = dict(State="exited", ImageID={controller["runtime_image_id"]!r}, Labels={{
+    "com.docker.compose.project": "ci-fleet", "com.docker.compose.service": "controller",
+    "io.randomdevelopment.ci-fleet.reviewed-image": {controller["config_digest"]!r}}},
+    ImageManifestDescriptor={manifest!r})
+assert first_lkg_controller_matches(item, os.environ)
+""" + original)
+                success = role == "controller"
+                self.assertEqual(self.record().returncode == 0, success)
+                self.assertEqual(self.lkg.exists(), success)
+                self.assertEqual(self.terminal.exists(), success)
+
+    def test_first_record_and_terminal_are_checked_without_install(self):
+        result = self.record()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(self.calls.read_text().splitlines(), ["--check"])
+        self.assertEqual(self.lkg.parent.stat().st_mode & 0o7777, 0o700)
+        self.assertEqual(self.lkg.stat().st_mode & 0o7777, 0o600)
+        self.assertEqual(self.lkg.stat().st_nlink, 1)
+        record = json.loads(self.lkg.read_bytes())
+        self.assertIs(type(record["saved_at"]), int)
+        self.assertGreaterEqual(record["saved_at"], 0)
+        self.assertEqual(record, dict(self.identity, saved_at=record["saved_at"]))
+        terminal = json.loads(self.terminal.read_bytes())
+        self.assertEqual(terminal["status"], "converged")
+        self.assertEqual(terminal["applied_commit"], self.ref)
+        self.assertNotIn("pending_health_commit", terminal)
+        self.lkg.unlink()
+        self.terminal.unlink()
+        self.assertNotEqual(self.record().returncode, 0)
+        self.assertFalse(self.lkg.exists())
+
+    def test_existing_record_and_dangling_link_are_never_replaced(self):
+        self.lkg.parent.mkdir(mode=0o700)
+        for old in ("invalid", json.dumps(dict(self.identity, saved_at=0))):
+            self.write(self.lkg, old)
+            inode = self.lkg.stat().st_ino
+            self.assertNotEqual(self.record().returncode, 0)
+            self.assertEqual((inode, old), (self.lkg.stat().st_ino, self.lkg.read_text()))
+        self.lkg.unlink()
+        self.lkg.symlink_to(self.root / "missing")
+        self.assertNotEqual(self.record().returncode, 0)
+        self.assertTrue(self.lkg.is_symlink())
+        self.assertFalse(self.calls.exists())
+
+    def test_reject_gate_pending_work_path_overrides_and_missing_history(self):
+        for name in ("config-review-policy.json", "config-review-required", "config-review-baselines.json"):
+            gate = self.etc / name
+            gate.symlink_to("missing")
+            self.assertNotEqual(self.record().returncode, 0)
+            gate.unlink()
+        self.assertNotEqual(self.record(CI_FLEET_LKG_DIR=str(self.root)).returncode, 0)
+        self.assertNotEqual(self.record(CI_FLEET_TESTING="1").returncode, 0)
+        self.terminal.parent.mkdir(mode=0o700)
+        self.write(self.terminal, json.dumps({"pending_health_commit": self.ref}))
+        self.assertNotEqual(self.record().returncode, 0)
+        self.terminal.unlink()
+        self.write(self.authority, self.authority.read_text().replace("never-enrolled", "unknown"), 0o700)
+        self.assertNotEqual(self.record().returncode, 0)
+        self.assertFalse(self.lkg.exists())
+        self.assertFalse(self.calls.exists())
+
+    def test_reject_drift_inventory_image_or_stale_health(self):
+        for fault in ("drift", "busy", "bad-image", "stale"):
+            with self.subTest(fault=fault):
+                (self.root / "spent").unlink(missing_ok=True)
+                flag = self.root / fault
+                flag.touch()
+                if fault == "stale":
+                    self.health.write_text(self.health.read_text().replace("int(time.time())", "0"))
+                self.assertNotEqual(self.record().returncode, 0)
+                self.assertFalse(self.lkg.exists())
+                flag.unlink()
+
+    def test_gate_appearing_during_authorization_stops_before_check(self):
+        self.authority.write_text(self.authority.read_text().replace('(root / "spent").touch(exist_ok=False)',
+                                  '(root / "etc/ci-fleet/config-review-required").touch()'))
+        self.assertNotEqual(self.record().returncode, 0)
+        self.assertFalse(self.calls.exists())
+        self.assertFalse(self.lkg.exists())
+
+    def test_reject_inconsistent_full_health(self):
+        import copy
+        for fault in ("exit", "controller", "schema", "warning", "timer", "running", "service",
+                      "capacity", "timer-state", "missing-commands", "delivery", "inactive", "unknown-id",
+                      "memory", "backup", "restarts", "disk", "docker-limit", "updates", "no-health-service"):
+            with self.subTest(fault=fault):
+                (self.root / "spent").unlink(missing_ok=True)
+                self.terminal.unlink(missing_ok=True)
+                self.lkg.unlink(missing_ok=True)
+                report = copy.deepcopy(self.report)
+                checks = report["checks"]
+                entries = {c["id"]: c for c in checks}
+                if fault == "controller":
+                    report["controller"] = "other"
+                elif fault == "schema":
+                    report["schema_version"] = True
+                elif fault == "warning":
+                    entries["clock"]["status"] = "warning"
+                elif fault == "timer":
+                    checks.remove(entries["timer_reconcile"])
+                elif fault == "no-health-service":
+                    checks[:] = [c for c in checks if c["id"] != "health"]
+                elif fault == "running":
+                    entries["controller"]["state"] = "running"
+                elif fault == "service":
+                    checks.remove(entries["capacity"])
+                elif fault == "capacity":
+                    next(c for c in checks if "configured" in c)["configured"]["max"] = 1
+                elif fault == "timer-state":
+                    entries["timer_reconcile"]["state"] = "failed"
+                elif fault == "missing-commands":
+                    checks.remove(entries["memory"])
+                elif fault == "inactive":
+                    entries["managed_inactive"]["count"] = 1
+                elif fault == "memory":
+                    del entries["memory"]["available_percent"]
+                elif fault == "backup":
+                    entries["backup"]["state"] = "failed"
+                elif fault == "restarts":
+                    entries["restarts"]["count"] = False
+                elif fault == "disk":
+                    entries["disk_docker"]["used_percent"] = 100
+                elif fault == "docker-limit":
+                    entries["disk_docker"]["used_percent"] = 80
+                elif fault == "updates":
+                    checks.remove(entries["timer_updates"])
+                    checks.remove(next(c for c in checks if c["id"] == "updates" and "state" in c))
+                elif fault == "unknown-id":
+                    entries["capacity"]["id"] = "capacity_service"
+                elif fault == "delivery":
+                    report["status_reporting"] = {"state": "delivered"}
+                self.set_health(report, 0 if fault == "exit" else 1)
+                self.assertNotEqual(self.record().returncode, 0)
+                self.assertFalse(self.lkg.exists())
+
+    def test_health_and_inventory_must_agree(self):
+        installer = self.root / "scripts" / INSTALLER.name
+        original = installer.read_text()
+        controller = next(c for c in self.report["checks"] if c["id"] == "controller")
+        exited = "exited " + "a"*64
+        created = "created " + "a"*64
+        other = "exited " + "b"*64
+        for early, health, final in ((exited, "", ""), ("", exited, exited), (created, exited, exited),
+                                     (other, exited, exited), (exited, exited, other), (exited, other, exited),
+                                     (exited, exited, exited), (created, created, created)):
+            with self.subTest(early=early, health=health, final=final):
+                for path in (self.root / "spent", self.lkg, self.terminal):
+                    path.unlink(missing_ok=True)
+                installer.write_text(original.replace("FIRST_LKG_INVENTORY missing",
+                                                      "FIRST_LKG_INVENTORY " + (early or "missing")))
+                controller["state"], _, controller["container_id"] = (health or "missing").partition(" ")
+                self.set_health(self.report)
+                listing = "ci-fleet-controller-1 " + final if final else ""
+                self.write(self.root / "scripts/docker", f"#!/bin/sh\necho '{listing}'\n", 0o700)
+                expected = early == health == final
+                self.assertEqual(self.record().returncode == 0, expected)
+                self.assertEqual(self.lkg.exists(), expected)
+                self.assertEqual(self.terminal.exists(), expected)
+
+    def test_health_checks_daemon_storage_and_failed_exec_between_empty_inventories(self):
+        (self.root / "proc").mkdir()
+        (self.root / "proc/meminfo").write_text("MemTotal: 100 kB\nMemAvailable: 80 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n")
+        units = self.root / "etc/systemd/system"
+        units.mkdir(parents=True)
+        (units / "ci-fleet-capacity.timer").touch()
+        (self.root / "etc/debian_version").touch()
+        bound = self.state["managed_image_bindings"]["daemon"]["root"]
+        for code, usage in ((0, 79), (124, 79), (1, 80), (1, None), (1, 79)):
+            with self.subTest(code=code, usage=usage):
+                self.lkg.unlink(missing_ok=True)
+                self.terminal.unlink(missing_ok=True)
+                (self.root / "spent").unlink(missing_ok=True)
+                self.write(self.health, f"""
+import sys, os, subprocess
+from pathlib import Path
+from unittest.mock import patch
+sys.path.insert(0, {str(SCRIPTS)!r})
+import health
+root = Path({str(self.root)!r})
+def run(args):
+    output = "yes" if args[0] == "timedatectl" else ""
+    if args[0].endswith("/cleanup.sh"):
+        output = "FIRST_LKG_INVENTORY missing\\nDRY_RUN no changes made; pass --apply to remove eligible resources"
+    rc = int(args[:2] == ["docker", "inspect"])
+    if args[:2] == ["docker", "exec"]:
+        rc = {code}
+    return subprocess.CompletedProcess(args, rc, output, "")
+def disk(path, **kwargs):
+    usage = {usage!r} if path == str(root / {bound.lstrip('/')!r}) else 20
+    if usage is None:
+        raise OSError("unavailable")
+    return dict(used_percent=usage, inode_used_percent=10)
+with patch.object(health, "_disk", disk), patch.object(health, "_unit_state", return_value="ok"), \\
+        patch.object(health.os, "getloadavg", return_value=(0, 0, 0)):
+    snapshot = health.collect_snapshot(dict(os.environ), root=root, run=run)
+    report = health.evaluate(snapshot, health.Thresholds())
+    report["timestamp"] = int(health.time.time())
+    health._write_report(Path(sys.argv[3]), report)
+    sys.exit(report["exit_code"])
+""")
+                result = self.record()
+                allowed = (code, usage) == (1, 79)
+                self.assertEqual(result.returncode == 0, allowed, result.stderr)
+                self.assertEqual(self.lkg.exists(), allowed)
+
+    def test_terminal_requires_unchanged_inputs_and_protected_publication(self):
+        authority = self.authority.read_text()
+        for fault in ('p.parent.chmod(0o755)', 'p.rename(root/"old"); p.write_bytes((root/"old").read_bytes())',
+                      '(root/"var/lib/ci-fleet/install-state.json").write_text("{}")',
+                      '(root/"etc/ci-fleet/ci-fleet.env").write_text("")',
+                      'pass  # expire at completion'):
+            with self.subTest(fault=fault):
+                (self.root / "spent").unlink(missing_ok=True)
+                self.terminal.unlink(missing_ok=True)
+                self.lkg.unlink(missing_ok=True)
+                if self.lkg.parent.exists():
+                    self.lkg.parent.chmod(0o700)
+                state, env = self.data / "install-state.json", self.etc / "ci-fleet.env"
+                old_state, old_env = state.read_bytes(), env.read_bytes()
+                if fault.startswith("pass"):
+                    helper = self.root / "scripts/first_lkg.py"
+                    helper.write_text(helper.read_text().replace("        check_decision()",
+                                      '        time.time = lambda: decision["expires_at"] + 1\n        check_decision()'))
+                self.authority.write_text(authority.replace('assert request["terminal"] == "completed"',
+                                          'p = root/"var/lib/ci-fleet/last-known-good/metadata.json"; ' + fault))
+                try:
+                    result = self.record()
+                    self.assertTrue(self.lkg.exists())
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(json.loads(self.terminal.read_bytes())["status"], "failed")
+                finally:
+                    state.write_bytes(old_state)
+                    env.write_bytes(old_env)
+
+    def test_ambiguous_installation_identity_stops_before_check(self):
+        self.authority.write_text(self.authority.read_text().replace('installation="fixture"', r'installation="a\ud800"'))
+        self.assertNotEqual(self.record().returncode, 0)
+        self.assertFalse(self.calls.exists())
+
+    def test_lost_lock_or_revoked_decision_stops_publication(self):
+        installer = self.root / "scripts" / INSTALLER.name
+        check = installer.read_text()
+        for change in ("mv run/ci-fleet-role-admission.lock old-lock", "flock -u 9", "echo DRIFT install_state", "touch revoked"):
+            with self.subTest(change=change):
+                self.lkg.unlink(missing_ok=True)
+                self.terminal.unlink(missing_ok=True)
+                installer.write_text(check + change + "\n")
+                (self.root / "spent").unlink(missing_ok=True)
+                self.assertNotEqual(self.record().returncode, 0)
+                self.assertFalse(self.lkg.exists())
+
+    def test_reject_wrong_tree_and_expired_decisions(self):
+        good = self.authority.read_text()
+        for change in ('request["config_tree"] = "f" * 40', 'request["expires_at"] = 0'):
+            (self.root / "spent").unlink(missing_ok=True)
+            self.authority.write_text(good.replace("print(json.dumps(request))", change + "\nprint(json.dumps(request))"))
+            self.assertNotEqual(self.record().returncode, 0)
+            self.assertFalse(self.lkg.exists())
+        self.assertFalse(self.calls.exists())
+
+    def test_reject_unsafe_ancestor_and_unsafe_directory(self):
+        self.lkg.parent.mkdir(mode=0o755)
+        self.lkg.parent.chmod(0o755)
+        self.assertNotEqual(self.record().returncode, 0)
+        self.lkg.parent.rmdir()
+        self.lkg.parent.symlink_to(self.root)
+        self.assertNotEqual(self.record().returncode, 0)
+        self.assertFalse((self.root / "metadata.json").exists())
+        self.lkg.parent.unlink()
+        self.data.chmod(0o777)
+        self.assertNotEqual(self.record().returncode, 0)
+        self.assertFalse(self.calls.exists())
+
+    def test_check_lkg_readback_and_directory_sync(self):
+        helper = self.root / "scripts/first_lkg.py"
+        source = helper.read_text()
+        for fault in ('path.write_bytes(raw[:-2] + b\',"saved_at":0}\\n\')',
+                      'path.write_bytes(raw.replace(b\'"saved_at"\', b\'"tree"\'))',
+                      'path.write_bytes(raw.replace(b\'"saved_at"\', b\'"saved_at":true,"extra"\'))',
+                      'os.link(path, path.parent / "alias")',
+                      'if path == LKG: path.parent.chmod(0o755)',
+                      'raise OSError("fsync failed")'):
+            with self.subTest(fault=fault):
+                (self.root / "spent").unlink(missing_ok=True)
+                self.lkg.unlink(missing_ok=True)
+                if self.lkg.parent.exists():
+                    self.lkg.parent.chmod(0o700)
+                self.terminal.unlink(missing_ok=True)
+                helper.write_text(source.replace("        os.fsync(directory)", "        " + fault))
+                result = self.record()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertTrue(self.lkg.exists())
+                self.assertFalse(self.terminal.exists())
+
+    def test_completed_reconciliation_requires_matching_maintenance(self):
+        self.terminal.parent.mkdir(mode=0o700)
+        self.write(self.terminal, json.dumps(dict(controller="worker", status="converged", desired_commit=self.ref,
+                                                   applied_commit=self.ref, health="maintenance", last_success_at=1)))
+        self.authority.write_text(self.authority.read_text().replace('{"missing reconciliation record": "verified absent"}', '{}'))
+        self.report.update(status="maintenance", exit_code=0)
+        reconciliation = next(c for c in self.report["checks"] if c["id"] == "reconciliation")
+        reconciliation.update(state="converged", desired_commit=self.ref, applied_commit=self.ref,
+                              status="ok", reported_health="maintenance")
+        self.set_health(self.report)
+        prior = json.loads(self.terminal.read_bytes())
+        for conflict in (dict(transaction_outcome="rollback_unverified"), dict(operation="earlier"),
+                         dict(lkg_sha256="a" * 64)):
+            with self.subTest(conflict=conflict):
+                self.lkg.unlink(missing_ok=True)
+                (self.root / "spent").unlink(missing_ok=True)
+                receipt = json.dumps(dict(prior, **conflict))
+                self.write(self.terminal, receipt)
+                self.assertNotEqual(self.record().returncode, 0)
+                self.assertFalse((self.root / "spent").exists())
+                self.assertEqual(self.terminal.read_text(), receipt)
+        self.lkg.unlink(missing_ok=True)
+        (self.root / "spent").unlink(missing_ok=True)
+        self.write(self.terminal, json.dumps(prior))
+        result = self.record()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(self.terminal.read_bytes())["health"], "maintenance")
+
+    def test_terminal_witness_failure_does_not_report_success(self):
+        self.authority.write_text(self.authority.read_text().replace('assert request["terminal"] == "completed"', 'sys.exit(2)'))
+        result = self.record()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertTrue(self.lkg.exists())
+        self.assertNotIn("FIRST_LKG_OK", result.stdout)
+        if self.terminal.exists():
+            self.assertEqual(json.loads(self.terminal.read_bytes())["status"], "failed")
+
+    def test_late_record_cannot_be_clobbered(self):
+        self.lkg.parent.mkdir(mode=0o700)
+        self.health.write_text(f"open({str(self.lkg)!r}, 'w').write('late')\n" + self.health.read_text())
+        self.assertNotEqual(self.record().returncode, 0)
+        self.assertEqual(self.lkg.read_text(), "late")
+
+    def test_late_pending_reconciliation_cannot_be_clobbered(self):
+        helper = self.root / "scripts/first_lkg.py"
+        helper.write_text(helper.read_text().replace("        os.fsync(directory)", """
+        os.fsync(directory)
+        if path == LKG:
+            STATUS.parent.mkdir(mode=0o700)
+            STATUS.write_bytes(encode({"status": "pending"}))
+"""))
+        self.assertNotEqual(self.record().returncode, 0)
+        self.assertTrue(self.lkg.exists())
+        self.assertEqual(json.loads(self.terminal.read_bytes()), {"status": "pending"})
 
 
 class TestSystemdUnits(unittest.TestCase):

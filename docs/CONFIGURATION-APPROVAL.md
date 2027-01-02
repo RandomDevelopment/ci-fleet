@@ -92,6 +92,153 @@ Revoked evidence blocks further convergence. Check the running controller
 separately. Verify real permissions, review identity and unattended rejection
 on an authorized host before relying on this gate.
 
+### First record before enrollment
+
+The [manager](../scripts/remote-reconcile.sh) supports a separate
+`--record-first-lkg OPERATION` check for a new, drained amd64 controller
+with one configured slot and zero effective capacity. It needs an
+independently provisioned authority. This repository supplies no authority
+or permission to run it. An absent policy never proves non-enrollment.
+
+The trust owner must pin the manager and installer, verify the initial
+installation and stage the exact configuration and its parent in a trusted
+local Git checkout at `/var/lib/ci-fleet/first-lkg-source`. Keep the checkout,
+executables, host files, daemon and admission controls protected through
+readback. Close upstream assignments and competing writers independently.
+Use the default paths and a clean environment without `CI_FLEET_*` overrides.
+
+The [recorder](../scripts/first_lkg.py) holds both installation locks.
+It exchanges one JSON object on stdin and stdout with the root-owned
+`/etc/ci-fleet/first-lkg-authority` executable at each step. Success requires
+exit zero and an exact response. The authority must keep its enrollment,
+generation and spent-operation history outside the host rollback domain.
+
+1. On `consume`, verify the unused operation, controller, repository,
+   commit, tree, installed state and environment SHA-256 digests against
+   the approved installation. Verify continuous exclusion and positive
+   non-enrollment. Allow one first record per installation generation,
+   even if local evidence disappears. Durably spend the decision before
+   returning the request with the installation ID, positive generation,
+   `enrollment` set to `never-enrolled` and integer Unix expiry `expires_at`.
+   The only allowed warning disposition is
+   `{"missing reconciliation record":"verified absent"}`
+   for a verified absent record. Otherwise require empty dispositions.
+2. On `confirm`, recheck the same decision, enrollment and exclusions after
+   the locked installer `--check`, full health, inventory and image checks.
+   Require a successful check for every service and timer, including
+   capacity and the scheduled health service. The installer, health
+   probe, cleanup dry run, any storage inventory and final Docker listing
+   must agree on absence or the same full container ID and stopped state.
+   A stopped controller must have the expected name, Compose project
+   and controller service. Check its image ID and reviewed-image label
+   against the controller runtime ID and configuration digest. When
+   Compose reports an image ID or container number, require the controller
+   runtime ID and number 1. If Docker supplies `ImageManifestDescriptor`,
+   compare its digest, media type and byte size with the selected
+   platform manifest in the protected controller binding. Require
+   Linux amd64. Check this in every inventory, including storage
+   accounting. An index can have a different ID from its selected
+   manifest. Docker may omit the descriptor. Stop if it supplies one
+   for a classic binding, which has no manifest to verify.
+
+   Inspect the environment as a JSON array by full container ID.
+   Require one complete entry
+   each for the installed instance and configuration ref. A newline
+   inside a value cannot introduce a second entry. Reject duplicate
+   fleet variables. Compare supplied configuration fields with the
+   drained render, including role, pool, repository, image digests
+   and configured and effective limits. Use the runtime ID for the
+   runner image, the container secret path for the key and Compose
+   defaults for optional proxy and network settings. A display name
+   without a rendered controller tag cannot establish image identity.
+   The controller image can carry the same `managed=true` label as a
+   runner. Exclude only that verified stopped controller from the
+   inactive count during this check. The managed listing and cleanup
+   inventories must agree on its identity, controller labels and state.
+   Reject duplicate JSON fields before comparing either inventory.
+   Require the managed controller's OCI revision to match the installed
+   engine and its network cleanup protocol to be `v2` in both views.
+   Reject Compose one-off containers and fleet labels outside the
+   controller image and service, including runner ownership and lifetime
+   labels. Check any reported revision even without
+   the managed label. Docker can display an image name. Use the
+   cleanup API's `ImageID` for the runtime comparison and reject any
+   conflicting full ID in either listing. Reject a status inconsistent
+   with the stopped state, runner labels, duplicates and extra containers.
+   Stop if the status command succeeds inside the controller, even if
+   it returns no output.
+   A failed inspection can indicate absence only with exit 1, empty
+   output and independent confirmation. Reject any other
+   container, including an unexpired or stopped runner. Check protected
+   networks too. A stopped controller may retain a network reference
+   under its full container ID. Inspect every network by its unique
+   full ID. Require an empty attachment map and compare the filtered
+   container IDs with any network names and IDs reported by the
+   controller inventories. Reject a nonempty endpoint ID, address or
+   gateway even when the network reports no attachments. The dry run
+   skips job lookups for this operation.
+   Reject unresolved transactions, unavailable measurements, duplicate
+   memory counters, invalid block or inode counts and timed-out audits.
+   Require successful Debian package and update checks. Timers must
+   report active and enabled with fresh triggers within this boot.
+   Measure the daemon's verified data directory, including
+   a custom path. Require the same daemon identity before and after
+   health collection. Docker usage must stay below 80 percent even if
+   monitoring thresholds are higher. Preserve any capacity failure record.
+   Echo the decision with the observed health and `drift` set to `CHECK_OK`.
+3. On `complete`, independently verify and retain the file identity, digest,
+   creation time, health and terminal outcome. Echo the completion request.
+   The protected LKG contains only `config_repository`, `config_ref`,
+   `controller` and integer `saved_at`. The authority retains the tree.
+
+The decision must remain valid through the final readback. The recorder
+checks both locks, gate absence, installed state and environment again.
+It reopens both publications and checks file identity, bytes, single-link
+mode 0600 and mode 0700 on their directories. Stop after readback.
+The operation never upgrades or repairs the controller.
+A failure can leave a durable record, even a local success receipt.
+Require both a successful process exit and independent confirmation.
+Treat a receipt without its LKG, or conflicting reconciliation evidence,
+as a stop. Preserve it, keep admission closed and investigate. Never
+overwrite it or replay a decision.
+
+### Checking an installation that predates enrollment
+
+Before enabling approval, independently verify the installed state and
+the complete recovery checkpoint. For each approved pre-enrollment record,
+pin the SHA-256 of the exact `install-state.json` bytes as a key and its
+verified Git tree ID as the value in a JSON object at
+`/etc/ci-fleet/config-review-baselines.json`. Protect this single-link file
+like the policy. The installer and remote reconciler require both gate
+files when these pins exist. Keep pins outside checkpoints. Remove an
+entry when its record can no longer be restored.
+
+The remote reconciler checks the installed approval fields or exact
+pre-enrollment pin under the installer lock before requesting a token.
+This applies even when the default branch has advanced. If the fetched
+commit matches the installation, its Git tree must also match the
+installed or pinned tree. A rejected baseline stops the timer before
+repair and preserves the installation, LKG and pending health record.
+Valid metadata still permits ordinary drift repair after approval.
+
+The [installer](../scripts/install-worker-controller.sh) verifies approval
+before comparing state. It can compare a pinned record with no gate fields
+against the approved tree without rewriting the installation or checkpoint.
+Before draining the incumbent, gated rollback verifies the checkpoint
+state and environment, including the protected digest-to-tree binding
+for a pre-enrollment state. For a gated checkpoint it requires complete
+gate fields and a cleared recovery flag. This local check relies on the
+trust owner's verified tree pins and protected checkpoint contents.
+Partial fields, changed pins and all other metadata drift fail the check.
+A gated LKG reinstall retains its recovery flag for resume and clears it
+when publishing installed state. Every later check requires ordinary
+approval, including after either restore.
+
+For an active controller, the runtime check compares the configuration
+ref in the container with the rendered ref. A missing ref passes only
+when the verified runtime release's Compose file omits
+`CI_FLEET_CONFIG_REF`. A different or duplicate ref always fails.
+
 ## Signed local validation
 
 The [operator walkthrough](LOCAL-VALIDATION-RUNBOOK.md) covers prerequisite setup,
